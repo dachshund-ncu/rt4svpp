@@ -19,6 +19,8 @@
 #include <CCfits/CCfits>
 #include <functional>
 #include <filesystem>
+#include <type_traits>
+#include <utility>
 
 // -- definicja klasy --
 class spectral_container
@@ -199,6 +201,7 @@ private:
     void loadSingleSpectrum(CCfits::FITS & file, int index_of_file);    // metoda wczytywania pliku FITS
     int lengthOfTheListFile(std::ifstream & lstfile);
     void bubbleSortEpochs();    // sortowanie bąbelkowe epokami
+    void sortEpochs();    // sortowanie po prostu
     void clearAllTables(); // czyści wszystkie kontenery (ale nie zwalnia pamięci)
     bool isPies(std::string fileName);    // sprawdza czy fits czy avr
     double JD (double year, double month, double day); // liczy JD
@@ -282,11 +285,15 @@ private:
     void saveExtractingToFile (int min_channel, int max_channel, std::vector < std::vector < double > > & extractingResults, std::vector < std::vector < double > > & extractingErrors, std::vector < double > & extractingVels, bool isotimeInclude);
     // --- for bubble sort ---
     template <typename T> // we define simple template for index swapping
-    void swapD(std::vector < T > & tab, unsigned long int indexI, unsigned long int indexJ)
+    void swapD(std::vector<T>& tab, std::size_t i, std::size_t j)
     {
-        T tmp = tab[indexI];
-        tab[indexI] = tab[indexJ];
-        tab[indexJ] = tmp;
+        if constexpr (std::is_same_v<T, bool>) {
+            bool tmp = tab[i];
+            tab[i] = tab[j];
+            tab[j] = tmp;
+        } else {
+            std::swap(tab[i], tab[j]);
+        }
     }
 
 };

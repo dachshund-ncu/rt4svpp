@@ -1,4 +1,7 @@
 #include "spectral_container.h"
+#include <algorithm>
+#include <numeric>
+
 
 // - metoda inicjująca klasę -
 spectral_container::spectral_container()
@@ -137,7 +140,7 @@ void spectral_container::loadFiles(
             progress(i + 1, total);
     }
 
-    bubbleSortEpochs();
+    sortEpochs();
     fillNormalizationCoeffsWith1();
 
     loadedData = true;
@@ -654,6 +657,8 @@ void spectral_container::loadSingleSpectrum(CCfits::FITS & file, int index_of_fi
     print_loaded_comm(index_of_file, isotime, rmsI);
 }
 
+
+
 // - sortowanie bąbelkowe po epokach -
 void spectral_container::bubbleSortEpochs()
 {
@@ -709,6 +714,73 @@ void spectral_container::bubbleSortEpochs()
     }
     std::cout << "----> Done!" << std::endl;
     std::cout << "-----------------------" << std::endl;
+}
+
+void spectral_container::sortEpochs()
+{
+    const std::size_t n = mjdTable.size();
+    if (n < 2)
+        return;
+
+    std::cout << "-----------------------\n";
+    std::cout << "----> Sorting epochs...\n";
+
+    // Sort indices by MJD.
+    std::vector<std::size_t> order(n);
+    std::iota(order.begin(), order.end(), 0);
+
+    std::stable_sort(order.begin(), order.end(),
+        [this](std::size_t a, std::size_t b) {
+            return mjdTable[a] < mjdTable[b];
+        });
+
+    // Convert new-position -> old-position into old-position -> new-position.
+    std::vector<std::size_t> permutation(n);
+    for (std::size_t i = 0; i < n; ++i)
+        permutation[order[i]] = i;
+
+    // Swap all data belonging to two epochs.
+    auto swapEpochs = [this](std::size_t i, std::size_t j) {
+        swapD(mjdTable, i, j);
+        swapD(spectraTableIERR, i, j);
+        swapD(spectraTableVERR, i, j);
+        swapD(spectraTableLHCERR, i, j);
+        swapD(spectraTableRHCERR, i, j);
+        swapD(jdTable, i, j);
+        swapD(decyrTable, i, j);
+        swapD(tsysTable, i, j);
+        swapD(azTable, i, j);
+        swapD(elTable, i, j);
+        swapD(zTable, i, j);
+        swapD(restFreqsTable, i, j);
+        swapD(bandWidthTable, i, j);
+        swapD(vlsrTable, i, j);
+        swapD(fileTypesTab, i, j);
+        swapD(AVRHeaders, i, j);
+        swapD(isotimeTable, i, j);
+        swapD(fileNamesTab, i, j);
+        swapD(obsProtperties, i, j);
+
+        swapD(spectraTableI, i, j);
+        swapD(spectraTableV, i, j);
+        swapD(spectraTableLHC, i, j);
+        swapD(spectraTableRHC, i, j);
+        swapD(velocityTable, i, j);
+        swapD(channelTable, i, j);
+        swapD(datetimeTable, i, j);
+    };
+
+    // Apply permutation in-place.
+    for (std::size_t i = 0; i < n; ++i) {
+        while (permutation[i] != i) {
+            const std::size_t j = permutation[i];
+            swapEpochs(i, j);
+            std::swap(permutation[i], permutation[j]);
+        }
+    }
+
+    std::cout << "----> Done!\n";
+    std::cout << "-----------------------\n";
 }
 
 // - czyści tablice bez zwalniania pamięci -
