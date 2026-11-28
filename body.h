@@ -130,6 +130,7 @@ public:
     QAction * rotateMinus = new QAction(dynSpecM);
     QAction * save = new QAction(dynSpecM);
     QAction * makeLCS = new QAction(dynSpecM);
+    QAction * makeSpectrumHMW = new QAction(dynSpecM);
     QAction * logScale = new QAction(dynSpecM);
     QAction * rotate_IVLR = new QAction(dynSpecM);
     QAction * resetDS = new QAction(dynSpecM);

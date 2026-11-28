@@ -61,7 +61,7 @@ void heat_map_widget::customizeApperance()
                 text-align: left;
                 font-family: silka;
             }
-            QTextEdit {
+            QSpinBox {
                 background-color: rgba(255,255,255,5%);
                 color: white; /* text color */
                 padding: 4px; /* padding */
@@ -130,7 +130,7 @@ void heat_map_widget::customizeApperanceLight(){
                 text-align: left;
                 font-family: silka;
             }
-            QTextEdit {
+            QSpinBox {
                 background-color: rgba(0,0,0,9%);
                 color: black; /* text color */
                 padding: 4px; /* padding */
@@ -184,7 +184,8 @@ void heat_map_widget::setButtonsProperties()
     // -------------------------
     // -- teksty --
     flag->setText("Flag");
-    makeLcsButton->setText("Make LCS");
+    makeLcsButton->setText("Export LC");
+    makeSpectrumButton->setText("Export Spectrum");
     recreateIButton->setText("Recal IV");
     saveEdition->setText("Save");
     // -------------------------
@@ -219,11 +220,20 @@ void heat_map_widget::setButtonsProperties()
     Ibut->setChecked(true);
 }
 
+
 void heat_map_widget::processTextEdits()
 {
-    numberOfRotatedChannelsTexted->setMaximumSize(60,30);
-    numberOfRotatedChannelsTexted->setText("1");
+    numberOfRotatedChannelsSpinBox->setRange(
+        1, std::numeric_limits<int>::max()
+    );
+
+    numberOfRotatedChannelsSpinBox->setValue(1);
+    numberOfRotatedChannelsSpinBox->setMaximumSize(90, 30);
+    numberOfRotatedChannelsSpinBox->setToolTip(
+        "Number of channels to rotate"
+    );
 }
+
 
 void heat_map_widget::placeWidgets()
 {
@@ -243,11 +253,13 @@ void heat_map_widget::placeWidgets()
     bottomToolBar->addSeparator();
     bottomToolBar->addAction(rotate);
     bottomToolBar->addAction(rotate_minus);
-    bottomToolBar->addWidget(numberOfRotatedChannelsTexted);
+    bottomToolBar->addWidget(numberOfRotatedChannelsSpinBox);
     bottomToolBar->addSeparator();
     bottomToolBar->addAction(saveEdition);
     bottomToolBar->addSeparator();
     bottomToolBar->addAction(makeLcsButton);
+    bottomToolBar->addAction(makeSpectrumButton);
+
     // --
     bottomDynSpecButtons->setSpacing(1);
     // --
@@ -467,8 +479,8 @@ void heat_map_widget::connectForAxis()
     QObject::connect(recreateIButton, SIGNAL(triggered()), this, SLOT(recal()));
     // - krzywa blasku -
     QObject::connect(makeLcsButton, SIGNAL(triggered()), this, SLOT(makeLCS()));
+    QObject::connect(makeSpectrumButton, SIGNAL(triggered()), this, SLOT(makeSpectrum()));
     // - widmo dynamiczne -
-
     // - flagowanie -
     QObject::connect(flag, SIGNAL(triggered()), this, SLOT(flagActualEpoch()));
     // - klikanie -
@@ -877,44 +889,31 @@ void heat_map_widget::setDownPolButtons()
     RHCbut->setChecked(polRHC);
 }
 
+
 void heat_map_widget::rotateSpectrum(bool direction)
 {
-    // -- czytamy z texteda o ile mamy rotować --
-    int noOfRotatedChannels = readNumberOfRotatedChannels();
-    if (noOfRotatedChannels < 0)
-        return;
-    // -- sprawdzamy, która to epoka --
-    int rotatedEpoch = xIndex;
-    // -- wywołujemy rotację --
-    if(rotateAllPols->isChecked())
-        dataTable->rotate(rotatedEpoch+1, noOfRotatedChannels, direction, 1,1,1,1);
-    else
-        dataTable->rotate(rotatedEpoch+1, noOfRotatedChannels, direction, polI, polV, polLHC, polRHC);
-    // updatujemy
+    const int noOfRotatedChannels =
+        numberOfRotatedChannelsSpinBox->value();
+
+    const int rotatedEpoch = static_cast<int>(xIndex);
+
+    if (rotateAllPols->isChecked()) {
+        dataTable->rotate(
+            rotatedEpoch + 1,
+            noOfRotatedChannels,
+            direction,
+            true, true, true, true
+        );
+    } else {
+        dataTable->rotate(
+            rotatedEpoch + 1,
+            noOfRotatedChannels,
+            direction,
+            polI, polV, polLHC, polRHC
+        );
+    }
+
     updateHeatMap();
-}
-
-int heat_map_widget::readNumberOfRotatedChannels()
-{
-    // Qstring, do którego zgrywamy tekst z text edit
-    QString numberInString = numberOfRotatedChannelsTexted->toPlainText();
-    // -- sprawdzamy, czy text edit jest wypełniony --
-    if (numberInString == "")
-    {
-        // jeśli nie, nic nie robimy
-        return -1;
-    }
-
-    // -- konwertujemy wartość z texedit na int--
-    try
-    {
-        int number_of_rotated_channels = std::stoi(numberInString.toStdString());
-        return number_of_rotated_channels;
-    }
-    catch(...)
-    {
-        return -1;
-    }
 }
 
 void heat_map_widget::rotatePlus()
@@ -980,6 +979,19 @@ void heat_map_widget::makeLCS()
     dataTable->averageOverVelocity4Pols(yIndex+1, yIndex+1, isotime->isChecked());
     string message = "";
     message = "Created lc over channel " + std::to_string(yIndex+1) + "\n" + "Saved to " + dataTable->getAverOverVelFileName(yIndex+1, yIndex+1);
+    CustomMessageBox ee(
+        "Message to you",
+        QString::fromStdString(message),
+        nullptr,
+        this->darkMode);
+    ee.exec();
+}
+
+void heat_map_widget::makeSpectrum()
+{   
+    dataTable->averOverTime4Pols(xIndex+1, xIndex+1);
+    string message = "";
+    message = "Exported spectrum for epoch no. " + std::to_string(xIndex+1) + "\n" + "Saved to " + dataTable->getAverOverVelFileName(xIndex+1, xIndex+1);
     CustomMessageBox ee(
         "Message to you",
         QString::fromStdString(message),

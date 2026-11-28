@@ -385,7 +385,9 @@ void body::makeActions()
     save->setText("Save edited spectra");
     recalIVA->setText("Recalibrate I and V from L/RHC");
     flagA->setText("Flag");
+
     makeLCS->setText("Export light curve");
+    makeSpectrumHMW->setText("Export spectrum");
     logScale->setText("Set log color scale");
     rotate_IVLR->setText("Rotate L/RHC together");
     resetDS->setText("Reset heat map");
@@ -405,6 +407,7 @@ void body::makeActions()
     dynSpecM->addSeparator();
     dynSpecM->addAction(flagA);
     dynSpecM->addAction(makeLCS);
+    dynSpecM->addAction(makeSpectrumHMW);
     dynSpecM->addSeparator();
     dynSpecM->addAction(rotatePlus);
     dynSpecM->addAction(rotateMinus);
@@ -527,6 +530,7 @@ void body::connectActionsInSuperBar()
     QObject::connect(rotateMinus, SIGNAL(triggered()), dynspecWidget, SLOT(rotateMinus()));
     QObject::connect(save, SIGNAL(triggered()), dynspecWidget, SLOT(saveEditedSpectra()));
     QObject::connect(makeLCS, SIGNAL(triggered()), dynspecWidget, SLOT(makeLCS()));
+    QObject::connect(makeSpectrumHMW, SIGNAL(triggered()), dynspecWidget, SLOT(makeSpectrum()));
     QObject::connect(logScale, SIGNAL(triggered()), this, SLOT(setLogScaleForAction()));
     QObject::connect(rotate_IVLR, SIGNAL(triggered()), this, SLOT(setIVLRCheckBox()));
     QObject::connect(resetDS, SIGNAL(triggered()), dynspecWidget, SLOT(resetHeatMap()));

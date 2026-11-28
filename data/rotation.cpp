@@ -4,25 +4,52 @@ Ten plik źródłowy przechowuje kod z metodami do rotacji widm
 */
 
 // rotuje wskazane części widma
-void spectral_container::rotate(int epoch, int nChans, bool direction, bool Irot, bool Vrot, bool LHCrot, bool RHCrot)
-{
-    // ustalamy kierunek
-    if (!direction)
-        nChans = ( (int) spectraTableI[epoch-1].size() ) - nChans;
 
-    // rotujemy
-    if(Irot)
-        rotate1Pol(spectraTableI, epoch, nChans);
-    if(Vrot)
-        rotate1Pol(spectraTableV, epoch, nChans);
-    if(LHCrot)
-        rotate1Pol(spectraTableLHC, epoch, nChans);
-    if(RHCrot)
-        rotate1Pol(spectraTableRHC, epoch, nChans);
+void spectral_container::rotate(
+    int epoch,
+    int nChans,
+    bool direction,
+    bool Irot,
+    bool Vrot,
+    bool LHCrot,
+    bool RHCrot
+)
+{
+    if (epoch < 1 ||
+        static_cast<std::size_t>(epoch) > spectraTableI.size())
+        return;
+
+    const auto channelCount = spectraTableI[epoch - 1].size();
+
+    if (channelCount == 0 || nChans <= 0)
+        return;
+
+    // Normalize shift to the number of channels.
+    const auto shift = static_cast<std::size_t>(nChans) % channelCount;
+
+    if (shift == 0)
+        return;
+
+    const int effectiveShift = static_cast<int>(
+        direction ? shift : channelCount - shift
+    );
+
+    if (Irot)
+        rotate1Pol(spectraTableI, epoch, effectiveShift);
+
+    if (Vrot)
+        rotate1Pol(spectraTableV, epoch, effectiveShift);
+
+    if (LHCrot)
+        rotate1Pol(spectraTableLHC, epoch, effectiveShift);
+
+    if (RHCrot)
+        rotate1Pol(spectraTableRHC, epoch, effectiveShift);
 
     madeRotation = true;
     addToListOfModified(epoch);
 }
+
 
 void spectral_container::rotate1Pol(std::vector<std::vector<double> > &poltab, int epoch, int nChans)
 {

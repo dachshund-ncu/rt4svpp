@@ -6,7 +6,8 @@
 */
 #include <QtGui>
 #include <QWidget>
-#include <iostream>
+#include <QSpinBox>
+#include <limits>
 #include "libs/qcustomplot.h"
 #include "data/spectral_container.h"
 #include "UI/contentviewer.h"
@@ -58,11 +59,12 @@ public:
     // -- pozostałe opcje --
     QAction * flag = new QAction(this);
     QAction * makeLcsButton = new QAction(this);
+    QAction * makeSpectrumButton = new QAction(this);
     QAction * recreateIButton = new QAction(this);
     // -- rotacja widm --
     QAction * rotate = new QAction(this);
     QAction * rotate_minus = new QAction(this);
-    QTextEdit * numberOfRotatedChannelsTexted = new QTextEdit(this);
+    QSpinBox* numberOfRotatedChannelsSpinBox = new QSpinBox(this);
     QAction * saveEdition = new QAction;
     // -- layouty --
     //QVBoxLayout * onDynSpecButtons = new QVBoxLayout();
@@ -145,6 +147,7 @@ public slots:
     void saveEditedSpectra();
     void recal();
     void makeLCS();
+    void makeSpectrum();
     void setLogScale_slot();
     void tmp_plot();
     void pressMap(QMouseEvent * event);
@@ -183,7 +186,6 @@ private:
     void setDownPolButtons();
     // rotacja widma
     void rotateSpectrum(bool direction);
-    int readNumberOfRotatedChannels();
     double average(std::vector < double > table);
     void scaleHeatMap();
     void setDarkMode();
