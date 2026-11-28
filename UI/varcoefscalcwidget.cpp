@@ -139,29 +139,34 @@ varCoefsCalcWidget::varCoefsCalcWidget(QObject * parent, const char * name, cons
             QListWidget::item:selected {
                 background-color: #C2185B;
             }
-            QSpinBox {
+
+            QSpinBox, QDoubleSpinBox {
                 background-color: rgba(255,255,255,5%);
-                color: white; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 8px; /* border radius */
+                color: white;
+                padding: 8px 12px;
+                font-size: 15px;
+                border-radius: 8px;
                 text-align: left;
                 font-family: silka;
-                padding: 8px 12px;
             }
-            QSpinBox::up-button, QSpinBox::down-button {
+
+            QSpinBox::up-button, QSpinBox::down-button,
+            QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
                 background-color: transparent;
-                color: red; /* text color */
                 border: 1px solid rgba(255,255,255,5%);
                 padding: 2px;
             }
-            QSpinBox::up-button:pressed, QSpinBox::down-button:pressed  {
+
+            QSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
+            QDoubleSpinBox::up-button:pressed, QDoubleSpinBox::down-button:pressed {
                 background-color: #C2185B;
             }
-            QSpinBox::up-arrow, QSpinBox::down-arrow {
-                color: white; /* text color */
+
+            QSpinBox::up-arrow, QSpinBox::down-arrow,
+            QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow {
                 padding: 2px;
             }
+
         )";
     styleSheetLight = R"(
             QWidget {
@@ -212,15 +217,6 @@ varCoefsCalcWidget::varCoefsCalcWidget(QObject * parent, const char * name, cons
             QToolTip {
                 background-color: #141414;
                 color: white; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 4px; /* border radius */
-                text-align: left;
-                font-family: silka;
-            }
-            QTextEdit {
-                background-color: rgba(0,0,0,5%);
-                color: black; /* text color */
                 padding: 4px; /* padding */
                 font-size: 15px; /* font size */
                 border-radius: 4px; /* border radius */
@@ -299,72 +295,103 @@ varCoefsCalcWidget::varCoefsCalcWidget(QObject * parent, const char * name, cons
             QListWidget::item:selected {
                 background-color: #C2185B;
             }
-            QSpinBox {
+
+            QSpinBox, QDoubleSpinBox {
                 background-color: rgba(0,0,0,5%);
-                color: black; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 8px; /* border radius */
+                color: black;
+                padding: 8px 12px;
+                font-size: 15px;
+                border-radius: 8px;
                 text-align: left;
                 font-family: silka;
-                padding: 8px 12px;
             }
-            QSpinBox::up-button, QSpinBox::down-button {
+
+            QSpinBox::up-button, QSpinBox::down-button,
+            QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
                 background-color: transparent;
-                color: red; /* text color */
                 border: 1px solid rgba(0,0,0,5%);
                 padding: 2px;
             }
-            QSpinBox::up-button:pressed, QSpinBox::down-button:pressed  {
+
+            QSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
+            QDoubleSpinBox::up-button:pressed, QDoubleSpinBox::down-button:pressed {
                 background-color: #C2185B;
             }
-            QSpinBox::up-arrow, QSpinBox::down-arrow {
-                color: black; /* text color */
+
+            QSpinBox::up-arrow, QSpinBox::down-arrow,
+            QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow {
                 padding: 2px;
             }
+
         )";
     setUpWidget(name);
 }
-void varCoefsCalcWidget::setUpWidget(const char * name)
+
+#include <limits>
+
+// ...
+
+void varCoefsCalcWidget::setUpWidget(const char* name)
 {
-    this->setVisible(false);
-    // - size policy -
-    this->setMaximumSize(200,200);
-    // - rozmiary text editów -
-    startingChannelInt->setMaximumSize(100,30);
-    endingChannelInt->setMaximumSize(100,30);
-    absoluteErrorBox->setMaximumSize(100,30);
-    startingChannelInt->setMinimumSize(0,0);
-    endingChannelInt->setMinimumSize(0,0);
-    absoluteErrorBox->setMinimumSize(0,0);
-    // - rozmiary przycisków -
-    make->setMinimumSize(0,0);
-    cancel->setMinimumSize(0,0);
-    // - teksty -
+    setVisible(false);
+    setMaximumSize(240, 220);
+
+    // Channel selectors
+    for (QSpinBox* spin : {startingChannelInt, endingChannelInt})
+    {
+        spin->setRange(1, std::numeric_limits<int>::max());
+        spin->setValue(1);
+        spin->setMaximumSize(110, 30);
+        spin->setMinimumSize(0, 0);
+    }
+
+    // Absolute calibration error
+    absoluteErrorBox->setRange(
+        0.0, std::numeric_limits<double>::max()
+    );
+    absoluteErrorBox->setDecimals(6);
+    absoluteErrorBox->setSingleStep(0.01);
+    absoluteErrorBox->setValue(0.1);
+    absoluteErrorBox->setMaximumSize(110, 30);
+    absoluteErrorBox->setMinimumSize(0, 0);
+
+    // Buttons
+    make->setMinimumSize(0, 0);
+    cancel->setMinimumSize(0, 0);
+
+    // Labels
     startChannelLabel->setText("Start");
     endChannelLabel->setText("End");
     make->setText("Go");
     cancel->setText("Cancel");
-    sectionLabel->setText(name);
-    absoluteCalibrationLabel->setText("Cal. error: ");
-    absoluteErrorBox->setText("0.1");
-    // --------------------------------------
-    // start
-    startChannels->addWidget(startChannelLabel,Qt::AlignHCenter);
-    startChannels->addWidget(startingChannelInt,Qt::AlignHCenter);
-    // end
-    endChannels->addWidget(endChannelLabel,Qt::AlignHCenter);
-    endChannels->addWidget(endingChannelInt,Qt::AlignHCenter);
-    // abs. cal
-    absCalLayout->addWidget(absoluteCalibrationLabel, Qt::AlignHCenter);
-    absCalLayout->addWidget(absoluteErrorBox, Qt::AlignHCenter);
-    // przyciski
+    sectionLabel->setText(name ? name : "");
+    absoluteCalibrationLabel->setText("Cal. error:");
+
+    // Start channel
+    startChannels->addWidget(startChannelLabel, Qt::AlignHCenter);
+    startChannels->addWidget(startingChannelInt, Qt::AlignHCenter);
+
+    // End channel
+    endChannels->addWidget(endChannelLabel, Qt::AlignHCenter);
+    endChannels->addWidget(endingChannelInt, Qt::AlignHCenter);
+
+    // Calibration error
+    absCalLayout->addWidget(
+        absoluteCalibrationLabel, Qt::AlignHCenter
+    );
+    absCalLayout->addWidget(
+        absoluteErrorBox, Qt::AlignHCenter
+    );
+
+    // Buttons
     buttonsLayout->addWidget(cancel, Qt::AlignHCenter);
     buttonsLayout->addWidget(make, Qt::AlignHCenter);
-    // do integrate
+
+    // Main layout
     Layout->addWidget(sectionLabel, Qt::AlignHCenter);
     Layout->addLayout(startChannels, Qt::AlignHCenter);
     Layout->addLayout(endChannels, Qt::AlignHCenter);
     Layout->addLayout(absCalLayout, Qt::AlignHCenter);
     Layout->addLayout(buttonsLayout, Qt::AlignHCenter);
 }
+

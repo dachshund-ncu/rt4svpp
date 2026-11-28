@@ -769,8 +769,8 @@ void body::showNormalizationWindow()
     /*
      * Shows simple window with channels, used for normalization
      */
-    normalizationSelector->startingChannelInt->setText(std::to_string(dynspecWidget->yIndex).c_str());
-    normalizationSelector->endingChannelInt->setText(std::to_string(dynspecWidget->yIndex + 2).c_str());
+    normalizationSelector->startingChannelInt->setValue(dynspecWidget->yIndex);
+    normalizationSelector->endingChannelInt->setValue(dynspecWidget->yIndex + 2);
     normalizationSelector->setVisible(true);
 }
 void body::hideNormalizationWindow()
@@ -807,8 +807,8 @@ void body::cancelNormalization()
  */
 void body::showExtractionWindow()
 {
-    lcsExtractorWidget->startingChannelInt->setText(std::to_string(dynspecWidget->yIndex+1 - 2).c_str());
-    lcsExtractorWidget->endingChannelInt->setText(std::to_string(dynspecWidget->yIndex+1 + 2).c_str());
+    lcsExtractorWidget->startingChannelInt->setValue(dynspecWidget->yIndex+1 - 2);
+    lcsExtractorWidget->endingChannelInt->setValue(dynspecWidget->yIndex+1 + 2);
     lcsExtractorWidget->setVisible(true);
 }
 void body::hideExtractionWindow()
@@ -1222,27 +1222,40 @@ void body::calculate_aver_over_time()
 // -- liczy VI, FI i chi2red dla wszystkich kanałów --
 void body::calculate_spectral_index()
 {
-    /*
-     * Celem tej metody jest policzenie współczynników VI, FI i Chi^2_red
-     * Oraz zapisanie ich do plików tekstowych (robi to klasa spectral_container, tutaj tylko wywołujemy jej metodę)
-    */
-    // --------------
-    std::vector < int > minmax = readMinMaxValuesFromEpochs(*SpectralIndexWidget->startingChannelInt, *SpectralIndexWidget->endingChannelInt);
-    double absoluteErr = readNumberFromQTextEdit(SpectralIndexWidget->absoluteErrorBox);
-    //std::cout << absoluteErr << std::endl;
-    int min = minmax[0];
-    int max = minmax[1];
-    if (min == -1 and max == -1)
+    // Read epoch range from spin boxes
+    const std::vector<int> minmax = readMinMaxValuesFromEpochs(
+        *SpectralIndexWidget->startingChannelInt,
+        *SpectralIndexWidget->endingChannelInt
+    );
+
+    if (minmax[0] == -1 || minmax[1] == -1)
         return;
-    // --------------
+
+    const int min = minmax[0];
+    const int max = minmax[1];
+
+    // Read absolute calibration error
+    const double absoluteErr =
+        SpectralIndexWidget->absoluteErrorBox->value();
+
+    // Calculate VI, FI and reduced Chi-squared
     dataTable->spectralIndex4Pol(min, max, absoluteErr);
-    // --------------
-    string message;
-    message = "Spectral-indexed over epochs: " + to_string(min) + " " + " -> " + to_string(max) + "\n";
-    message = message + "VI Saved to " + dataTable->getVIFileName(min, max) + "\n";
-    message = message + "FI Saved to " + dataTable->getFIFileName(min, max) + "\n";
-    message = message + "Chi2Red Saved to " + dataTable->getChi2RedFileName(min, max) + "\n";
-    // --------------
+
+    // Build output message
+    std::string message =
+        "Spectral-indexed over epochs: " +
+        std::to_string(min) + " -> " +
+        std::to_string(max) + "\n";
+
+    message += "VI Saved to " +
+        dataTable->getVIFileName(min, max) + "\n";
+
+    message += "FI Saved to " +
+        dataTable->getFIFileName(min, max) + "\n";
+
+    message += "Chi2Red Saved to " +
+        dataTable->getChi2RedFileName(min, max) + "\n";
+
     closeSPINDSection();
     popupMessage("Message to you", message);
 }
@@ -1397,8 +1410,8 @@ void body::flag_slot()
 void body::export_file_for_dynamic_spectrum()
 {
     // -- inty z przechowywanymi granicami --
-    std::vector < int > minmaxchannels = readMinMaxValuesFromChannels(*exDynspWidget->startChannelTextEd, *exDynspWidget->endChannelTextEd);
-    std::vector < int > minmaxepochs = readMinMaxValuesFromEpochs(*exDynspWidget->startEpochTextEd, *exDynspWidget->endEpochTextEd);
+    std::vector < int > minmaxchannels = readMinMaxValuesFromChannels(*exDynspWidget->startChannelSpinBox, *exDynspWidget->endChannelSpinBox);
+    std::vector < int > minmaxepochs = readMinMaxValuesFromEpochs(*exDynspWidget->startEpochSpinBox, *exDynspWidget->endEpochSpinBox);
 
     int min, max, min_epoch, max_epoch;
     min = minmaxchannels[0];
@@ -1542,8 +1555,8 @@ void body::openIntegrateSection()
     // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
     if(dynamic_spectrum_opened == 1)
     {
-        intWidget->startingChannelInt->setText(QString::fromStdString(to_string(dynspecWidget->minRangeVelIndex+1)));
-        intWidget->endingChannelInt->setText(QString::fromStdString(to_string(dynspecWidget->maxRangeVelIndex+1)));
+        intWidget->startingChannelInt->setValue(dynspecWidget->minRangeVelIndex+1);
+        intWidget->endingChannelInt->setValue(dynspecWidget->maxRangeVelIndex+1);
     }
 
     // - ustawiamy boola, informującego o otwarciu sekcji -
@@ -1579,8 +1592,8 @@ void body::openAOVSection()
     // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
     if(dynamic_spectrum_opened == 1)
     {
-        averOverVelocityWidget->startingChannelInt->setText(QString::fromStdString(to_string((dynspecWidget->yIndex+1)-1) ));
-        averOverVelocityWidget->endingChannelInt->setText(QString::fromStdString(to_string((dynspecWidget->yIndex+1)+1) ));
+        averOverVelocityWidget->startingChannelInt->setValue(dynspecWidget->yIndex+1-1);
+        averOverVelocityWidget->endingChannelInt->setValue(dynspecWidget->yIndex+1+1);
     }
 
     // - ustawiamy boola, informującego o otwarciu sekcji -
@@ -1618,8 +1631,8 @@ void body::openAOTSection()
     // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
     if(dynamic_spectrum_opened == 1)
     {
-        averOverTimeWidget->startingChannelInt->setText(QString::fromStdString(to_string(dynspecWidget->minObsNumber+1)));
-        averOverTimeWidget->endingChannelInt->setText((QString::fromStdString(to_string(dynspecWidget->maxObsNumber+1))));
+        averOverTimeWidget->startingChannelInt->setValue(dynspecWidget->minObsNumber+1);
+        averOverTimeWidget->endingChannelInt->setValue(dynspecWidget->maxObsNumber+1);
     }
 
     // ustalamy boola
@@ -1646,32 +1659,33 @@ void body::closeAOTSection()
 }
 
 // -- layout do liczenia VI FI i chi2red --
+
 void body::openSPINDSection()
 {
-    // jeśli dane nie są załadowane
-    if (dataTable->loadedData == 0)
+    if (!dataTable->loadedData)
     {
         popupMessage("Error!", "Please, load data first!");
         return;
     }
-    // zamykamy inne otwarte sekcje
+
     closeOtherSections();
-    // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
-    if(dynamic_spectrum_opened == 1)
+
+    // Set epoch range from the dynamic spectrum
+    if (dynamic_spectrum_opened)
     {
-        SpectralIndexWidget->startingChannelInt->setText(QString::fromStdString(to_string(dynspecWidget->minObsNumber+1)));
-        SpectralIndexWidget->endingChannelInt->setText((QString::fromStdString(to_string(dynspecWidget->maxObsNumber+1))));
+        SpectralIndexWidget->startingChannelInt->setValue(
+            static_cast<int>(dynspecWidget->minObsNumber + 1)
+        );
+
+        SpectralIndexWidget->endingChannelInt->setValue(
+            static_cast<int>(dynspecWidget->maxObsNumber + 1)
+        );
     }
 
-    // - przypinamy do vboxa -
-    //left_hand_list->appendWidget(SpectralIndexWidget);
-
-    // - pokazujemy -
     SpectralIndexWidget->setVisible(true);
-
-    // - ustawiamy boola -
     spind_window_opened = 1;
 }
+
 
 // -- zamyka layout do liczenia VI FI i chi2red --
 void body::closeSPINDSection()
@@ -1699,10 +1713,10 @@ void body::openWDSection()
     // dla otwarteg owidma dynczmicznego - zapełniamy text edity
     if(dynamic_spectrum_opened== 1)
     {
-        exDynspWidget->startChannelTextEd->setText(QString::fromStdString(to_string(dynspecWidget->minRangeVelIndex+1)));
-        exDynspWidget->endChannelTextEd->setText(QString::fromStdString(to_string(dynspecWidget->maxRangeVelIndex+1)));
-        exDynspWidget->startEpochTextEd->setText(QString::fromStdString(to_string(dynspecWidget->minObsNumber+1)));
-        exDynspWidget->endEpochTextEd->setText(QString::fromStdString(to_string(dynspecWidget->maxObsNumber+1)));
+        exDynspWidget->startChannelSpinBox->setValue(dynspecWidget->minRangeVelIndex+1);
+        exDynspWidget->endChannelSpinBox->setValue(dynspecWidget->maxRangeVelIndex+1);
+        exDynspWidget->startEpochSpinBox->setValue(dynspecWidget->minObsNumber+1);
+        exDynspWidget->endEpochSpinBox->setValue(dynspecWidget->maxObsNumber+1);
     }
 
     // przypinamy do vboxa
@@ -1778,106 +1792,57 @@ void body::closeCALSection()
 }
 
 // -----------------------------------------------------------------------------------
-std::vector <int> body::readMinMaxValuesFromChannels(QTextEdit &minChannelTE, QTextEdit &maxChannelTE)
+
+std::vector<int> body::readMinMaxValuesFromChannels(
+    QSpinBox& minChannel,
+    QSpinBox& maxChannel)
 {
-    std::vector <int> returnedValues = {-1,-1};
-    unsigned int min, max;
-    QString mins = minChannelTE.toPlainText();
-    QString maxs = maxChannelTE.toPlainText();
+    if (dataTable->spectraTableI.empty())
+        return {-1, -1};
 
-    // -- sprawdzamy, czy text edity sa wypelnione --
-    if (mins.toStdString() == "" || maxs.toStdString() == "")
+    const int channelCount =
+        static_cast<int>(dataTable->spectraTableI[0].size());
+
+    if (channelCount == 0)
+        return {-1, -1};
+
+    const int min = minChannel.value();
+    const int max = std::min(maxChannel.value(), channelCount);
+
+    if (min < 1 || min > channelCount || min > max)
     {
-        popupMessage("Error!", "Fill text editors with text!");
-        return returnedValues;
+        popupMessage("Error!", "Invalid channel range!");
+        return {-1, -1};
     }
 
-    // -- konwertujemy tera wartosci z text edit na inty--
-    try
-    {
-        min = stoi(mins.toStdString());
-        max = stoi(maxs.toStdString());
-    }
-    catch(...)
-    {
-        popupMessage("Error!", "Error while converting values");
-        return returnedValues;
-    }
-
-    // -- obsługujemy kilka przypadków błędnego wpisania paramatrów --
-    // początkowy channel większy od końcowego
-    if (min > max)
-    {
-        popupMessage("Error!", "Min channel > max channel!");
-        return returnedValues;
-    }
-    // początkowy channel mniejszy od 1
-    if (min < 1)
-    {
-        popupMessage("Error!", "Min channel < 1!");
-        return returnedValues;
-    }
-    // koncowy channel większy od maksymalnej ilości kanałów
-    if (max > dataTable->spectraTableI[0].size())
-        max = dataTable->spectraTableI[0].size();
-
-    // ustalamy wartości zwracanego wektora
-    returnedValues[0] = min;
-    returnedValues[1] = max;
-
-    return returnedValues;
+    return {min, max};
 }
+
 
 // -----------------------------------------------------------------------------------
-std::vector <int> body::readMinMaxValuesFromEpochs(QTextEdit &minEpochlTE, QTextEdit &maxEpochlTE)
+
+std::vector<int> body::readMinMaxValuesFromEpochs(
+    QSpinBox& minEpoch,
+    QSpinBox& maxEpoch)
 {
-    std::vector <int> returnedValues = {-1,-1};
-    unsigned int min, max;
-    QString mins = minEpochlTE.toPlainText();
-    QString maxs = maxEpochlTE.toPlainText();
+    const int epochCount =
+        static_cast<int>(dataTable->spectraTableI.size());
 
-    // -- sprawdzamy, czy text edity sa wypelnione --
-    if (mins.toStdString() == "" || maxs.toStdString() == "")
+    if (epochCount == 0)
+        return {-1, -1};
+
+    const int min = minEpoch.value();
+    const int max = std::min(maxEpoch.value(), epochCount);
+
+    if (min < 1 || min > epochCount || min > max)
     {
-        popupMessage("Error!", "Fill text editors with text!");
-        return returnedValues;
+        popupMessage("Error!", "Invalid epoch range!");
+        return {-1, -1};
     }
 
-    // -- konwertujemy tera wartosci z text edit na inty--
-    try
-    {
-        min = stoi(mins.toStdString());
-        max = stoi(maxs.toStdString());
-    }
-    catch(...)
-    {
-        popupMessage("Error!", "Error while converting values");
-        return returnedValues;
-    }
-
-    // -- obsługujemy kilka przypadków błędnego wpisania paramatrów --
-    // początkowy channel większy od końcowego
-    if (min > max)
-    {
-        popupMessage("Error!", "Min channel > max channel!");
-        return returnedValues;
-    }
-    // początkowy channel mniejszy od 1
-    if (min < 1)
-    {
-        popupMessage("Error!", "Min channel < 1!");
-        return returnedValues;
-    }
-    // koncowy channel większy od maksymalnej ilości kanałów
-    if (max > dataTable->spectraTableI.size())
-        max = dataTable->spectraTableI.size();
-
-    // ustalamy wartości zwracanego wektora
-    returnedValues[0] = min;
-    returnedValues[1] = max;
-
-    return returnedValues;
+    return {min, max};
 }
+
 
 // -----------------------------------------------------------------------------------
 void body::connectSectionsToSlots()

@@ -393,8 +393,15 @@ public:
 public slots:
     // --- POBOCZNE SEKCJE DO EKSPORTU ---
     // -- metody pomocnicze --
-    std::vector < int > readMinMaxValuesFromChannels(QTextEdit & minChannelTE, QTextEdit & maxChannelTE);
-    std::vector < int > readMinMaxValuesFromEpochs(QTextEdit & minEpochlTE, QTextEdit & maxEpochlTE);
+    std::vector<int> readMinMaxValuesFromChannels(
+        QSpinBox& minChannel,
+        QSpinBox& maxChannel
+    );
+
+    std::vector<int> readMinMaxValuesFromEpochs(
+        QSpinBox& minEpoch,
+        QSpinBox& maxEpoch
+    );
     void closeOtherSections();
     void connectSectionsToSlots();
     // -- integrate --

@@ -1,4 +1,5 @@
 #include "export_dynamic_spectrum_widget.h"
+#include <limits>
 
 export_dynamic_spectrum_widget::export_dynamic_spectrum_widget(QObject * parent, const char * name)
 {
@@ -335,15 +336,15 @@ void export_dynamic_spectrum_widget::setUpWidgets(const char * name)
     this->setMaximumSize(100000,200);
 
     // - rozmiaty text editow -
-    startChannelTextEd->setMaximumSize(100,30);
-    endChannelTextEd->setMaximumSize(100,30);
-    startEpochTextEd->setMaximumSize(100,30);
-    endEpochTextEd->setMaximumSize(100,30);
+    startChannelSpinBox->setMaximumSize(100,30);
+    endChannelSpinBox->setMaximumSize(100,30);
+    startEpochSpinBox->setMaximumSize(100,30);
+    endEpochSpinBox->setMaximumSize(100,30);
 
-    startChannelTextEd->setMinimumSize(0,0);
-    endChannelTextEd->setMinimumSize(0,0);
-    startEpochTextEd->setMinimumSize(0,0);
-    endEpochTextEd->setMinimumSize(0,0);
+    startChannelSpinBox->setMinimumSize(0,0);
+    endChannelSpinBox->setMinimumSize(0,0);
+    startEpochSpinBox->setMinimumSize(0,0);
+    endEpochSpinBox->setMinimumSize(0,0);
 
     // - rozmiaty przyciskow -
     cancel->setMaximumSize(100000,100000);
@@ -363,16 +364,16 @@ void export_dynamic_spectrum_widget::setUpWidgets(const char * name)
     // - dodajemy do layoutow -
     // start chan
     startChannelLayout->addWidget(startChannelLabel,Qt::AlignHCenter);
-    startChannelLayout->addWidget(startChannelTextEd,Qt::AlignHCenter);
+    startChannelLayout->addWidget(startChannelSpinBox,Qt::AlignHCenter);
     // end chan
     endChannelLayout->addWidget(endChannelLabel,Qt::AlignHCenter);
-    endChannelLayout->addWidget(endChannelTextEd,Qt::AlignHCenter);
+    endChannelLayout->addWidget(endChannelSpinBox,Qt::AlignHCenter);
     // start epoch
     startEpochLayout->addWidget(startEpochLabel, Qt::AlignHCenter);
-    startEpochLayout->addWidget(startEpochTextEd, Qt::AlignHCenter);
+    startEpochLayout->addWidget(startEpochSpinBox, Qt::AlignHCenter);
     // end epoch
     endEpochlayout->addWidget(endEpochLabel, Qt::AlignHCenter);
-    endEpochlayout->addWidget(endEpochTextEd, Qt::AlignHCenter);
+    endEpochlayout->addWidget(endEpochSpinBox, Qt::AlignHCenter);
     // przyciski
     buttonsLayout->addWidget(cancel,Qt::AlignHCenter);
     buttonsLayout->addWidget(make,Qt::AlignHCenter);
@@ -383,4 +384,17 @@ void export_dynamic_spectrum_widget::setUpWidgets(const char * name)
     layout->addLayout(startEpochLayout,Qt::AlignHCenter);
     layout->addLayout(endEpochlayout,Qt::AlignHCenter);
     layout->addLayout(buttonsLayout,Qt::AlignHCenter);
+
+    for (QSpinBox* spin : {
+    startChannelSpinBox,
+    endChannelSpinBox,
+    startEpochSpinBox,
+    endEpochSpinBox
+    }) {
+        spin->setRange(1, std::numeric_limits<int>::max());
+        spin->setValue(1);
+        spin->setMaximumSize(100, 30);
+        spin->setMinimumSize(0, 0);
+    }
+
 }

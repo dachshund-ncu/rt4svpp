@@ -1,43 +1,60 @@
+
 #include "integrate_widget.h"
 
-integrate_widget::integrate_widget(QObject * parent, const char * name, const char * window_title)
+#include <limits>
+
+integrate_widget::integrate_widget(
+    QObject* parent,
+    const char* name,
+    const char* window_title
+)
 {
-    this->setWindowTitle(window_title);
+    if (window_title)
+        setWindowTitle(window_title);
+
     setUpWidget(name);
 }
 
-void integrate_widget::setUpWidget(const char * name)
+void integrate_widget::setUpWidget(const char* name)
 {
-    this->setVisible(false);
-    // - size policy -
-    this->setMaximumSize(200,150);
-    // - rozmiary text editów -
-    startingChannelInt->setMaximumSize(100,30);
-    endingChannelInt->setMaximumSize(100,30);
-    startingChannelInt->setMinimumSize(0,0);
-    endingChannelInt->setMinimumSize(0,0);
-    // - rozmiary przycisków -
-    make->setMinimumSize(100,50);
-    cancel->setMinimumSize(100,50);
-    // - teksty -
+    setVisible(false);
+    setMaximumSize(200, 150);
+
+    // Spin boxes
+    for (QSpinBox* spin : {startingChannelInt, endingChannelInt})
+    {
+        spin->setRange(1, std::numeric_limits<int>::max());
+        spin->setValue(1);
+        spin->setMaximumSize(100, 30);
+        spin->setMinimumSize(0, 0);
+    }
+
+    // Buttons
+    make->setMinimumSize(100, 50);
+    cancel->setMinimumSize(100, 50);
+
+    // Labels
     startChannelLabel->setText("Start");
     endChannelLabel->setText("End");
     make->setText("Go");
     cancel->setText("Cancel");
-    sectionLabel->setText(name);
-    // --------------------------------------
-    // start
-    startChannels->addWidget(startChannelLabel,Qt::AlignHCenter);
-    startChannels->addWidget(startingChannelInt,Qt::AlignHCenter);
-    // end
-    endChannels->addWidget(endChannelLabel,Qt::AlignHCenter);
-    endChannels->addWidget(endingChannelInt,Qt::AlignHCenter);
-    // przyciski
-    buttonsLayout->addWidget(cancel,Qt::AlignHCenter);
-    buttonsLayout->addWidget(make,Qt::AlignHCenter);
-    // do integrate
-    Layout->addWidget(sectionLabel,Qt::AlignHCenter);
-    Layout->addLayout(startChannels,Qt::AlignHCenter);
-    Layout->addLayout(endChannels,Qt::AlignHCenter);
-    Layout->addLayout(buttonsLayout,Qt::AlignHCenter);
+    sectionLabel->setText(name ? name : "");
+
+    // Start
+    startChannels->addWidget(startChannelLabel, Qt::AlignHCenter);
+    startChannels->addWidget(startingChannelInt, Qt::AlignHCenter);
+
+    // End
+    endChannels->addWidget(endChannelLabel, Qt::AlignHCenter);
+    endChannels->addWidget(endingChannelInt, Qt::AlignHCenter);
+
+    // Buttons
+    buttonsLayout->addWidget(cancel, Qt::AlignHCenter);
+    buttonsLayout->addWidget(make, Qt::AlignHCenter);
+
+    // Main layout
+    Layout->addWidget(sectionLabel, Qt::AlignHCenter);
+    Layout->addLayout(startChannels, Qt::AlignHCenter);
+    Layout->addLayout(endChannels, Qt::AlignHCenter);
+    Layout->addLayout(buttonsLayout, Qt::AlignHCenter);
 }
