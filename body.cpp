@@ -17,6 +17,7 @@
 #include <functional>
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QProgressBar>
 
 using namespace std;
 using namespace CCfits;
@@ -1989,7 +1990,6 @@ void body::runLoading(
 )
 {
     QProgressDialog dialog(this);
-
     dialog.setWindowTitle("Loading spectra");
     dialog.setLabelText("Preparing files...");
     dialog.setRange(0, 1);
@@ -1997,39 +1997,55 @@ void body::runLoading(
     dialog.setCancelButton(nullptr);
     dialog.setMinimumDuration(0);
     dialog.setWindowModality(Qt::WindowModal);
+    dialog.setAutoClose(false);
+    dialog.setAutoReset(false);
+
+    // -- own style --
+    auto* bar = new QProgressBar(&dialog);
+    bar->setTextVisible(true);
+    bar->setStyleSheet(R"(
+        QProgressBar {
+            background-color: #303030;
+            border: 1px solid #555555;
+            border-radius: 4px;
+            text-align: center;
+            color: white;
+            min-height: 20px;
+        }
+        QProgressBar::chunk {
+            background-color: #C2185B;
+            border-radius: 3px;
+        }
+    )");
+    dialog.setBar(bar);
 
     dialog.show();
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 
-    QCoreApplication::processEvents(
-        QEventLoop::ExcludeUserInputEvents
-    );
+    bool initialized = false;
 
-    auto progress = [&dialog](
+    auto progress = [&dialog, &initialized](
         std::size_t current,
         std::size_t total)
     {
-        dialog.setMaximum(static_cast<int>(total));
-        dialog.setValue(static_cast<int>(current));
+        if (!initialized) {
+            dialog.setRange(0, static_cast<int>(total));
+            initialized = true;
+        }
 
         dialog.setLabelText(
             QString("Loading spectra: %1 / %2")
                 .arg(current)
                 .arg(total)
         );
+        
 
-        QCoreApplication::processEvents(
-            QEventLoop::ExcludeUserInputEvents
-        );
+        dialog.setValue(static_cast<int>(current));
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     };
 
     loader(progress);
-
-    dialog.setValue(dialog.maximum());
     dialog.hide();
-
-    QCoreApplication::processEvents(
-        QEventLoop::ExcludeUserInputEvents
-    );
 }
 
 

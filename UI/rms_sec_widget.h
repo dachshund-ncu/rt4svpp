@@ -9,6 +9,7 @@
 #include "libs/qcustomplot.h"
 #include "data/spectral_container.h"
 #include "UI/custom_ui_elements.h"
+#include <algorithm>
 
 class Rms_sec_widget : public customWidget
 {
@@ -115,6 +116,7 @@ private:
     void clearGraphSelections();
     void customizeApperance();
     void customizeApperanceLight();
+    void autoscaleTimeAxes();
 
 private slots:
     void changeInteractions();

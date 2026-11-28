@@ -175,7 +175,7 @@ void Rms_sec_widget::setUpPlottables()
     spectrumOnPopupWindow->xAxis2->setTickLabels(false);
     spectrumOnPopupWindow->yAxis2->setTickLabels(false);
     // -- legenda --
-QFont f( "Arial", 10, QFont::Bold);
+    QFont f( "Arial", 10, QFont::Bold);
     RmsVsTime->legend->setVisible(true);
     RmsVsTime->legend->setFont(f);
     RmsVsTime->legend->setBrush(QColor(255, 255, 255, 50));
@@ -185,31 +185,46 @@ QFont f( "Arial", 10, QFont::Bold);
     intVsTime->legend->setBrush(QColor(255, 255, 255, 50));
     intVsTime->legend->setBorderPen(QPen(Qt::transparent));
     // -- connecting the axis --
-connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis2, SLOT(setRange(QCPRange)) );
-connect(RmsVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->yAxis2, SLOT(setRange(QCPRange)) );
-connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis2, SLOT(setRange(QCPRange)) );
-connect(tsysVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->yAxis2, SLOT(setRange(QCPRange)) );
-connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis2, SLOT(setRange(QCPRange)) );
-connect(intVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->yAxis2, SLOT(setRange(QCPRange)) );
-connect(spectrumOnPopupWindow->xAxis, SIGNAL(rangeChanged(QCPRange)), spectrumOnPopupWindow->xAxis2, SLOT(setRange(QCPRange)) );
-connect(spectrumOnPopupWindow->yAxis, SIGNAL(rangeChanged(QCPRange)), spectrumOnPopupWindow->yAxis2, SLOT(setRange(QCPRange)) );
+    connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis2, SLOT(setRange(QCPRange)) );
+    connect(RmsVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->yAxis2, SLOT(setRange(QCPRange)) );
+    connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis2, SLOT(setRange(QCPRange)) );
+    connect(tsysVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->yAxis2, SLOT(setRange(QCPRange)) );
+    connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis2, SLOT(setRange(QCPRange)) );
+    connect(intVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->yAxis2, SLOT(setRange(QCPRange)) );
+    connect(spectrumOnPopupWindow->xAxis, SIGNAL(rangeChanged(QCPRange)), spectrumOnPopupWindow->xAxis2, SLOT(setRange(QCPRange)) );
+    connect(spectrumOnPopupWindow->yAxis, SIGNAL(rangeChanged(QCPRange)), spectrumOnPopupWindow->yAxis2, SLOT(setRange(QCPRange)) );
     // -- connecting axes between each other --
-connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis, SLOT(setRange(QCPRange)) );
-connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis, SLOT(setRange(QCPRange)) );
-connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis, SLOT(setRange(QCPRange)) );
-connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis, SLOT(setRange(QCPRange)) );
-connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis, SLOT(setRange(QCPRange)) );
-connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis, SLOT(setRange(QCPRange)) );
+    connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis, SLOT(setRange(QCPRange)) );
+    connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis, SLOT(setRange(QCPRange)) );
+    connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis, SLOT(setRange(QCPRange)) );
+    connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis, SLOT(setRange(QCPRange)) );
+    connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis, SLOT(setRange(QCPRange)) );
+    connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis, SLOT(setRange(QCPRange)) );
+
+    const auto syncReplot = [this](const QCPRange&) {
+        RmsVsTime->replot(QCustomPlot::rpQueuedReplot);
+        tsysVsTime->replot(QCustomPlot::rpQueuedReplot);
+        intVsTime->replot(QCustomPlot::rpQueuedReplot);
+    };
+
+    const auto rangeChangedSignal =
+        QOverload<const QCPRange&>::of(&QCPAxis::rangeChanged);
+
+    connect(RmsVsTime->xAxis, rangeChangedSignal, this, syncReplot);
+    connect(tsysVsTime->xAxis, rangeChangedSignal, this, syncReplot);
+    connect(intVsTime->xAxis, rangeChangedSignal, this, syncReplot);
+
+
     // -- connecting crosshairs --
-QObject::connect(RmsVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairRmsVsTime(QMouseEvent*)));
-QObject::connect(tsysVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairTsysVsTime(QMouseEvent*)));
-QObject::connect(intVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairTintVsTime(QMouseEvent*)));
-    // --- pens ---
-QPen penLHC(Qt::red);
-QPen penRHC(Qt::green);
-QPen penV (Qt::black); // Qt::white used in case of dark mode
-QPen penI (QColor(0,0,255)); // QColor(135,206,250)) used in case of dark mode
-QPen pensForGraphs[4] = {penI, penV, penLHC, penRHC};
+    QObject::connect(RmsVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairRmsVsTime(QMouseEvent*)));
+    QObject::connect(tsysVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairTsysVsTime(QMouseEvent*)));
+    QObject::connect(intVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairTintVsTime(QMouseEvent*)));
+        // --- pens ---
+    QPen penLHC(Qt::red);
+    QPen penRHC(Qt::green);
+    QPen penV (Qt::black); // Qt::white used in case of dark mode
+    QPen penI (QColor(0,0,255)); // QColor(135,206,250)) used in case of dark mode
+    QPen pensForGraphs[4] = {penI, penV, penLHC, penRHC};
     std::string names[4] = {"I", "V", "LHC", "RHC"};
     // -- selection decorator --
     dekorator->setPen(QPen(Qt::magenta));
@@ -230,9 +245,9 @@ QPen pensForGraphs[4] = {penI, penV, penLHC, penRHC};
         spectrumOnPopupWindow->graph(i)->setLineStyle(QCPGraph::lsNone);
         spectrumOnPopupWindow->graph(i)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 4));
         // -- selected pens --
-QCPSelectionDecorator * dekRMS = new QCPSelectionDecorator();
+        QCPSelectionDecorator * dekRMS = new QCPSelectionDecorator();
         dekRMS->copyFrom(dekorator);
-QCPSelectionDecorator * dekINT = new QCPSelectionDecorator();
+        QCPSelectionDecorator * dekINT = new QCPSelectionDecorator();
         dekINT->copyFrom(dekorator);
         RmsVsTime->graph(i)->setSelectionDecorator(dekRMS);
         intVsTime->graph(i)->setSelectionDecorator(dekINT);
@@ -263,12 +278,12 @@ QCPSelectionDecorator * dekINT = new QCPSelectionDecorator();
     tsysVsTime->graph(0)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 4));
     tsysVsTime->graph(0)->setPen(pensForGraphs[0]);
     tsysVsTime->graph(0)->setSelectable(QCP::stSingleData);
-QCPSelectionDecorator * dekTSYS = new QCPSelectionDecorator();
+    QCPSelectionDecorator * dekTSYS = new QCPSelectionDecorator();
     dekTSYS->copyFrom(dekorator);
     tsysVsTime->graph(0)->setSelectionDecorator(dekTSYS);
-connect(RmsVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnRms() ) );
-connect(tsysVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnTsys() ) );
-connect(intVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnInt() ) );
+    connect(RmsVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnRms() ) );
+    connect(tsysVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnTsys() ) );
+    connect(intVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnInt() ) );
 }
 
 void Rms_sec_widget::placeOnGrid()
@@ -493,14 +508,14 @@ void Rms_sec_widget::fillWithData()
         return;
     /* BUGFIX */
     // -- czyścimy zaznaczenia --
-clearGraphSelections();
+    clearGraphSelections();
     indexOfTheSpectrum = 0;
     if (popupWindow->isVisible())
         popupWindow->setVisible(false);
     // -- zaczynamy pisać --
     // - w stylue c: deklarujemy kontenery -
     unsigned long int size = dataTable->spectraTableIERR.size();
-QVector < double > mjdTab(size), iRms(size), vRms(size), lhcRms(size), rhcRms(size), tsys(size);
+    QVector < double > mjdTab(size), iRms(size), vRms(size), lhcRms(size), rhcRms(size), tsys(size);
     // - zapełniamy wektory -
     for(unsigned long int i = 0; i < size; i++)
     {
@@ -514,7 +529,7 @@ QVector < double > mjdTab(size), iRms(size), vRms(size), lhcRms(size), rhcRms(si
         // --
         tsys[i] = dataTable->tsysTable[i];
     }
-recalculateIntegrationSlot();
+    recalculateIntegrationSlot();
     // -- dodajemy do graphów --
     // - RMS -
     RmsVsTime->graph(0)->setData(mjdTab, iRms);
@@ -524,9 +539,10 @@ recalculateIntegrationSlot();
     // - tsys -
     tsysVsTime->graph(0)->setData(mjdTab, tsys);
     // - skalowanie wykresów -
-autoscaleGraph(RmsVsTime);
-autoscaleGraph(tsysVsTime);
-replotGraphs();
+    autoscaleGraph(RmsVsTime);
+    autoscaleGraph(tsysVsTime);
+    autoscaleTimeAxes();
+    replotGraphs();
 }
 
 void Rms_sec_widget::replotGraphs()
@@ -1033,11 +1049,12 @@ void Rms_sec_widget::setLabelOnPopupWindow(int index)
 
 void Rms_sec_widget::rescaleGraphs()
 {
-autoscaleGraph(RmsVsTime);
-autoscaleGraph(tsysVsTime);
-autoscaleGraph(intVsTime);
-autoscaleGraph(spectrumOnPopupWindow);
-replotGraphs();
+    autoscaleGraph(RmsVsTime);
+    autoscaleGraph(tsysVsTime);
+    autoscaleGraph(intVsTime);
+    autoscaleGraph(spectrumOnPopupWindow);
+    autoscaleTimeAxes();
+    replotGraphs();
 }
 
 void Rms_sec_widget::flagActualEpoch()
@@ -1073,4 +1090,21 @@ void Rms_sec_widget::showCrosshairSlot()
         tsysVsTime->layer("crosshair")->replot();
         intVsTime->layer("crosshair")->replot();
     }
+}
+
+void Rms_sec_widget::autoscaleTimeAxes()
+{
+    if (dataTable->mjdTable.empty())
+        return;
+
+    const auto [minIt, maxIt] = std::minmax_element(
+        dataTable->mjdTable.begin(),
+        dataTable->mjdTable.end()
+    );
+
+    const double minX = *minIt;
+    const double maxX = *maxIt;
+    const double margin = maxX > minX ? (maxX - minX) * 0.05 : 0.5;
+
+    RmsVsTime->xAxis->setRange(minX - margin, maxX + margin);
 }
