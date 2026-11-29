@@ -27,20 +27,9 @@ public:
     QPushButton* make = new QPushButton(this);
     QPushButton* cancel = new QPushButton(this);
 
-    // Layouts
-    QVBoxLayout* Layout = new QVBoxLayout(this);
-    QHBoxLayout* startChannels = new QHBoxLayout();
-    QHBoxLayout* endChannels = new QHBoxLayout();
-    QHBoxLayout* buttonsLayout = new QHBoxLayout();
-
     // Channel selectors
     QSpinBox* startingChannelInt = new QSpinBox(this);
     QSpinBox* endingChannelInt = new QSpinBox(this);
-
-    // Labels
-    QLabel* sectionLabel = new QLabel(this);
-    QLabel* startChannelLabel = new QLabel(this);
-    QLabel* endChannelLabel = new QLabel(this);
 
 private:
     void setUpWidget(const char* name = nullptr);

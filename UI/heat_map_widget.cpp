@@ -1,205 +1,173 @@
 #include "heat_map_widget.h"
+#include <QMessageBox>
+#include <QPainter>
+#include <QStyle>
+#include <QToolButton>
 
 #include <cmath>
 #include <limits>
+
+namespace {
+class SpectrumToolLayout final : public QLayout
+{
+public:
+    explicit SpectrumToolLayout(QWidget* parent) : QLayout(parent)
+    {
+        setContentsMargins(6, 6, 6, 6);
+        setSpacing(6);
+    }
+
+    ~SpectrumToolLayout() override
+    {
+        while (!groups.isEmpty())
+            delete groups.takeLast();
+    }
+
+    void addItem(QLayoutItem* item) override { groups.append(item); }
+    int count() const override { return groups.size(); }
+    QLayoutItem* itemAt(int index) const override { return groups.value(index); }
+    QLayoutItem* takeAt(int index) override
+    {
+        return index >= 0 && index < groups.size() ? groups.takeAt(index) : nullptr;
+    }
+
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override
+    {
+        const auto margins = contentsMargins();
+        const int innerWidth = qMax(0, width - margins.left() - margins.right());
+        return arrange(QRect(0, 0, innerWidth, 0), false) + margins.top() + margins.bottom();
+    }
+
+    QSize sizeHint() const override
+    {
+        QSize size(0, 0);
+        for (const auto* group : groups) {
+            const QSize groupSize = group->sizeHint();
+            size.rwidth() += groupSize.width();
+            size.rheight() = qMax(size.height(), groupSize.height());
+        }
+        size.rwidth() += qMax(0, count() - 1) * spacing();
+        const auto margins = contentsMargins();
+        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+    }
+
+    QSize minimumSize() const override
+    {
+        QSize size(0, 0);
+        for (const auto* group : groups)
+            size = size.expandedTo(group->sizeHint());
+        const auto margins = contentsMargins();
+        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+    }
+
+    void setGeometry(const QRect& rect) override
+    {
+        QLayout::setGeometry(rect);
+        arrange(contentsRect(), true);
+    }
+
+private:
+    int arrange(const QRect& rect, bool setPositions) const
+    {
+        const int left = rect.x();
+        const int end = left + rect.width();
+        int x = left;
+        int y = rect.y();
+        int rowHeight = 0;
+        for (auto* group : groups) {
+            const QSize size = group->sizeHint();
+            if (x > left && x + size.width() > end) {
+                x = left;
+                y += rowHeight + spacing();
+                rowHeight = 0;
+            }
+            if (setPositions)
+                group->setGeometry(QRect(QPoint(x, y), size));
+            x += size.width() + spacing();
+            rowHeight = qMax(rowHeight, size.height());
+        }
+        return y + rowHeight - rect.y();
+    }
+
+    QList<QLayoutItem*> groups;
+};
+
+QIcon spectrumIcon(const QString& path, const QColor& color)
+{
+    QPixmap pixmap(path);
+    QPainter painter(&pixmap);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    painter.fillRect(pixmap.rect(), color);
+    painter.end();
+    return QIcon(pixmap);
+}
+} // namespace
 
 // -- konstruktor widgetu --
 // -- od razu ustala wskaźnik na kontener z danymi --
 heat_map_widget::heat_map_widget(spectral_container* dataTable) : dataTable(dataTable)
 {
-
+    setAttribute(Qt::WA_StyledBackground);
+    setProperty("appSurface", "view");
     this->setVisible(false);
     setButtonsProperties();
+    setToolbarIcons(true);
     processTextEdits();
     placeWidgets();
     managePlottables();
     setLabelTexts();
     connectForAxis();
     setDownPolButtons();
-    customizeApperance();
-    //this->setGeometry(200,200, 1366, 720);
 }
 
-void heat_map_widget::customizeApperance()
+void heat_map_widget::setToolbarIcons(bool darkMode)
 {
-        QString toolBarSS = R"(
-            QWidget {
-                background-color: transparent;
-            }
-            QLabel {
-                background-color: transparent;
-                color: white; /* text color */
-                font-size: 15px; /* font size */
-                text-align: left;
-                font-family: silka;
-            }
-            QToolButton {
-                background-color: transparent; /* background color */
-                color: white; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 4px; /* border radius */
-                text-align: left;
-                font-family: silka;
-            }
+    const QColor foreground = darkMode ? Qt::white : Qt::black;
+    Ibut->setIcon(spectrumIcon(":/images/spectrum/stokes-i.svg", foreground));
+    Vbut->setIcon(spectrumIcon(":/images/spectrum/stokes-v.svg", foreground));
+    LHCbut->setIcon(spectrumIcon(":/images/spectrum/lhc.svg", foreground));
+    RHCbut->setIcon(spectrumIcon(":/images/spectrum/rhc.svg", foreground));
+    recreateIButton->setIcon(spectrumIcon(":/images/spectrum/recalculate-iv.svg", foreground));
+    saveEdition->setIcon(spectrumIcon(":/images/spectrum/save-edits.svg", foreground));
+    makeLcsButton->setIcon(spectrumIcon(":/images/spectrum/export-light-curve.svg", foreground));
+    makeSpectrumButton->setIcon(spectrumIcon(":/images/spectrum/export-spectrum.svg", foreground));
 
-            QToolButton:hover {
-                background-color: rgba(255,255,255,10%);
-                /*border: 1px solid rgba(255,255,255, 15%);*/
-            }
-            QToolButton:pressed {
-                background-color: rgba(255,255,255,15%);
-                /*border: 1px solid rgba(255,255,255, 15%);*/
-            }
-            QToolButton:checked {
-                background-color: rgba(255,255,255,10%);
-            }
-            QToolTip {
-                background-color: #141414;
-                color: white; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 4px; /* border radius */
-                text-align: left;
-                font-family: silka;
-            }
-            QSpinBox {
-                background-color: rgba(255,255,255,5%);
-                color: white; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 4px; /* border radius */
-                text-align: left;
-                font-family: silka;
-            }
-        )";
-        QString widget_ss = R"(
-            QWidget {
-                background-color: rgba(255,255,255,5%);
-            }
-        )";
-
-//        heatMapWidget_w->setAttribute()
-        heatMapWidget_w->setStyleSheet(widget_ss);
-        colorbarWidget_w->setStyleSheet(widget_ss);
-        spectrum_w->setStyleSheet(widget_ss);
-        lcs_w->setStyleSheet(widget_ss);
-        this->bottomToolBar->setStyleSheet(toolBarSS);
-        this->leftLabel->setStyleSheet(toolBarSS);
-        this->rightLabel->setStyleSheet(toolBarSS);
-        this->cv->setDarkModeW();
-        setIconsDark();
-}
-
-void heat_map_widget::customizeApperanceLight(){
-    QString toolBarSS = R"(
-            QWidget {
-                background-color: transparent;
-            }
-            QLabel {
-                background-color: transparent;
-                color: black; /* text color */
-                font-size: 15px; /* font size */
-                text-align: left;
-                font-family: silka;
-            }
-            QToolButton {
-                background-color: transparent; /* background color */
-                color: black; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 4px; /* border radius */
-                text-align: left;
-                font-family: silka;
-            }
-
-            QToolButton:hover {
-                background-color: rgba(0,0,0,27%);
-            }
-            QToolButton:pressed {
-                background-color: rgba(0,0,0,27%);
-            }
-            QToolButton:checked {
-                border-left-color: #C2185B;
-                background-color: rgba(0,0,0,27%);/*#C2185B;*/
-            }
-            QToolTip {
-                background-color: #141414;
-                color: light; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 4px; /* border radius */
-                text-align: left;
-                font-family: silka;
-            }
-            QSpinBox {
-                background-color: rgba(0,0,0,9%);
-                color: black; /* text color */
-                padding: 4px; /* padding */
-                font-size: 15px; /* font size */
-                border-radius: 4px; /* border radius */
-                text-align: left;
-                font-family: silka;
-            }
-        )";
-    QString widget_ss = R"(
-            QWidget {
-                background-color: rgba(0,0,0,9%);
-            }
-        )";
-
-    //        heatMapWidget_w->setAttribute()
-    heatMapWidget_w->setStyleSheet(widget_ss);
-    colorbarWidget_w->setStyleSheet(widget_ss);
-    spectrum_w->setStyleSheet(widget_ss);
-    lcs_w->setStyleSheet(widget_ss);
-    this->bottomToolBar->setStyleSheet(toolBarSS);
-    this->leftLabel->setStyleSheet(toolBarSS);
-    this->rightLabel->setStyleSheet(toolBarSS);
-    this->cv->setLightModeW();
-    setIconsLight();
-}
-
-void heat_map_widget::setIconsLight(){
     yDownBorder->setIcon(QIcon(":/images/DOWNicon.svg"));
     yUpBorder->setIcon(QIcon(":/images/UPicon.svg"));
     xDownBorder->setIcon(QIcon(":/images/LEFTicon.svg"));
     xUpBorder->setIcon(QIcon(":/images/RIGHTicon.svg"));
-    flag->setIcon(QIcon(":/images/flag-regular_black.svg"));
-    rotate->setIcon(QIcon(":/images/rotate-left-solid_black.svg"));
-    rotate_minus->setIcon(QIcon(":/images/rotate-right-solid_black.svg"));
+    flag->setIcon(QIcon(darkMode ? ":/images/flag-regular.svg" : ":/images/flag-regular_black.svg"));
+    rotate->setIcon(QIcon(darkMode ? ":/images/rotate-left-solid.svg" : ":/images/rotate-left-solid_black.svg"));
+    rotate_minus->setIcon(QIcon(darkMode ? ":/images/rotate-right-solid.svg" : ":/images/rotate-right-solid_black.svg"));
 }
-
-void heat_map_widget::setIconsDark(){
-    yDownBorder->setIcon(QIcon(":/images/DOWNicon.svg"));
-    yUpBorder->setIcon(QIcon(":/images/UPicon.svg"));
-    xDownBorder->setIcon(QIcon(":/images/LEFTicon.svg"));
-    xUpBorder->setIcon(QIcon(":/images/RIGHTicon.svg"));
-    flag->setIcon(QIcon(":/images/flag-regular.svg"));
-    rotate->setIcon(QIcon(":/images/rotate-left-solid.svg"));
-    rotate_minus->setIcon(QIcon(":/images/rotate-right-solid.svg"));
-}
-
 
 void heat_map_widget::setButtonsProperties()
 {
     // -------------------------
     // -- teksty --
     flag->setText("Flag");
-    makeLcsButton->setText("Export LC");
-    makeSpectrumButton->setText("Export Spectrum");
-    recreateIButton->setText("Recal IV");
-    saveEdition->setText("Save");
+    makeLcsButton->setText(tr("Export light curve"));
+    makeSpectrumButton->setText(tr("Export spectrum"));
+    recreateIButton->setText(tr("Recalculate Stokes I and V"));
+    saveEdition->setText(tr("Save edited spectra"));
     // -------------------------
     // -- action icons --
+
+    yDownBorder->setText(tr("Set lower velocity limit"));
+    yUpBorder->setText(tr("Set upper velocity limit"));
+    xDownBorder->setText(tr("Set first epoch"));
+    xUpBorder->setText(tr("Set last epoch"));
+    rotate->setText(tr("Rotate selected spectrum"));
+    rotate_minus->setText(tr("Rotate selected spectrum in the opposite direction"));
 
     yDownBorder->setToolTip("Set actually selected channel's velocity as MINIMUM on heat map");
     yUpBorder->setToolTip("Set actually selected channel's velocity as MAXIMUM on heat map");
     xDownBorder->setToolTip("Set actually selected epoch as MINIMUM on heat map");
     xUpBorder->setToolTip("Set actually selected epoch as MAXIMUM on heat map");
     // --
-    Ibut->setText("I  ");
-    Vbut->setText("V  ");
+    Ibut->setText("I");
+    Vbut->setText("V");
     LHCbut->setText("LHC");
     RHCbut->setText("RHC");
     Ibut->setToolTip("Show STOKES I");
@@ -230,7 +198,7 @@ void heat_map_widget::processTextEdits()
     );
 
     numberOfRotatedChannelsSpinBox->setValue(1);
-    numberOfRotatedChannelsSpinBox->setMaximumSize(90, 30);
+    numberOfRotatedChannelsSpinBox->setMaximumWidth(80);
     numberOfRotatedChannelsSpinBox->setToolTip(
         "Number of channels to rotate"
     );
@@ -239,31 +207,32 @@ void heat_map_widget::processTextEdits()
 
 void heat_map_widget::placeWidgets()
 {
-    // -- rozmieszczamy przyciski --
-    bottomToolBar->addAction(Ibut);
-    bottomToolBar->addAction(Vbut);
-    bottomToolBar->addAction(LHCbut);
-    bottomToolBar->addAction(RHCbut);
-    bottomToolBar->addSeparator();
-    bottomToolBar->addAction(yDownBorder);
-    bottomToolBar->addAction(yUpBorder);
-    bottomToolBar->addAction(xDownBorder);
-    bottomToolBar->addAction(xUpBorder);
-    bottomToolBar->addSeparator();
-    bottomToolBar->addAction(recreateIButton);
-    bottomToolBar->addAction(flag);
-    bottomToolBar->addSeparator();
-    bottomToolBar->addAction(rotate);
-    bottomToolBar->addAction(rotate_minus);
-    bottomToolBar->addWidget(numberOfRotatedChannelsSpinBox);
-    bottomToolBar->addSeparator();
-    bottomToolBar->addAction(saveEdition);
-    bottomToolBar->addSeparator();
-    bottomToolBar->addAction(makeLcsButton);
-    bottomToolBar->addAction(makeSpectrumButton);
+    spectrumTools->setObjectName("spectrumTools");
 
-    // --
-    bottomDynSpecButtons->setSpacing(1);
+    auto* toolsLayout = new SpectrumToolLayout(spectrumTools);
+    const int iconSize = spectrumTools->style()->pixelMetric(QStyle::PM_ToolBarIconSize);
+    const auto addToolGroup = [&](const QList<QAction*>& actions, QWidget* input = nullptr) {
+        auto* group = new QWidget(spectrumTools);
+        auto* groupLayout = new QHBoxLayout(group);
+        groupLayout->setContentsMargins(0, 0, 0, 0);
+        groupLayout->setSpacing(3);
+        if (input)
+            groupLayout->addWidget(input);
+        for (auto* action : actions) {
+            auto* button = new QToolButton(group);
+            button->setDefaultAction(action);
+            button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            button->setIconSize(QSize(iconSize, iconSize));
+            button->setFocusPolicy(Qt::TabFocus);
+            groupLayout->addWidget(button);
+        }
+        toolsLayout->addWidget(group);
+    };
+    addToolGroup({Ibut, Vbut, LHCbut, RHCbut});
+    addToolGroup({yDownBorder, yUpBorder, xDownBorder, xUpBorder});
+    addToolGroup({rotate, rotate_minus}, numberOfRotatedChannelsSpinBox);
+    addToolGroup({recreateIButton, flag});
+    addToolGroup({saveEdition, makeLcsButton, makeSpectrumButton});
     // --
     heatMapLayout->addWidget(heatMapPlot);
     colorbarLayout->addWidget(colorbarWidget);
@@ -276,14 +245,17 @@ void heat_map_widget::placeWidgets()
     grid->addWidget(lcs_w, 4,6,4,4);
     grid->addWidget(colorbarWidget_w, 0, 0, 1, 6);
     // -- przyciski --
-    //grid->addLayout(onDynSpecButtons,8,0,1,6);
-    grid->addWidget(bottomToolBar,8,0,1,6);
-    grid->addWidget(leftLabel, 8,6);
-    grid->addWidget(rightLabel, 8,8);
+    grid->addWidget(spectrumTools, 8, 0, 1, 6, Qt::AlignTop);
+    auto* readouts = new QWidget(this);
+    auto* readoutLayout = new QHBoxLayout(readouts);
+    readoutLayout->setContentsMargins(8, 6, 8, 6);
+    readoutLayout->addWidget(leftLabel, 1, Qt::AlignTop);
+    readoutLayout->addWidget(rightLabel, 1, Qt::AlignTop);
+    grid->addWidget(readouts, 8, 6, 1, 4, Qt::AlignTop);
     // -- ustalamy column stretch --
     for(int i = 0; i < grid->columnCount(); i++)
         grid->setColumnStretch(i, 1);
-    for(int i = 0; i < grid->rowCount(); i++)
+    for(int i = 0; i < 8; i++)
         grid->setRowStretch(i, 1);
     grid->setSpacing(10);
 }
@@ -944,9 +916,7 @@ void heat_map_widget::saveEditedSpectra()
     {
         CustomMessageBox ee(
             "Message to you",
-            tr("There are no edited spectra, so nothing will be saved"),
-            nullptr,
-            this->darkMode);
+            tr("There are no edited spectra, so nothing will be saved"));
         ee.exec();
         return;
     }
@@ -972,9 +942,7 @@ void heat_map_widget::saveEditedSpectra()
     message = "Created lc over channel " + std::to_string(yIndex+1) + "\n" + "Saved to " + dataTable->getAverOverVelFileName(yIndex+1, yIndex+1);
     CustomMessageBox ee(
         "Message to you",
-        QString::fromStdString("Saved all spectra succesfully!"),
-        nullptr,
-        this->darkMode);
+        QString::fromStdString("Saved all spectra succesfully!"));
     ee.exec();
 }
 
@@ -992,9 +960,7 @@ void heat_map_widget::makeLCS()
     message = "Created lc over channel " + std::to_string(yIndex+1) + "\n" + "Saved to " + dataTable->getAverOverVelFileName(yIndex+1, yIndex+1);
     CustomMessageBox ee(
         "Message to you",
-        QString::fromStdString(message),
-        nullptr,
-        this->darkMode);
+        QString::fromStdString(message));
     ee.exec();
 }
 
@@ -1003,7 +969,7 @@ void heat_map_widget::makeSpectrum()
     try {
         dataTable->averOverTime4Pols(xIndex + 1, xIndex + 1);
     } catch (const std::exception& error) {
-        CustomMessageBox message("Spectrum export error", QString::fromUtf8(error.what()), this, darkMode);
+        CustomMessageBox message("Spectrum export error", QString::fromUtf8(error.what()), this);
         message.exec();
         return;
     }
@@ -1011,9 +977,7 @@ void heat_map_widget::makeSpectrum()
     message = "Exported spectrum for epoch no. " + std::to_string(xIndex+1) + "\n" + "Saved to " + dataTable->getAverOverTimeFileName(xIndex+1, xIndex+1);
     CustomMessageBox ee(
         "Message to you",
-        QString::fromStdString(message),
-        nullptr,
-        this->darkMode);
+        QString::fromStdString(message));
     ee.exec();
 }
 
@@ -1145,8 +1109,7 @@ void heat_map_widget::setDarkMode()
     QPen background(Qt::transparent);
 //    QPen background(QColor(255,255,255, 9));
     colorCanvas(background, spinesPen);
-    this->setDarkModeW();
-    customizeApperance();
+    setToolbarIcons(true);
 }
 
 void heat_map_widget::setLightMode()
@@ -1162,8 +1125,7 @@ void heat_map_widget::setLightMode()
     QPen spinesPen(Qt::black);
     QPen background(Qt::transparent);
     colorCanvas(background, spinesPen);
-    this->setLightModeW();
-    customizeApperanceLight();
+    setToolbarIcons(false);
 }
 
 void heat_map_widget::darthMode(bool enabled)
@@ -1176,7 +1138,6 @@ void heat_map_widget::darthMode(bool enabled)
     colorbarWidget->replot();
     spectrumPlot->replot();
     lcsPlot->replot();
-    this->darkMode = enabled;
 }
 
 void heat_map_widget::flagActualEpoch()

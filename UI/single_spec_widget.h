@@ -17,7 +17,7 @@
 #include <vector>
 #include <string>
 #include "UI/custom_ui_elements.h"
-class single_spec_widget : public customWidget
+class single_spec_widget : public QWidget
 {
     Q_OBJECT
 public:
@@ -36,17 +36,14 @@ public:
     // -- lista --
     QListWidget * listOfObservations = new QListWidget(this);
     // -- ploty --
-    QWidget * singleSpectrumWidget_w = new QWidget(this);
+    customWidget * singleSpectrumWidget_w = new customWidget(this);
     QVBoxLayout * singleSpectrumWidget__layout = new QVBoxLayout(singleSpectrumWidget_w);
     QCustomPlot * SingleSpectrumWidget = new QCustomPlot(this);
     // -- kontenery --
     std::vector < int > epochsPlotted;
     // -- boole --
     bool listOfObservationsFIlled = 0;
-    bool darkMode = false;
 private:
-    void customizeApperance();
-    void customizeApperanceLight();
     void setUpButtons();
     void placeEverythingTogether();
     void setUpPlots();

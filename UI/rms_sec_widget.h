@@ -11,7 +11,7 @@
 #include "UI/custom_ui_elements.h"
 #include <algorithm>
 
-class Rms_sec_widget : public customWidget
+class Rms_sec_widget : public QWidget
 {
     Q_OBJECT
 public:
@@ -93,7 +93,6 @@ public:
     bool popupWindowOpened = false;
     int indexOfTheSpectrum = 0;
     // --------------------------
-    bool darkMode = false;
     // -----------------------------------------------------
 private:
     void setUpButtons();
@@ -114,8 +113,6 @@ private:
     void fillPopupWindowWithData(int index);
     void setLabelOnPopupWindow(int index);
     void clearGraphSelections();
-    void customizeApperance();
-    void customizeApperanceLight();
     void autoscaleTimeAxes();
 
 private slots:

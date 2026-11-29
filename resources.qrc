@@ -2,6 +2,11 @@
     <qresource prefix="/">
         <file>images/deathstaradder.svg</file>
         <file>images/dropdown-chevron.svg</file>
+        <file>images/dropdown-chevron-up.svg</file>
+        <file>images/checkmark.svg</file>
+        <file>styles/material.qss</file>
+        <file>styles/light.qss</file>
+        <file>styles/dark.qss</file>
         <file>images/loadFitsFilesIcon.svg</file>
         <file>images/loadFitsAVRIcon.svg</file>
         <file>images/reloadIcon.svg</file>
@@ -36,6 +41,14 @@
         <file>images/rotate-left-solid_black.svg</file>
         <file>images/rotate-right-solid_black.svg</file>
         <file>images/flag-regular_black.svg</file>
+        <file>images/spectrum/stokes-i.svg</file>
+        <file>images/spectrum/stokes-v.svg</file>
+        <file>images/spectrum/lhc.svg</file>
+        <file>images/spectrum/rhc.svg</file>
+        <file>images/spectrum/recalculate-iv.svg</file>
+        <file>images/spectrum/save-edits.svg</file>
+        <file>images/spectrum/export-light-curve.svg</file>
+        <file>images/spectrum/export-spectrum.svg</file>
         <file>images/logo-umk-en.png</file>
     </qresource>
 </RCC>

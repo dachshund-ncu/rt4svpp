@@ -1,6 +1,8 @@
 
 #include "integrate_widget.h"
 
+#include <QFormLayout>
+
 #include <limits>
 
 integrate_widget::integrate_widget(
@@ -18,43 +20,35 @@ integrate_widget::integrate_widget(
 void integrate_widget::setUpWidget(const char* name)
 {
     setVisible(false);
-    setMaximumSize(200, 150);
-
-    // Spin boxes
-    for (QSpinBox* spin : {startingChannelInt, endingChannelInt})
-    {
+    for (QSpinBox* spin : {startingChannelInt, endingChannelInt}) {
         spin->setRange(1, std::numeric_limits<int>::max());
         spin->setValue(1);
-        spin->setMaximumSize(100, 30);
-        spin->setMinimumSize(0, 0);
     }
 
-    // Buttons
-    make->setMinimumSize(100, 50);
-    cancel->setMinimumSize(100, 50);
+    auto* heading = new QLabel(name ? name : "", this);
+    heading->setProperty("textRole", "title");
+    heading->setWordWrap(true);
 
-    // Labels
-    startChannelLabel->setText("Start");
-    endChannelLabel->setText("End");
-    make->setText("Go");
-    cancel->setText("Cancel");
-    sectionLabel->setText(name ? name : "");
+    auto* form = new QFormLayout;
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setHorizontalSpacing(16);
+    form->setVerticalSpacing(8);
+    form->addRow(tr("Start"), startingChannelInt);
+    form->addRow(tr("End"), endingChannelInt);
 
-    // Start
-    startChannels->addWidget(startChannelLabel, Qt::AlignHCenter);
-    startChannels->addWidget(startingChannelInt, Qt::AlignHCenter);
+    auto* buttons = new QHBoxLayout;
+    buttons->addStretch();
+    cancel->setText(tr("Cancel"));
+    cancel->setProperty("buttonRole", "secondary");
+    make->setText(tr("Go"));
+    make->setProperty("buttonRole", "primary");
+    buttons->addWidget(cancel);
+    buttons->addWidget(make);
 
-    // End
-    endChannels->addWidget(endChannelLabel, Qt::AlignHCenter);
-    endChannels->addWidget(endingChannelInt, Qt::AlignHCenter);
-
-    // Buttons
-    buttonsLayout->addWidget(cancel, Qt::AlignHCenter);
-    buttonsLayout->addWidget(make, Qt::AlignHCenter);
-
-    // Main layout
-    Layout->addWidget(sectionLabel, Qt::AlignHCenter);
-    Layout->addLayout(startChannels, Qt::AlignHCenter);
-    Layout->addLayout(endChannels, Qt::AlignHCenter);
-    Layout->addLayout(buttonsLayout, Qt::AlignHCenter);
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(20, 16, 20, 16);
+    layout->setSpacing(12);
+    layout->addWidget(heading);
+    layout->addLayout(form);
+    layout->addLayout(buttons);
 }

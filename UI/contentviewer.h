@@ -9,16 +9,13 @@
 class contentViewer : public customPopupWidget
 {
 public:
-    contentViewer(customWidget* parent = nullptr);
+    contentViewer();
     void setContent(std::string text, const std::string& fileName = {});
     void show();
-    void setDarkModeW();
-    void setLightModeW();
 
 private:
     void initializeLayout();
     void copySelection();
-    void applyTableTheme(bool dark);
     QVBoxLayout* layout = new QVBoxLayout(this);
     QTableWidget* table = new QTableWidget(this);
 };

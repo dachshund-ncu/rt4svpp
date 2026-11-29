@@ -65,7 +65,7 @@ public:
     // END OF NEW STUFF
 
     // -- deklarujemy obiekty w programie  --
-    customWidget window; // okno
+    QWidget window; // okno
     QGridLayout * grid = new QGridLayout(&window); // siatka
     // --------------------------------------
 
@@ -176,7 +176,6 @@ public:
 
 
     // boole
-    bool rms_section_opened = 0;
 
     // bole
     bool geometry_window_set = 0;
@@ -189,8 +188,6 @@ public:
     bool calibration_section_opened = false;
     bool calibration_done = false;
     bool color_scale_indicator = 0;
-    bool dynamic_spectrum_opened = 0;
-    bool single_spectrum_opened = 0;
     bool graphs_next_to_dynamical_spectrum = 0;
     bool layers_single_dyn_exist = 0;
     bool vel_line_added = 0;
@@ -244,11 +241,9 @@ private:
     void showShortcutHelp();
     void showAbout();
     bool checkIfFits(const char * filename);
-    void setCheckedProperButtons();
-    void customizeApperance();
-    void customizeApperanceLight();
+    QWidget* displayedView = nullptr;
+    void showView(QWidget* view);
     void popupMessage(std::string message_type, std::string message_text);
-    void darthMode(bool mode = false);
     void loadSpectra(const std::vector<std::string>& filenames);
     void loadSpectra(const std::string& listFile);
     void runLoading(

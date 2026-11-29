@@ -1,0 +1,285 @@
+/* Shared component geometry and accent states. Load light.qss or dark.qss after this file. */
+
+QWidget[appSurface="view"],
+QWidget[appSurface="panel"],
+QWidget[appSurface="dialog"],
+QTabWidget#rmsTools::pane {
+    border: 1px solid transparent;
+    border-radius: 12px;
+}
+
+QLabel[textRole="title"] {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+QLabel#universityBrandingText {
+    font-size: 12px;
+}
+
+QMenuBar,
+QWidget#universityBranding,
+QToolBar,
+QLabel {
+    background-color: transparent;
+}
+
+QMenuBar::item {
+    padding: 7px 12px;
+    border-radius: 14px;
+}
+
+QMenu {
+    padding: 6px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+}
+
+QMenu::item {
+    padding: 7px 24px;
+    border-radius: 6px;
+}
+
+QMenu::item:checked {
+    background-color: #C2185B;
+    color: white;
+}
+
+QMenu::item:checked:selected {
+    background-color: #AD1457;
+}
+
+QToolBar {
+    border: none;
+    spacing: 3px;
+}
+
+QToolBar#viewNavigation {
+    padding: 6px 4px;
+    spacing: 8px;
+}
+
+QToolBar::separator:horizontal {
+    width: 1px;
+    margin: 6px 4px;
+}
+
+QPushButton,
+QToolButton {
+    border: 2px solid transparent;
+    font-weight: 500;
+}
+
+QPushButton {
+    border-radius: 18px;
+    padding: 6px 14px;
+    min-height: 20px;
+}
+
+QDialogButtonBox QPushButton {
+    min-width: 64px;
+}
+
+QToolButton {
+    background-color: transparent;
+    border-radius: 10px;
+    padding: 4px;
+    min-width: 20px;
+    min-height: 20px;
+}
+
+QToolBar#viewNavigation QToolButton {
+    border-radius: 20px;
+    padding: 8px;
+}
+
+QToolBar#viewNavigation QToolButton:checked {
+    border-color: #C2185B;
+}
+
+QToolBar#viewNavigation QToolButton:focus:enabled:!checked {
+    border-color: transparent;
+    outline: none;
+}
+
+QWidget#spectrumTools QToolButton:checked {
+    border-bottom-color: #C2185B;
+}
+
+QPushButton[buttonRole="secondary"] {
+    background-color: transparent;
+    border-color: transparent;
+}
+
+QPushButton[buttonRole="primary"]:enabled {
+    background-color: #C2185B;
+    border-color: #C2185B;
+    color: white;
+}
+
+QPushButton[buttonRole="primary"]:hover:enabled {
+    background-color: #AD1457;
+    border-color: #AD1457;
+}
+
+QPushButton[buttonRole="primary"]:pressed:enabled {
+    background-color: #880E4F;
+    border-color: #880E4F;
+}
+
+QPushButton:focus:enabled,
+QToolButton:focus:enabled:!checked,
+QWidget#spectrumTools QToolButton:focus:enabled,
+QPushButton[buttonRole="secondary"]:focus:enabled {
+    border-color: #C2185B;
+}
+
+QPushButton[buttonRole="primary"]:focus:enabled {
+    border-color: white;
+}
+
+QSpinBox,
+QDoubleSpinBox,
+QComboBox {
+    border: 2px solid transparent;
+    border-radius: 8px;
+    min-height: 20px;
+}
+
+QSpinBox,
+QDoubleSpinBox {
+    padding: 3px 22px 3px 6px;
+}
+
+QSpinBox::up-button,
+QSpinBox::down-button,
+QDoubleSpinBox::up-button,
+QDoubleSpinBox::down-button {
+    width: 20px;
+    border: none;
+}
+
+QSpinBox::up-arrow,
+QDoubleSpinBox::up-arrow {
+    image: url(:/images/dropdown-chevron-up.svg);
+    width: 10px;
+    height: 10px;
+}
+
+QSpinBox::down-arrow,
+QDoubleSpinBox::down-arrow {
+    image: url(:/images/dropdown-chevron.svg);
+    width: 10px;
+    height: 10px;
+}
+
+QComboBox {
+    combobox-popup: 0;
+    padding: 5px 28px 5px 10px;
+}
+
+QDialog#exportSettings QComboBox {
+    min-width: 140px;
+}
+
+QComboBox::drop-down {
+    width: 26px;
+    border: none;
+}
+
+QComboBox::down-arrow {
+    image: url(:/images/dropdown-chevron.svg);
+    width: 12px;
+    height: 12px;
+}
+
+QSpinBox:focus:enabled,
+QDoubleSpinBox:focus:enabled,
+QComboBox:focus:enabled {
+    border-color: #C2185B;
+}
+
+QCheckBox {
+    border: 2px solid transparent;
+    border-radius: 6px;
+    spacing: 8px;
+    padding: 3px;
+}
+
+QCheckBox:focus:enabled {
+    border-color: #C2185B;
+}
+
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+}
+
+QCheckBox::indicator:checked {
+    background-color: #C2185B;
+    border-color: #C2185B;
+    image: url(:/images/checkmark.svg);
+}
+
+QCheckBox::indicator:indeterminate {
+    border: 3px solid #C2185B;
+    width: 12px;
+    height: 12px;
+}
+
+QListWidget,
+QComboBox QAbstractItemView,
+QTableWidget#observationTable {
+    border: 1px solid transparent;
+    border-radius: 8px;
+    selection-background-color: #C2185B;
+    selection-color: white;
+}
+
+QListWidget::item,
+QTableWidget#observationTable::item {
+    padding: 3px 6px;
+}
+
+QTableWidget#observationTable QHeaderView::section {
+    border: none;
+    border-bottom: 1px solid transparent;
+    padding: 6px;
+    font-weight: 600;
+}
+
+QTabWidget::pane {
+    border: 1px solid transparent;
+    border-radius: 8px;
+}
+
+QTabBar::tab {
+    padding: 7px 12px;
+    border-bottom: 2px solid transparent;
+}
+
+QTabBar::tab:selected,
+QTabBar::tab:focus {
+    border-bottom-color: #C2185B;
+}
+
+QProgressBar {
+    border: 1px solid transparent;
+    border-radius: 9px;
+    min-height: 18px;
+    text-align: center;
+}
+
+QProgressBar::chunk {
+    background-color: #C2185B;
+    border-radius: 8px;
+}
+
+QToolTip {
+    background-color: #141414;
+    color: white;
+    border: 1px solid #555555;
+    padding: 4px 8px;
+}

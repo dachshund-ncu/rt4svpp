@@ -1,0 +1,134 @@
+QWidget {
+    color: #FFFFFF;
+    selection-background-color: #C2185B;
+    selection-color: white;
+}
+
+QWidget:disabled {
+    color: #8B8B8B;
+}
+
+QMainWindow,
+QWidget#workspace,
+QDialog {
+    background-color: #121212;
+}
+
+QWidget[appSurface="view"] {
+    background-color: #1A1A1A;
+    border-color: #303030;
+}
+
+QWidget[appSurface="panel"],
+QTabWidget#rmsTools::pane {
+    background-color: #252525;
+    border-color: #484848;
+}
+
+QWidget[appSurface="dialog"] {
+    background-color: #252525;
+    border-color: #484848;
+}
+
+QLabel#universityBrandingText {
+    color: #BDBDBD;
+}
+
+QMenu,
+QComboBox QAbstractItemView {
+    background-color: #252525;
+    border-color: #484848;
+}
+
+QMenu::item:disabled {
+    color: #8B8B8B;
+}
+
+QMenuBar::item:selected,
+QMenu::item:selected:enabled:!checked,
+QListWidget::item:hover:!selected,
+QTabBar::tab:hover,
+QToolButton:hover:enabled,
+QPushButton:hover:enabled {
+    background-color: #303030;
+}
+
+QToolButton:pressed:enabled,
+QPushButton:pressed:enabled,
+QToolBar#viewNavigation QToolButton:checked,
+QToolButton:checked,
+QPushButton:checked {
+    background-color: #393939;
+}
+
+QToolBar::separator {
+    background-color: #484848;
+}
+
+QSpinBox,
+QDoubleSpinBox,
+QComboBox {
+    background-color: #252525;
+    border-color: #788087;
+}
+
+QSpinBox:hover:enabled,
+QDoubleSpinBox:hover:enabled,
+QComboBox:hover:enabled {
+    background-color: #303030;
+}
+
+QCheckBox::indicator:unchecked {
+    background-color: #252525;
+    border-color: #788087;
+}
+
+QCheckBox::indicator:unchecked:hover:enabled {
+    background-color: #303030;
+}
+
+QCheckBox::indicator:disabled,
+QComboBox:disabled {
+    background-color: #1C1C1C;
+    border-color: #484848;
+}
+
+QCheckBox::indicator:checked:disabled {
+    background-color: #8B8B8B;
+}
+
+QPushButton {
+    background-color: #252525;
+    border-color: #788087;
+}
+
+QPushButton:disabled {
+    background-color: #1C1C1C;
+    border-color: #484848;
+}
+
+QListWidget,
+QTableWidget#observationTable {
+    background-color: #1C1C1C;
+    border-color: #484848;
+}
+
+QTableWidget#observationTable {
+    alternate-background-color: #222222;
+    gridline-color: #484848;
+}
+
+QTableWidget#observationTable QHeaderView::section {
+    background-color: #2A2A2A;
+    border-bottom-color: #484848;
+}
+
+QTabWidget::pane {
+    border-color: #484848;
+}
+
+QProgressBar {
+    background-color: #303030;
+    border-color: #484848;
+    color: white;
+}

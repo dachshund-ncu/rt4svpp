@@ -14,7 +14,7 @@
 #include "UI/custom_ui_elements.h"
 // -- definiujemy klasę, która będzie używana późneij --
 
-class heat_map_widget : public customWidget
+class heat_map_widget : public QWidget
 {
     Q_OBJECT
 
@@ -44,7 +44,7 @@ public:
     QShortcut * nextChanKey = new QShortcut(this);
     QShortcut * prevChanKey = new QShortcut(this);
     // -- toolbar: bottom --
-    QToolBar * bottomToolBar = new QToolBar(this);
+    QWidget * spectrumTools = new QWidget(this);
     // -- polaryzacje --
     QAction * Ibut = new QAction(this);
     QAction * Vbut = new QAction(this);
@@ -64,18 +64,14 @@ public:
     QAction * rotate = new QAction(this);
     QAction * rotate_minus = new QAction(this);
     QSpinBox* numberOfRotatedChannelsSpinBox = new QSpinBox(this);
-    QAction * saveEdition = new QAction;
-    // -- layouty --
-    //QVBoxLayout * onDynSpecButtons = new QVBoxLayout();
-    //QHBoxLayout * topDynSpecButtons = new QHBoxLayout();
-    QHBoxLayout * bottomDynSpecButtons = new QHBoxLayout();
+    QAction * saveEdition = new QAction(this);
     // -- labele --
     QLabel * leftLabel = new QLabel(this);
     QLabel * rightLabel = new QLabel(this);
 
     // -- zestay widgetów QCustomPlot --
     // - heat map -
-    QWidget * heatMapWidget_w = new QWidget(this);
+    customWidget * heatMapWidget_w = new customWidget(this);
     QVBoxLayout * heatMapLayout = new QVBoxLayout(heatMapWidget_w);
     QCustomPlot * heatMapPlot = new QCustomPlot(this);
     QCPColorMap * heatMap = new QCPColorMap(heatMapPlot->xAxis, heatMapPlot->yAxis);
@@ -84,17 +80,17 @@ public:
     QCPItemRect * rectangle = new QCPItemRect(heatMapPlot);
     QCPColorGradient gradient;
     // - colorbar -
-    QWidget * colorbarWidget_w = new QWidget(this);
+    customWidget * colorbarWidget_w = new customWidget(this);
     QVBoxLayout * colorbarLayout = new QVBoxLayout(colorbarWidget_w);
     QCustomPlot * colorbarWidget = new QCustomPlot(this);
     QCPColorScale * colorbar = new QCPColorScale(colorbarWidget);
     // - widmo -
-    QWidget * spectrum_w = new QWidget(this);
+    customWidget * spectrum_w = new customWidget(this);
     QVBoxLayout * spectrumLayout = new QVBoxLayout(spectrum_w);
     QCustomPlot * spectrumPlot = new QCustomPlot(this);
     QCPItemLine * spectrumVline = new QCPItemLine(spectrumPlot);
     // - krzywa blasku -
-    QWidget * lcs_w = new QWidget(this);
+    customWidget * lcs_w = new customWidget(this);
     QVBoxLayout * lcsLayout = new QVBoxLayout(lcs_w);
     QCustomPlot * lcsPlot = new QCustomPlot(this);
     QCPErrorBars * errorBars = new QCPErrorBars(lcsPlot->xAxis, lcsPlot->yAxis);
@@ -117,10 +113,9 @@ public:
     // -- inne --
     bool firstPlotDone = false;
     bool normalizationB = false;
-    bool darkMode = false;
 
     // -- custom widgets --
-    contentViewer * cv = new contentViewer(this);
+    contentViewer * cv = new contentViewer();
 
 public:
     void darthMode(bool enabled = false);
@@ -192,10 +187,7 @@ private:
     void colorGraphs(QPen dataPen, QPen errorPen, QPen dotPen);
     void colorCanvas(QPen background, QPen spines);
     void colorSpines(QCustomPlot * plot, QPen pendulum);
-    void customizeApperance();
-    void customizeApperanceLight();
-    void setIconsLight();
-    void setIconsDark();
+    void setToolbarIcons(bool darkMode);
 };
 
 #endif // HEAT_MAP_WIDGET_H

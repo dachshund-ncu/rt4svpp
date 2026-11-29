@@ -12,6 +12,7 @@
 #include <string>
 #include <CCfits/CCfits>
 #include <QProgressDialog>
+#include <QMessageBox>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -31,23 +32,26 @@
 #include <QTimer>
 #include <QEvent>
 #include <QDebug>
+#include <QFile>
 
 namespace {
 constexpr auto exportFormatKey = "Export/format";
 constexpr auto csvSeparatorKey = "Export/csvSeparator";
 constexpr auto includeIsoTimeKey = "Export/includeIsoTime";
 
+QString readStyleSheet(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        qWarning() << "Cannot read stylesheet:" << path << file.errorString();
+        return {};
+    }
+    return QString::fromUtf8(file.readAll());
+}
+
 void showInformationDialog(QDialog& dialog, QFormLayout& layout, bool darkMode,
                            int verticalSpacing = 10)
 {
-    const auto& popupStyle = darkMode ? customPopupWidget::defaultDarkStyleSheet
-                                    : customPopupWidget::defaultLightStyleSheet;
-    dialog.setStyleSheet(popupStyle + QStringLiteral(
-        "QLabel { color: %1; }"
-        "QPushButton { min-width: 72px; text-align: center; }"
-        "QPushButton:focus { border: 1px solid #C2185B; }"
-    ).arg(darkMode ? "#FFFFFF" : "#000000"));
-
     QPalette palette = dialog.palette();
     palette.setColor(QPalette::Link, QColor(darkMode ? "#8CC9FF" : "#005A9C"));
     dialog.setPalette(palette);
@@ -57,6 +61,7 @@ void showInformationDialog(QDialog& dialog, QFormLayout& layout, bool darkMode,
     layout.setVerticalSpacing(verticalSpacing);
     layout.setLabelAlignment(Qt::AlignLeft);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    buttons->button(QDialogButtonBox::Close)->setProperty("buttonRole", "secondary");
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout.addRow(buttons);
     dialog.exec();
@@ -143,8 +148,9 @@ body::body(
 ) : QMainWindow(parent)
 {
     Q_INIT_RESOURCE(resources);
-    customizeApperance();
-    customizeApperanceLight();
+    window.setObjectName("workspace");
+    window.setAttribute(Qt::WA_StyledBackground);
+    setCentralWidget(&window);
     dataTable->setFlaggedFile(options.flaggedFile);
 
     QSettings settings("NCU", "RT4SV++");
@@ -170,7 +176,7 @@ body::body(
     // -- University branding in the top-right corner of the menu bar --
     const QPixmap umkLogo(":/images/logo-umk-en.png");
     auto* brandingWidget = new QWidget(superMegaMenuBar);
-    brandingWidget->setStyleSheet("background: transparent; border: none;");
+    brandingWidget->setObjectName("universityBranding");
 
     auto* brandingLayout = new QHBoxLayout(brandingWidget);
     brandingLayout->setContentsMargins(8, 8, 12, 2);
@@ -184,9 +190,7 @@ body::body(
     }
 
     auto* brandingText = new QLabel(
-        "<span style='font-weight: 700;'>NCU</span>"
-        "<span style='font-weight: 300;'> | </span>"
-        "<span style='font-weight: 400;'>Institute of Astronomy</span>",
+        "<b>NCU</b> | Institute of Astronomy",
         brandingWidget
     );
     brandingText->setObjectName("universityBrandingText");
@@ -202,9 +206,13 @@ body::body(
     grid->addWidget(left_hand_list, 0, 0, 9, 1, Qt::AlignLeft);
     grid->setColumnStretch(0, 0);
     grid->setColumnStretch(1, 1);
+    for (int column = 2; column <= 5; ++column)
+        grid->setColumnStretch(column, 2);
 
     // -- setujemy widgety roznych sekcji --
     connectSectionsToSlots();
+
+    set_dark_mode(settings.value("Appearance/darkMode", true).toBool());
 
     // Load input files provided through CLI
     if (!options.inputFiles.empty())
@@ -270,7 +278,6 @@ body::body(
         }
     }
 
-    set_dark_mode(settings.value("Appearance/darkMode", true).toBool());
     window.setVisible(true);
 
     // -- Adaptive window geometry (logical pixels) --
@@ -306,188 +313,27 @@ body::body(
 }
 
 
-void body::customizeApperance()
+void body::showView(QWidget* view)
 {
-    /*
-     * Aims to customize apperance of the main window of the app
-     */
-    QString styleSheet_widget = R"(
-        QWidget {
-            background-color: #121212;
-            border-radius: 4px; /* border radius */
-        }
-    )";
-    QString styleSheet_mw = R"(
-        QWidget {
-            background-color: #121212;
-            border-radius: 4px; /* border radius */
-        }
-    )";
-    QString menuSS = R"(
-        QMenuBar {
-            background-color: transparent;
-        }
-        QMenuBar::item {
-            background-color: transparent;
-            padding: 8px; /* padding */
-            border-radius: 2px; /* border radius */
-            font-size: 12px; /* font size */
-            text-align: left;
-            font-family: silka;
-            color: white; /* text color */
-        }
-        QMenuBar::item:selected {
-            background-color: rgba(255,255,255,9%);
-            border: 1px solid rgba(255,255,255, 15%);
-        }
-        QMenu {
-            background-color: #121212;
-            color: white; /* text color */
-            padding: 4px; /* padding */
-            font-size: 12px; /* font size */
-            border-radius: 2px; /* border radius */
-            text-align: left;
-            font-family: silka;
-        }
-        QAction{
-            color: white; /* text color */
-            padding: 4px; /* padding */
-            font-size: 15px; /* font size */
-            border-radius: 2px; /* border radius */
-            text-align: left;
-            font-family: silka;
-        }
-        QMenu::item {
-            padding: 8px 12px;
-            border-radius: 2px; /* border radius */
-        }
-        QMenu::item:selected {
-            background-color: rgba(255,255,255,9%);
-            border: 1px solid rgba(255,255,255, 15%);
-        }
-        QMenu::item:checked {
-            background-color: #C2185B;
-        }
-    )";
+    if (displayedView == view)
+        return;
 
+    if (displayedView) {
+        displayedView->hide();
+        grid->removeWidget(displayedView);
+    }
 
-    this->setCentralWidget(&window);
-    this->window.setStyleSheet(styleSheet_widget);
-    this->setStyleSheet(styleSheet_mw);
+    displayedView = view;
+    if (displayedView) {
+        grid->addWidget(displayedView, 0, 1, 9, 5);
+        displayedView->show();
+    }
 
-    superMegaMenuBar->setStyleSheet(menuSS);
-    filesM->setStyleSheet(menuSS);
-    advancedM->setStyleSheet(menuSS);
-    dynSpecM->setStyleSheet(menuSS);
-    singSpecM->setStyleSheet(menuSS);
-    rmsSecM->setStyleSheet(menuSS);
-
-    // -- customize popup widgets apperance --
-    intWidget->setDarkModeW();
-    averOverVelocityWidget->setDarkModeW();
-    averOverTimeWidget->setDarkModeW();
-    normalizationSelector->setDarkModeW();
-    lcsExtractorWidget->setDarkModeW();
-    SpectralIndexWidget->setDarkModeW();
-    exDynspWidget->setDarkModeW();
-    selectorOfRMS->setDarkModeW();
+    left_hand_list->DynamicSpectrum->setChecked(displayedView == dynspecWidget);
+    left_hand_list->SingleSpectrum->setChecked(displayedView == ssWidget);
+    left_hand_list->RMSSection->setChecked(displayedView == rms_sec_w);
+    updateBar();
 }
-
-void body::customizeApperanceLight(){
-    /*
-     * Aims to customize apperance of the main window of the app
-     */
-    QString styleSheet_widget = R"(
-        QWidget {
-            background-color: #DEE4E7;
-            border-radius: 4px; /* border radius */
-        }
-    )";
-    QString styleSheet_mw = R"(
-        QWidget {
-            background-color: #DEE4E7;
-            border-radius: 4px; /* border radius */
-        }
-    )";
-    QString menuSS = R"(
-        QMenuBar {
-            background-color: transparent;
-        }
-        QMenuBar::item {
-            background-color: #DEE4E7;
-            padding: 8px; /* padding */
-            border-radius: 2px; /* border radius */
-            font-size: 12px; /* font size */
-            text-align: left;
-            font-family: silka;
-            color: black; /* text color */
-        }
-        QMenuBar::item:selected {
-            background-color: rgba(0,0,0,9%);
-            border: 1px solid rgba(0,0,0, 15%);
-        }
-        QMenu {
-            background-color: #DEE4E7;
-            color: black; /* text color */
-            padding: 4px; /* padding */
-            font-size: 12px; /* font size */
-            border-radius: 2px; /* border radius */
-            text-align: left;
-            font-family: silka;
-        }
-        QAction{
-            color: black; /* text color */
-            padding: 4px; /* padding */
-            font-size: 15px; /* font size */
-            border-radius: 2px; /* border radius */
-            text-align: left;
-            font-family: silka;
-        }
-        QMenu::item {
-            padding: 8px 12px;
-            border-radius: 2px; /* border radius */
-        }
-        QMenu::item:selected {
-            background-color: rgba(0,0,0,9%);
-            border: 1px solid rgba(0,0,0, 15%);
-        }
-        QMenu::item:checked {
-            background-color: #C2185B;
-        }
-    )";
-
-
-    this->setCentralWidget(&window);
-    this->window.setStyleSheet(styleSheet_widget);
-    this->setStyleSheet(styleSheet_mw);
-
-    // -- customize menus apperance --
-    superMegaMenuBar->setStyleSheet(menuSS);
-    filesM->setStyleSheet(menuSS);
-    advancedM->setStyleSheet(menuSS);
-    dynSpecM->setStyleSheet(menuSS);
-    singSpecM->setStyleSheet(menuSS);
-    rmsSecM->setStyleSheet(menuSS);
-
-    // -- customize popup widgets apperance --
-    intWidget->setLightModeW();
-    averOverVelocityWidget->setLightModeW();
-    averOverTimeWidget->setLightModeW();
-    normalizationSelector->setLightModeW();
-    lcsExtractorWidget->setLightModeW();
-    SpectralIndexWidget->setLightModeW();
-    exDynspWidget->setLightModeW();
-    selectorOfRMS->setLightModeW();
-
-}
-
-void body::setCheckedProperButtons()
-{
-    left_hand_list->DynamicSpectrum->setChecked(dynamic_spectrum_opened);
-    left_hand_list->SingleSpectrum->setChecked(single_spectrum_opened);
-    left_hand_list->RMSSection->setChecked(rms_section_opened);
-}
-
 
 void body::createMenuEntries()
 {
@@ -667,12 +513,9 @@ void body::makeActions()
 
 void body::updateBar()
 {
-    //dynSpecM->setVisible(dynSpecOpened);
-    dynSpecM->menuAction()->setVisible(dynamic_spectrum_opened);
-    //singSpecM->setVisible(singSpecOpened);
-    singSpecM->menuAction()->setVisible(single_spectrum_opened);
-    //rmsSecM->setVisible(rmsSpecOpened);
-    rmsSecM->menuAction()->setVisible(rms_section_opened);
+    dynSpecM->menuAction()->setVisible(displayedView == dynspecWidget);
+    singSpecM->menuAction()->setVisible(displayedView == ssWidget);
+    rmsSecM->menuAction()->setVisible(displayedView == rms_sec_w);
 }
 
 void body::connectActionsInSuperBar()
@@ -831,7 +674,7 @@ void body::showAbout()
         link->setOpenExternalLinks(true);
         layout.addRow(title, link);
     };
-    const auto email = QStringLiteral("michaldurjasz@gmail.com");
+    const auto email = QStringLiteral("md@astro.umk.pl");
     addLink(tr("Contact"), QStringLiteral("mailto:") + email, email);
     addLink(tr("Project"), QStringLiteral("https://github.com/dachshund-ncu/rt4svpp"),
             QStringLiteral("github.com/dachshund-ncu/rt4svpp"));
@@ -843,72 +686,7 @@ void body::showExportSettings()
 {
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Export settings"));
-    const auto& popupStyle = dark_mode_enabled ? customPopupWidget::defaultDarkStyleSheet
-                                              : customPopupWidget::defaultLightStyleSheet;
-    dialog.setStyleSheet(popupStyle + QStringLiteral(R"(
-        QComboBox {
-            combobox-popup: 0;
-            background-color: %1;
-            color: %2;
-            border: 1px solid %3;
-            border-radius: 4px;
-            padding: 8px 26px 8px 12px;
-            min-width: 140px;
-            font-family: silka;
-            font-size: 15px;
-        }
-        QComboBox::drop-down {
-            width: 24px;
-            border: none;
-        }
-        QComboBox::down-arrow {
-            image: url(:/images/dropdown-chevron.svg);
-            width: 12px;
-            height: 12px;
-        }
-        QComboBox:hover:enabled, QComboBox:focus, QPushButton:focus {
-            border: 1px solid #C2185B;
-        }
-        QComboBox:disabled {
-            background-color: transparent;
-            color: %4;
-        }
-        QComboBox QAbstractItemView {
-            background-color: %1;
-            color: %2;
-            border: 1px solid %3;
-            selection-background-color: #C2185B;
-            selection-color: white;
-        }
-        QCheckBox::indicator {
-            width: 14px;
-            height: 14px;
-            padding: 0;
-            background-color: %1;
-            border: 1px solid %3;
-        }
-        QCheckBox::indicator:checked {
-            background-color: #C2185B;
-            border-color: #C2185B;
-        }
-        QCheckBox::indicator:focus {
-            border-color: %2;
-        }
-        QPushButton {
-            border: 1px solid transparent;
-            min-width: 72px;
-            text-align: center;
-        }
-        QPushButton:default {
-            background-color: #C2185B;
-            color: white;
-        }
-        QPushButton:default:hover { background-color: #AD1457; }
-        QPushButton:default:pressed { background-color: #880E4F; }
-    )").arg(dark_mode_enabled ? "#252525" : "#F0F3F5",
-            dark_mode_enabled ? "#FFFFFF" : "#000000",
-            dark_mode_enabled ? "#484848" : "#AAB4BC",
-            dark_mode_enabled ? "#8B8B8B" : "#59656D"));
+    dialog.setObjectName("exportSettings");
 
     auto* format = new QComboBox(&dialog);
     format->addItem(tr("Plain text (.txt)"));
@@ -928,7 +706,9 @@ void body::showExportSettings()
     isoTime->setChecked(dataTable->includesIsoTime());
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Save)->setProperty("buttonRole", "primary");
     buttons->button(QDialogButtonBox::Save)->setDefault(true);
+    buttons->button(QDialogButtonBox::Cancel)->setProperty("buttonRole", "secondary");
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
@@ -1072,7 +852,7 @@ void body::setNewRMSChannels()
     dataTable->recalculateRMS();
     // ----------
     dynspecWidget->updateHeatMap();
-    if (rms_section_opened)
+    if (displayedView == rms_sec_w)
     {
         rms_sec_w->fillWithData();
         rms_sec_w->replotGraphs();
@@ -1188,56 +968,21 @@ void body::performExtraction()
 // - wyswietla w programie sekcje "single spectrum"
 void body::display_single_spectrum()
 {
-    // --- zmiana
-    // -- obwarowanie warunkami --
-    if (!dataTable->loadedData)
-    {
+    if (!dataTable->loadedData) {
         popupMessage("Error!", "Please, load data first!");
-        left_hand_list->SingleSpectrum->setChecked(false);
         return;
     }
-    if (dynamic_spectrum_opened)
-       kill_dynamic_spectrum();
-    else if (rms_section_opened)
-        close_rms_section_slot();
-    else if (single_spectrum_opened)
+    if (displayedView == ssWidget)
         return;
 
-    // -- dodajemy widget do głównego gridu --
-    grid->addWidget(ssWidget, 0,1,9,5);
-    // -- dodajemy kill singspec do vboxa --
-    // -- ustalamy szerokości kolumny --
-    grid->setColumnStretch(1,1);
-    grid->setColumnStretch(2,2);
-    grid->setColumnStretch(3,2);
-    grid->setColumnStretch(4,2);
-    grid->setColumnStretch(5,2);
-    // -- zapelniamy wstepnie single spectrum --
     ssWidget->fillListWithObservations();
-    // -- ustawiamy visibility naszego widgetu --
-    ssWidget->setVisible(true);
-    // -- ustawiamy boola, informujacego co jest akurat otwarte --
-    single_spectrum_opened=1;
-    // -----------
-    setCheckedProperButtons();
-
-    updateBar();
+    showView(ssWidget);
 }
 
-// - zamyka sekcję "single spectrum"
 void body::kill_single_spectrum()
 {
-    // - odpinamy od grida -
-    grid->removeWidget(ssWidget);
-    // - odpinamy od vboxa -
-    // - znikamy -
-    ssWidget->setVisible(false);
-    // - ustawiamy widoczność -
-    single_spectrum_opened=0;
-    //
-    setCheckedProperButtons();
-
-    updateBar();
+    if (displayedView == ssWidget)
+        showView(nullptr);
 }
 
 void body::loadTimeSeriesWrapper(QFileDialog* dialog)
@@ -1341,50 +1086,22 @@ void body::integrate_time_series()
 // -- wyswietla widmo dynamiczne --
 void body::display_dynamic_spectrum()
 {
-    if (!dataTable->loadedData)
-    {
+    if (!dataTable->loadedData) {
         popupMessage("Error!", "Please, load data first!");
-        left_hand_list->DynamicSpectrum->setChecked(false);
         return;
     }
-    if (single_spectrum_opened == 1)
-        kill_single_spectrum();
-    else if (rms_section_opened == 1)
-        close_rms_section_slot();
-    else if (dynamic_spectrum_opened == 1)
+    if (displayedView == dynspecWidget)
         dynspecWidget->resetHeatMap();
-    // -- chwilunia --
     if (!dynspecWidget->firstPlotDone)
         dynspecWidget->firstPlotOnDynamicSpectrum();
-    // -- dodajemy widget do grida --
-    grid->addWidget(dynspecWidget, 0,1,9,5);
-    // -- dodajemy do vbox maina przycisk killujacy dynspec --
-    // -- ustalamy szerokości kolumny --
-    grid->setColumnStretch(1,1);
-    grid->setColumnStretch(2,2);
-    grid->setColumnStretch(3,2);
-    grid->setColumnStretch(4,2);
-    grid->setColumnStretch(5,2);
-    // -- visibility --
-    dynspecWidget->setVisible(true);
-    // -- bool --
-    dynamic_spectrum_opened = true;
 
-    setCheckedProperButtons();
-
-    updateBar();
+    showView(dynspecWidget);
 }
 
-// -- zamyka widmo dynamiczne --
 void body::kill_dynamic_spectrum()
 {
-    dynspecWidget->setVisible(false);
-    grid->removeWidget(dynspecWidget);
-    dynamic_spectrum_opened = false;
-
-    setCheckedProperButtons();
-
-    updateBar();
+    if (displayedView == dynspecWidget)
+        showView(nullptr);
 }
 
 // -- czyta kanały do liczenia rms z pliku 'chan4rms.sv' --
@@ -1796,65 +1513,26 @@ void body::export_file_for_dynamic_spectrum()
 
 void body::open_rms_section_slot()
 {
-    // -- obwarowanie warunkami --
-    if (!dataTable->loadedData)
-    {
+    if (!dataTable->loadedData) {
         popupMessage("Error!", "Please, load data first!");
-        left_hand_list->RMSSection->setChecked(false);
         return;
     }
-    if (dynamic_spectrum_opened)
-       kill_dynamic_spectrum();
-    else if (single_spectrum_opened)
-        kill_single_spectrum();
-    else if (rms_section_opened)
+    if (displayedView == rms_sec_w)
         return;
-    // ----------------------------
 
-    if(rms_sec_w->popupWindowOpened)
-    {
+    if (rms_sec_w->popupWindowOpened) {
         rms_sec_w->closePopupWindowSlot();
         rms_sec_w->popupWindowOpened = false;
     }
-
-    // dodajemy do grida widget sekcji
-    grid->addWidget(rms_sec_w, 0, 1, 9, 5);
-
-    // dodajemy zamykający button do głównego panelu
-
-    // zapełniamy danymi
     rms_sec_w->fillWithData();
-
-    // ustalamy szerokość kolumn
-    grid->setColumnStretch(1,1);
-    grid->setColumnStretch(2,2);
-    grid->setColumnStretch(3,2);
-    grid->setColumnStretch(4,2);
-    grid->setColumnStretch(5,2);
-
-    rms_section_opened = true;
-    setCheckedProperButtons();
-    // -- ustalamy visibilities --
-    rms_sec_w->setVisible(true);
-
-    updateBar();
+    showView(rms_sec_w);
 }
 
 void body::close_rms_section_slot()
 {
-    // ustalamy visibilities
-    rms_sec_w->setVisible(false);
-
-    // odpinamy od grida
-    grid->removeWidget(rms_sec_w);
-
-    // ustalamy wartość boola
-    rms_section_opened = false;
-    setCheckedProperButtons();
-
-    updateBar();
+    if (displayedView == rms_sec_w)
+        showView(nullptr);
 }
-
 
 //void body::autorange_plot(QCustomPlot * plot)
 //{
@@ -1888,43 +1566,15 @@ void body::set_dark_mode(bool mode)
     dark_mode_enabled = mode;
     darthModeA->setChecked(mode);
     left_hand_list->DarthMode->setChecked(mode);
-    this->darthMode(mode);
+    static const QString commonStyle = readStyleSheet(":/styles/material.qss");
+    static const QString lightStyle = readStyleSheet(":/styles/light.qss");
+    static const QString darkStyle = readStyleSheet(":/styles/dark.qss");
+    qApp->setStyleSheet(commonStyle + (mode ? darkStyle : lightStyle));
+
     dynspecWidget->darthMode(mode);
     ssWidget->darthMode(mode);
     rms_sec_w->darthMode(mode);
     left_hand_list->darthMode(mode);
-    if (auto* branding = superMegaMenuBar->cornerWidget(Qt::TopRightCorner))
-    {
-        if (auto* label = branding->findChild<QLabel*>("universityBrandingText"))
-        {
-            const QString color = mode ? "#BDBDBD" : "#424242";
-
-            label->setStyleSheet(QString(
-                "QLabel#universityBrandingText {"
-                " background: transparent;"
-                " border: none;"
-                " color: %1;"
-                " font-size: 12px;"
-                " font-family: silka;"
-                "}"
-            ).arg(color));
-
-            QPalette palette = label->palette();
-            palette.setColor(QPalette::WindowText, QColor(color));
-            label->setPalette(palette);
-        }
-    }
-
-
-}
-
-void body::darthMode(bool mode){
-    if (mode){
-        this->customizeApperance();
-    }
-    else{
-        this->customizeApperanceLight();
-    }
 }
 
 // -----------------------------------------------------------------------------------
@@ -1939,7 +1589,7 @@ void body::openIntegrateSection()
     // zamykamy inne otwarte sekcje
     closeOtherSections();
     // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
-    if(dynamic_spectrum_opened == 1)
+    if (displayedView == dynspecWidget)
     {
         intWidget->startingChannelInt->setValue(dynspecWidget->minRangeVelIndex+1);
         intWidget->endingChannelInt->setValue(dynspecWidget->maxRangeVelIndex+1);
@@ -1976,7 +1626,7 @@ void body::openAOVSection()
     // zamykamy inne otwarte sekcje
     closeOtherSections();
     // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
-    if(dynamic_spectrum_opened == 1)
+    if (displayedView == dynspecWidget)
     {
         averOverVelocityWidget->startingChannelInt->setValue(dynspecWidget->yIndex+1-1);
         averOverVelocityWidget->endingChannelInt->setValue(dynspecWidget->yIndex+1+1);
@@ -2015,7 +1665,7 @@ void body::openAOTSection()
     // zamykamy inne otwarte sekcje
     closeOtherSections();
     // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
-    if(dynamic_spectrum_opened == 1)
+    if (displayedView == dynspecWidget)
     {
         averOverTimeWidget->startingChannelInt->setValue(dynspecWidget->minObsNumber+1);
         averOverTimeWidget->endingChannelInt->setValue(dynspecWidget->maxObsNumber+1);
@@ -2057,7 +1707,7 @@ void body::openSPINDSection()
     closeOtherSections();
 
     // Set epoch range from the dynamic spectrum
-    if (dynamic_spectrum_opened)
+    if (displayedView == dynspecWidget)
     {
         SpectralIndexWidget->startingChannelInt->setValue(
             static_cast<int>(dynspecWidget->minObsNumber + 1)
@@ -2097,7 +1747,7 @@ void body::openWDSection()
     closeOtherSections();
 
     // dla otwarteg owidma dynczmicznego - zapełniamy text edity
-    if(dynamic_spectrum_opened== 1)
+    if (displayedView == dynspecWidget)
     {
         exDynspWidget->startChannelSpinBox->setValue(dynspecWidget->minRangeVelIndex+1);
         exDynspWidget->endChannelSpinBox->setValue(dynspecWidget->maxRangeVelIndex+1);
@@ -2331,9 +1981,7 @@ void body::popupMessage(std::string message_type, std::string message_text)
 {
     CustomMessageBox ee(
                 QString::fromStdString(message_type),
-                QString::fromStdString(message_text),
-                nullptr,
-                this->dark_mode_enabled);
+                QString::fromStdString(message_text));
     ee.exec();
 }
 
@@ -2358,20 +2006,6 @@ void body::runLoading(
     // -- own style --
     auto* bar = new QProgressBar(&dialog);
     bar->setTextVisible(true);
-    bar->setStyleSheet(R"(
-        QProgressBar {
-            background-color: #303030;
-            border: 1px solid #555555;
-            border-radius: 4px;
-            text-align: center;
-            color: white;
-            min-height: 20px;
-        }
-        QProgressBar::chunk {
-            background-color: #C2185B;
-            border-radius: 3px;
-        }
-    )");
     dialog.setBar(bar);
 
     dialog.show();

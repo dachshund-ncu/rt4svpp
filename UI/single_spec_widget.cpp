@@ -1,33 +1,14 @@
 #include "single_spec_widget.h"
 single_spec_widget::single_spec_widget(spectral_container * dataTable) : dataTable(dataTable)
 {
+    setAttribute(Qt::WA_StyledBackground);
+    setProperty("appSurface", "view");
     this->setVisible(false);
     setUpButtons();
     placeEverythingTogether();
     connectEv();
     setUpGraphs();
-//    customizeApperance();
     this->setGeometry(300,300, 1260, 720);
-}
-
-void single_spec_widget::customizeApperance()
-{
-    QString widget_ss = R"(
-        QWidget {
-            background-color: rgba(255,255,255,5%);
-        }
-    )";
-    singleSpectrumWidget_w->setStyleSheet(widget_ss);
-}
-
-void single_spec_widget::customizeApperanceLight()
-{
-    QString widget_ss = R"(
-        QWidget {
-            background-color: rgba(0,0,0,9%);
-        }
-    )";
-    singleSpectrumWidget_w->setStyleSheet(widget_ss);
 }
 
 void single_spec_widget::setUpButtons()
@@ -56,12 +37,16 @@ void single_spec_widget::placeEverythingTogether()
     singleSpectrumWidget__layout->addWidget(SingleSpectrumWidget);
     // -- dodajemy widgety do grida --
     grid->addWidget(singleSpectrumWidget_w, 0,0,18,4);
-    grid->addWidget(savePlotsOnSingleSpectrum, 0,4,1,1);
-    grid->addWidget(displayPlotOnSingleSpectrum, 1,4,1,1);
-    grid->addWidget(setDefaultRangeButton, 2,4,1,1);
-    grid->addWidget(eraseLastGraph, 3,4,1,1);
-    grid->addWidget(saveAllSpectraToGnuplot, 4,4,1,1);
-    grid->addWidget(listOfObservations, 5,4,13,1);
+    auto* controls = new customWidget(this);
+    auto* controlsLayout = new QVBoxLayout(controls);
+    controlsLayout->setContentsMargins(8, 8, 8, 8);
+    controlsLayout->addWidget(savePlotsOnSingleSpectrum);
+    controlsLayout->addWidget(displayPlotOnSingleSpectrum);
+    controlsLayout->addWidget(setDefaultRangeButton);
+    controlsLayout->addWidget(eraseLastGraph);
+    controlsLayout->addWidget(saveAllSpectraToGnuplot);
+    controlsLayout->addWidget(listOfObservations, 1);
+    grid->addWidget(controls, 0, 4, 18, 1);
     // -- usztywniamy szerokość kolumny --
     grid->setColumnStretch(0,2);
     grid->setColumnStretch(1,2);
@@ -200,9 +185,7 @@ void single_spec_widget::savePlotsOnSingleSpectrumSlot()
     }
     CustomMessageBox ee(
         "Message to you",
-        QString::fromStdString(message),
-        nullptr,
-        this->darkMode);
+        QString::fromStdString(message));
     ee.exec();
 }
 void single_spec_widget::saveAllSpectraToGnuplotSlot()
@@ -210,9 +193,7 @@ void single_spec_widget::saveAllSpectraToGnuplotSlot()
     dataTable->saveAllSpectra();
     CustomMessageBox ee(
         "Message to you",
-        QString::fromStdString("Saved all spectra succesfully!"),
-        nullptr,
-        this->darkMode);
+        QString::fromStdString("Saved all spectra succesfully!"));
     ee.exec();
 }
 
@@ -222,7 +203,6 @@ void single_spec_widget::darthMode(bool enabled)
         setDarkMode();
     else
         setLightMode();
-    this->darkMode = enabled;
     SingleSpectrumWidget->replot();
 }
 
@@ -231,8 +211,6 @@ void single_spec_widget::setDarkMode()
     QPen spinesPen(Qt::white);
     QPen background(Qt::transparent);
     colorCanvas(background, spinesPen);
-    setDarkModeW();
-//    customizeApperance();
 }
 
 void single_spec_widget::setLightMode()
@@ -240,8 +218,6 @@ void single_spec_widget::setLightMode()
     QPen spinesPen(Qt::black);
     QPen background(Qt::transparent);
     colorCanvas(background, spinesPen);
-    setLightModeW();
-//    customizeApperanceLight();
 }
 
 void single_spec_widget::colorCanvas(QPen background, QPen spines)

@@ -3,6 +3,8 @@
 Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable)
                : dataTable(dataTable)
 {
+    setAttribute(Qt::WA_StyledBackground);
+    setProperty("appSurface", "view");
     this->setVisible(false);
     // -- procesujemy odpowiednie rzeczy --
 setUpButtons();
@@ -11,29 +13,6 @@ setUpPlottables();
 placeOnGrid();
 connectElementsToSlots();
 setUpPopupWindow();
-}
-
-void Rms_sec_widget::customizeApperance()
-{
-    /*
-     * Customizes apperance of this widget
-     */
-    this->setDarkModeW();
-    popupWindow->setDarkModeW();
-    spectrumOnPopupWindow_w->setDarkModeW();
-    RmsVsTime->legend->setBrush(QColor(255, 255, 255, 50));
-    intVsTime->legend->setBrush(QColor(255, 255, 255, 50));
-}
-
-void Rms_sec_widget::customizeApperanceLight(){
-    /*
-     * Customizes apperance of this widget for light mode
-     */
-    this->setLightModeW();
-    popupWindow->setLightModeW();
-    spectrumOnPopupWindow_w->setLightModeW();
-    RmsVsTime->legend->setBrush(QColor(0, 0, 0, 50));
-    intVsTime->legend->setBrush(QColor(0, 0, 0, 50));
 }
 
 void Rms_sec_widget::setUpButtons()
@@ -356,6 +335,7 @@ void Rms_sec_widget::placeOnGrid()
 //    grid->addWidget(rectZoom,             15,12,1,1);
 //    grid->addWidget(showSelectedSpectrum, 14,8,2,2);
 //    grid->addWidget(autoscaleGraphs,      14,10,2,2);
+    tabTools->setObjectName("rmsTools");
     tabTools->addTab(plotSettings, "Plot settings");
     tabTools->addTab(dataExport, "Data export");
     tabTools->addTab(otherTools, "Others");
@@ -612,7 +592,8 @@ setCrosshairPen(crossPen);
     tsysCshLabel->setColor(Qt::white);
     tintCshLabel->setColor(Qt::white);
     // --------------
-customizeApperance();
+    RmsVsTime->legend->setBrush(QColor(255, 255, 255, 50));
+    intVsTime->legend->setBrush(QColor(255, 255, 255, 50));
     // replotujemy
 replotGraphs();
 }
@@ -638,7 +619,8 @@ setCrosshairPen(crossPen);
     tsysCshLabel->setColor(Qt::black);
     tintCshLabel->setColor(Qt::black);
     // --------------
-customizeApperanceLight();
+    RmsVsTime->legend->setBrush(QColor(0, 0, 0, 50));
+    intVsTime->legend->setBrush(QColor(0, 0, 0, 50));
     // replotujemy
 replotGraphs();
 }
@@ -705,7 +687,6 @@ void Rms_sec_widget::darthMode(bool darthModeEnabled)
 setDarkMode();
     else
 setLightMode();
-    darkMode = darthModeEnabled;
 }
 
 void Rms_sec_widget::crossHairRmsVsTime(QMouseEvent* event)
@@ -839,9 +820,7 @@ void Rms_sec_widget::exportRmsVsTimeSlot()
 string message = "Saved Rms vs Time to\n" + dataTable->getFileNameForExportedRms();
 CustomMessageBox ee(
         "Message to you",
-QString::fromStdString(message),
-        nullptr,
-        this->darkMode);
+QString::fromStdString(message));
     ee.exec();
 }
 
@@ -852,7 +831,7 @@ void Rms_sec_widget::exportTintVsTimeSlot()
     try {
         dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
     } catch (const std::exception& error) {
-        CustomMessageBox message("Integration error", QString::fromUtf8(error.what()), this, darkMode);
+        CustomMessageBox message("Integration error", QString::fromUtf8(error.what()), this);
         message.exec();
         return;
     }
@@ -861,9 +840,7 @@ string message = "";
     message = "Integrated over channels " + std::to_string(min) + " -> " + std::to_string(max) + "\n" + "Saved to " + dataTable->getIntegrationFileName(min, max);
 CustomMessageBox ee(
         "Message to you",
-QString::fromStdString(message),
-        nullptr,
-        this->darkMode);
+QString::fromStdString(message));
     ee.exec();
 }
 
@@ -874,9 +851,7 @@ string message = "Saved Tsys vs Time to\n" + dataTable->getFileNameForExportedTs
     // QMessageBox::information(this, tr("Message to you"), QString::fromStdString(message));
 CustomMessageBox ee(
         "Message to you",
-QString::fromStdString(message),
-        nullptr,
-        this->darkMode);
+QString::fromStdString(message));
     ee.exec();
 }
 

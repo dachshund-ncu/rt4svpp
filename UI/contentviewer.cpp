@@ -10,10 +10,8 @@
 #include <algorithm>
 #include <QItemSelectionModel>
 
-contentViewer::contentViewer(customWidget* parent)
+contentViewer::contentViewer()
 {
-    // Preserve the original independent popup behaviour.
-    Q_UNUSED(parent);
     setVisible(false);
     setWindowTitle("Obs. properties");
     initializeLayout();
@@ -23,6 +21,7 @@ contentViewer::contentViewer(customWidget* parent)
 void contentViewer::initializeLayout()
 {
     layout->addWidget(table);
+    table->setObjectName("observationTable");
     table->setColumnCount(2);
     table->setHorizontalHeaderLabels({"Parameter", "Value"});
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -56,7 +55,6 @@ void contentViewer::initializeLayout()
         connect(allAction, &QAction::triggered, table, &QTableWidget::selectAll);
         menu.exec(table->viewport()->mapToGlobal(pos));
     });
-    applyTableTheme(true);
 }
 
 void contentViewer::setContent(std::string text, const std::string& fileName)
@@ -120,49 +118,4 @@ void contentViewer::copySelection()
 void contentViewer::show()
 {
     setVisible(true);
-}
-
-void contentViewer::setDarkModeW()
-{
-    customPopupWidget::setDarkModeW();
-    applyTableTheme(true);
-}
-
-void contentViewer::setLightModeW()
-{
-    customPopupWidget::setLightModeW();
-    applyTableTheme(false);
-}
-
-void contentViewer::applyTableTheme(bool dark)
-{
-    table->setStyleSheet(QString(R"(
-        QTableWidget {
-            background-color: %1;
-            alternate-background-color: %2;
-            color: %3;
-            gridline-color: %4;
-            border: 1px solid %4;
-            border-radius: 0px;
-            selection-background-color: #C2185B;
-            selection-color: white;
-            font-family: silka;
-            font-size: 13px;
-        }
-        QTableWidget::item { padding: 3px 6px; border-radius: 0px; }
-        QHeaderView::section {
-            background-color: %5;
-            color: %3;
-            border: none;
-            border-right: 1px solid %4;
-            border-bottom: 1px solid %4;
-            border-radius: 0px;
-            padding: 6px;
-            font-weight: bold;
-        }
-    )").arg(dark ? "#1C1C1C" : "#F5F7F8",
-            dark ? "#222222" : "#E9EDF0",
-            dark ? "#EEEEEE" : "#202124",
-            dark ? "#393939" : "#C5CCD0",
-            dark ? "#2A2A2A" : "#DEE4E7"));
 }
