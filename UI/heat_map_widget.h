@@ -115,7 +115,7 @@ public:
     bool normalizationB = false;
 
     // -- custom widgets --
-    contentViewer * cv = new contentViewer();
+    contentViewer * cv = new contentViewer(this);
 
 public:
     void darthMode(bool enabled = false);
@@ -166,21 +166,18 @@ private:
     void addGraphs();
     // klikanie widma dynamicznego
     unsigned long int searchForClickedX(double x);
-    unsigned long int searchForClickedY(double y);
+    unsigned long int searchForClickedY(double velocity);
     //void setMapPressed(unsigned long int x, unsigned long int y);
         void setCrosshair(unsigned long int x, unsigned long int y);
         void plotSingleSpectrum(unsigned long int x, unsigned long int y);
-        void plotLCS(unsigned long int x, unsigned long int y, std::vector < double > & errtab);
+        void plotLCS(unsigned long x, unsigned long y);
         void setLabelClicked(unsigned long int x, unsigned long int y);
     // ogólne do skalowania wykresu etc.
     void rescaleGraph(QCustomPlot * plot);
-    std::vector < std::vector < double > > * getPoltab();
-    std::vector < double > * getErrtab();
-    std::vector < double > * getNormtab();
+    Polarization selectedPolarization() const;
     void setDownPolButtons();
     // rotacja widma
     void rotateSpectrum(bool direction);
-    double average(std::vector < double > table);
     void scaleHeatMap();
     void setDarkMode();
     void setLightMode();

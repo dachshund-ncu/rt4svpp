@@ -57,7 +57,7 @@ void single_spec_widget::placeEverythingTogether()
 
 void single_spec_widget::fillListWithObservations()
 {
-    if(!dataTable->loadedData)
+    if(dataTable->empty())
         return;
 
     if(listOfObservationsFIlled)
@@ -65,9 +65,9 @@ void single_spec_widget::fillListWithObservations()
         listOfObservations->clear();
     }
 
-    for(unsigned long int i = 0; i < dataTable->isotimeTable.size(); i++)
+    for(unsigned long int i = 0; i < dataTable->size(); i++)
     {
-         new QListWidgetItem( (std::string("[") + std::to_string(i) + std::string("]   ") + dataTable->isotimeTable[i] ).c_str(), listOfObservations );
+         new QListWidgetItem( (std::string("[") + std::to_string(i) + std::string("]   ") + dataTable->observation(i).isoTime ).c_str(), listOfObservations );
     }
 
     if (!listOfObservationsFIlled)
@@ -124,12 +124,14 @@ void single_spec_widget::rescaleGraph(QCustomPlot * plot)
 
 void single_spec_widget::addSpectrumToPlot(int epochNo)
 {
+    if (epochNo < 0 || static_cast<std::size_t>(epochNo) >= dataTable->size())
+        return;
     // -- zapełniamy kontenery --
-    QVector < double > x(dataTable->velocityTable[epochNo].size()), y(dataTable->spectraTableI[epochNo].size());
-    for (unsigned long int i = 0; i < dataTable->velocityTable[epochNo].size(); i++)
+    QVector < double > x(dataTable->observation(epochNo).velocityKmPerSecond.size()), y(dataTable->observation(epochNo).flux[StokesI].size());
+    for (unsigned long int i = 0; i < dataTable->observation(epochNo).velocityKmPerSecond.size(); i++)
     {
-        x[i] = dataTable->velocityTable[epochNo][i];
-        y[i] = dataTable->spectraTableI[epochNo][i];
+        x[i] = dataTable->observation(epochNo).velocityKmPerSecond[i];
+        y[i] = dataTable->observation(epochNo).flux[StokesI][i];
     }
     // -- wrzucamy je na wykres --
     SingleSpectrumWidget->addGraph();
@@ -178,11 +180,13 @@ void single_spec_widget::savePlotsOnSingleSpectrumSlot()
 
     std::string message;
     message = "Saved to: ";
-    for(int &i : epochsPlotted)
-    {
-        dataTable->saveSpectrum(i+1);
-        message += dataTable->getFileNameForAsciiSave(i+1) + "\n";
-    }
+    if (!runDataAction(this, "Spectrum export error", [&] {
+            for (const int epoch : epochsPlotted) {
+                dataTable->saveSpectrum(epoch + 1);
+                message += dataTable->getFileNameForAsciiSave(epoch + 1) + "\n";
+            }
+        }))
+        return;
     CustomMessageBox ee(
         "Message to you",
         QString::fromStdString(message));
@@ -190,7 +194,8 @@ void single_spec_widget::savePlotsOnSingleSpectrumSlot()
 }
 void single_spec_widget::saveAllSpectraToGnuplotSlot()
 {
-    dataTable->saveAllSpectra();
+    if (!runDataAction(this, "Spectrum export error", [&] { dataTable->saveAllSpectra(); }))
+        return;
     CustomMessageBox ee(
         "Message to you",
         QString::fromStdString("Saved all spectra succesfully!"));

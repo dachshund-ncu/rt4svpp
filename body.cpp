@@ -10,7 +10,6 @@
 #include <exception>
 #include <vector>
 #include <string>
-#include <CCfits/CCfits>
 #include <QProgressDialog>
 #include <QMessageBox>
 #include <QCheckBox>
@@ -140,7 +139,6 @@ private:
 } // namespace
 
 using namespace std;
-using namespace CCfits;
 // -- konstruktor klasy programu --
 body::body(
     QWidget* parent,
@@ -151,14 +149,19 @@ body::body(
     window.setObjectName("workspace");
     window.setAttribute(Qt::WA_StyledBackground);
     setCentralWidget(&window);
-    dataTable->setFlaggedFile(options.flaggedFile);
+    for (auto* view : {static_cast<QWidget*>(dynspecWidget), static_cast<QWidget*>(ssWidget),
+                       static_cast<QWidget*>(rms_sec_w)}) {
+        view->setParent(&window);
+        view->hide();
+    }
+    dataTable.setFlaggedFile(options.flaggedFile);
 
     QSettings settings("NCU", "RT4SV++");
     const auto exportFormat = settings.value(exportFormatKey).toString() == "csv"
         ? spectral_container::ExportFormat::Csv : spectral_container::ExportFormat::Text;
     const char csvSeparator = settings.value(csvSeparatorKey).toString() == ";" ? ';' : ',';
-    dataTable->setExportFormat(exportFormat, csvSeparator);
-    dataTable->setIncludeIsoTime(settings.value(includeIsoTimeKey, false).toBool());
+    dataTable.setExportFormat(exportFormat, csvSeparator);
+    dataTable.setIncludeIsoTime(settings.value(includeIsoTimeKey, false).toBool());
     
     window.setVisible(false);
     // -- ustawiamy tytul okna --
@@ -214,69 +217,8 @@ body::body(
 
     set_dark_mode(settings.value("Appearance/darkMode", true).toBool());
 
-    // Load input files provided through CLI
     if (!options.inputFiles.empty())
-    {
-        const auto& files = options.inputFiles;
-        if (files.size() == 1 && !checkIfFits(files[0].c_str()))
-        {
-            std::cout
-                << "Loading observations list: "
-                << files[0] << std::endl;
-
-            loadSpectra(files[0]);
-        }
-        else
-        {
-            
-            
-            std::cout
-                << "Loading " << files.size()
-                << " file(s)..." << std::endl;
-
-
-
-            loadSpectra(files);
-        }
-
-        if (dataTable->loadedData &&
-            !dataTable->spectraTableI.empty() &&
-            !dataTable->spectraTableI[0].empty())
-        {
-            loaded_data = true;
-
-            list_filename =
-                files.size() == 1 ? files[0] : "";
-
-            display_dynamic_spectrum();
-            dynspecWidget->setMapPressed(0, 0);
-
-            geometry_window_set = true;
-
-            this->setWindowTitle(
-                QString::fromStdString(
-                    "RT4SV++: " +
-                    dataTable->nameOfSource
-                )
-            );
-
-            selectorOfRMS->setValuesOfBoxes(
-                dataTable->rmsChannelsTab
-            );
-
-            selectorOfRMS->setMaximumValues(
-                static_cast<int>(
-                    dataTable->spectraTableI[0].size()
-                )
-            );
-        }
-        else
-        {
-            std::cerr
-                << "Could not load input data."
-                << std::endl;
-        }
-    }
+        loadSpectra(options.inputFiles);
 
     window.setVisible(true);
 
@@ -691,19 +633,19 @@ void body::showExportSettings()
     auto* format = new QComboBox(&dialog);
     format->addItem(tr("Plain text (.txt)"));
     format->addItem(tr("CSV (.csv)"));
-    format->setCurrentIndex(dataTable->getExportFormat() == spectral_container::ExportFormat::Csv ? 1 : 0);
+    format->setCurrentIndex(dataTable.getExportFormat() == spectral_container::ExportFormat::Csv ? 1 : 0);
 
     auto* separator = new QComboBox(&dialog);
     separator->addItem(tr("Comma (,)"));
     separator->addItem(tr("Semicolon (;)"));
-    separator->setCurrentIndex(dataTable->getCsvSeparator() == ';' ? 1 : 0);
+    separator->setCurrentIndex(dataTable.getCsvSeparator() == ';' ? 1 : 0);
     separator->setEnabled(format->currentIndex() == 1);
     connect(format, &QComboBox::currentIndexChanged, separator, [separator](int index) {
         separator->setEnabled(index == 1);
     });
 
     auto* isoTime = new QCheckBox(tr("Include &ISO time"), &dialog);
-    isoTime->setChecked(dataTable->includesIsoTime());
+    isoTime->setChecked(dataTable.includesIsoTime());
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Save)->setProperty("buttonRole", "primary");
@@ -727,8 +669,8 @@ void body::showExportSettings()
     const bool useCsv = format->currentIndex() == 1;
     const auto exportFormat = useCsv ? spectral_container::ExportFormat::Csv : spectral_container::ExportFormat::Text;
     const char csvSeparator = separator->currentIndex() == 1 ? ';' : ',';
-    dataTable->setExportFormat(exportFormat, csvSeparator);
-    dataTable->setIncludeIsoTime(isoTime->isChecked());
+    dataTable.setExportFormat(exportFormat, csvSeparator);
+    dataTable.setIncludeIsoTime(isoTime->isChecked());
 
     QSettings settings("NCU", "RT4SV++");
     settings.setValue(exportFormatKey, useCsv ? QStringLiteral("csv") : QStringLiteral("txt"));
@@ -847,9 +789,11 @@ void body::connectButtonsOnRmsSelection()
 
 void body::setNewRMSChannels()
 {
-    dataTable->setNewRMSChannels(selectorOfRMS->getValuesFromBoxes());
+    if (!runDataAction(this, "RMS channel error", [this] {
+            dataTable.setRmsWindows(selectorOfRMS->getValuesFromBoxes());
+        }))
+        return;
     selectorOfRMS->setVisible(false);
-    dataTable->recalculateRMS();
     // ----------
     dynspecWidget->updateHeatMap();
     if (displayedView == rms_sec_w)
@@ -861,7 +805,7 @@ void body::setNewRMSChannels()
 
 void body::showRmsSelector()
 {
-    if(!dataTable->loadedData)
+    if(dataTable.empty())
     {
         popupMessage("Error!", "Please, load data first!");
 //        QMessageBox::information(&window, tr("Error!"), tr("Please, load data first!"));
@@ -871,19 +815,6 @@ void body::showRmsSelector()
 }
 
 //-------------------------------------------------------------------------------
-bool body::checkIfFits(const char * filename)
-{
-    try
-    {
-        CCfits::FITS pies(filename, CCfits::Read);
-        CCfits::ExtHDU & table = pies.extension(1);
-        return true;
-    }
-    catch (...)
-    {
-        return false;
-    }
-}
 //-------------------------------------------------------------------------------
 
 //-------------------------------------------------------------------------------
@@ -913,7 +844,7 @@ void body::goWithNormalization()
     if (channels[0] == -1)
         return;
     try {
-        dataTable->setNormalizationCoeffs(channels[0], channels[1]);
+        dataTable.setNormalizationCoeffs(channels[0], channels[1]);
     } catch (const std::exception& error) {
         popupMessage("Normalization error", error.what());
         return;
@@ -927,6 +858,7 @@ void body::goWithNormalization()
 }
 void body::cancelNormalization()
 {
+    dataTable.clearNormalization();
     dynspecWidget->normalizationB = false;
     cancelNormalize->setEnabled(false);
     // --
@@ -956,11 +888,14 @@ void body::performExtraction()
         hideExtractionWindow();
         return;
     }
-    dataTable->extractLCS4Pol(chns[0], chns[1], dataTable->includesIsoTime());
+    if (!runDataAction(this, "Light curve export error", [&] {
+            dataTable.extractLCS4Pol(chns[0], chns[1], dataTable.includesIsoTime());
+        }))
+        return;
     hideExtractionWindow();
     // -- message to the user --
     string message = "";
-    message = "Extracted lifht curve from channels " + std::to_string(chns[0]) + " -> " + std::to_string(chns[1]) + "\n" + "Saved to " + dataTable->getExtractedFileName(chns[0], chns[1]);
+    message = "Extracted lifht curve from channels " + std::to_string(chns[0]) + " -> " + std::to_string(chns[1]) + "\n" + "Saved to " + dataTable.getExtractedFileName(chns[0], chns[1]);
     popupMessage("Message to you", message);
 }
 //-------------------------------------------------------------------------------
@@ -968,7 +903,7 @@ void body::performExtraction()
 // - wyswietla w programie sekcje "single spectrum"
 void body::display_single_spectrum()
 {
-    if (!dataTable->loadedData) {
+    if (dataTable.empty()) {
         popupMessage("Error!", "Please, load data first!");
         return;
     }
@@ -1003,46 +938,7 @@ void body::loadTimeSeriesWrapper(QFileDialog* dialog)
     for (const QString& filename : selectedFiles)
         filenames.push_back(filename.toStdString());
 
-    QFileInfo info(selectedFiles.first());
-    working_directory = info.absolutePath().toStdString();
-
     loadSpectra(filenames);
-
-    if (!dataTable->loadedData ||
-        dataTable->spectraTableI.empty())
-    {
-        return;
-    }
-
-    loaded_data = true;
-
-    dynspecWidget->resetHeatMap();
-    ssWidget->reset();
-    rms_sec_w->fillWithData();
-
-    if (geometry_window_set == 0)
-    {
-        display_dynamic_spectrum();
-        geometry_window_set = 1;
-    }
-
-    dynspecWidget->setMapPressed(0, 0);
-
-    this->setWindowTitle(
-        QString::fromStdString(
-            "RT4SV++: " + dataTable->nameOfSource
-        )
-    );
-
-    selectorOfRMS->setValuesOfBoxes(
-        dataTable->rmsChannelsTab
-    );
-
-    selectorOfRMS->setMaximumValues(
-        static_cast<int>(
-            dataTable->spectraTableI[0].size()
-        )
-    );
 }
 
 // -- to samo robi, co read time series - ale po wcisnieciu przycisku --
@@ -1070,14 +966,14 @@ void body::integrate_time_series()
         return;
     // --- całka właściwa ---
     try {
-        dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
+        dataTable.integrate4Pols(min, max, dataTable.includesIsoTime());
     } catch (const std::exception& error) {
         popupMessage("Integration error", error.what());
         return;
     }
     // --- wiadomość końcowa ---
     string message = "";
-    message = "Integrated over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable->getIntegrationFileName(min, max);
+    message = "Integrated over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable.getIntegrationFileName(min, max);
     closeIntegrateSection();
     popupMessage("Message to you", message);
 }
@@ -1086,7 +982,7 @@ void body::integrate_time_series()
 // -- wyswietla widmo dynamiczne --
 void body::display_dynamic_spectrum()
 {
-    if (!dataTable->loadedData) {
+    if (dataTable.empty()) {
         popupMessage("Error!", "Please, load data first!");
         return;
     }
@@ -1230,10 +1126,13 @@ void body::calculate_aver_over_velocity()
         return;
 
     // liczymy aver over velocity
-    dataTable->averageOverVelocity4Pols(min, max, dataTable->includesIsoTime());
+    if (!runDataAction(this, "Velocity average export error", [&] {
+            dataTable.averageOverVelocity4Pols(min, max, dataTable.includesIsoTime());
+        }))
+        return;
 
     string message = "";
-    message = "Averaged over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable->getAverOverVelFileName(min, max);
+    message = "Averaged over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable.getAverOverVelFileName(min, max);
     closeAOVSection();
     popupMessage("Message to you", message);
 
@@ -1283,7 +1182,7 @@ void body::calculate_aver_over_time()
 
     // wykonujemy właściwej transformacji
     try {
-        dataTable->averOverTime4Pols(min, max);
+        dataTable.averOverTime4Pols(min, max);
     } catch (const std::exception& error) {
         popupMessage("Time averaging error", error.what());
         return;
@@ -1292,7 +1191,7 @@ void body::calculate_aver_over_time()
     // wiadomość dla usera
     string message;
     message = "Averaged over epochs: " + to_string(min) + " " + " -> " + to_string(max) + "\n";
-    message = message + "Saved to " + dataTable->getAverOverTimeFileName(min, max);
+    message = message + "Saved to " + dataTable.getAverOverTimeFileName(min, max);
     closeAOTSection();
     popupMessage("Message to you", message);
 }
@@ -1315,7 +1214,7 @@ void body::calculate_spectral_index()
 
     const double relativeError = SpectralIndexWidget->relativeErrorBox->value();
     try {
-        dataTable->spectralIndex4Pol(min, max, relativeError);
+        dataTable.spectralIndex4Pol(min, max, relativeError);
     } catch (const std::exception& error) {
         popupMessage("Variability calculation error", error.what());
         return;
@@ -1328,13 +1227,13 @@ void body::calculate_spectral_index()
         std::to_string(max) + "\n";
 
     message += "VI Saved to " +
-        dataTable->getVIFileName(min, max) + "\n";
+        dataTable.getVIFileName(min, max) + "\n";
 
     message += "FI Saved to " +
-        dataTable->getFIFileName(min, max) + "\n";
+        dataTable.getFIFileName(min, max) + "\n";
 
     message += "Chi2Red Saved to " +
-        dataTable->getChi2RedFileName(min, max) + "\n";
+        dataTable.getChi2RedFileName(min, max) + "\n";
 
     closeSPINDSection();
     popupMessage("Message to you", message);
@@ -1342,150 +1241,24 @@ void body::calculate_spectral_index()
 
 void body::save_all_to_gnuplot_slot()
 {
-    dataTable->saveAllSpectra();
-    // - zapisujemy wiadomość -
-    std::string message = "Saved all spectra to directory: " + dataTable->saveDirectory;
-    // - wyświetlamy -
-    popupMessage("Message to you!", message);
+    if (!runDataAction(this, "Spectrum export error", [&] {
+            dataTable.saveAllSpectra();
+        }))
+        return;
+    popupMessage("Spectra exported", "Saved ASCII spectra beside the original observations.");
 }
 
 // -- przeładowuje obecnie załadowane dane --
 void body::reload_slot()
 {
-    if (loaded_data == 0)
-    {
-        popupMessage("Error!" ,"Please, load data first!");
+    if (!dataTable.canReload()) {
+        popupMessage("Reload", "Please load observations first.");
         return;
     }
-
-    if (dataTable->fileNamesTab.size() != 0)
-    {
-        // --- tymczasowo ---
-        const auto filenames = dataTable->fileNamesTab;
-        loadSpectra(filenames);
-        // -------------------
-        // -- zapełniamy danymi sekcję RMS --
-        rms_sec_w->fillWithData();
-        // -- updatujemy widmo dynamiczne --
-        dynspecWidget->setMapPressed(0,0);
-        dynspecWidget->resetHeatMap();
-        // -- i również widmo zwykłe --
-        ssWidget->reset();
-        // -- i RMS section --
-        rms_sec_w->fillWithData();
+    if (confirmDiscardEdits()) {
+        runLoading([this](const auto& progress) { dataTable.reload(progress); });
     }
 }
-
-// -- czyta nazwy plików z pliku 'flagged_obs.dat' --
-bool body::read_flagged_files()
-{
-    flagged_avr_files.clear();
-    ifstream flagfile;
-    flagfile.open((working_directory + "/" + "flagged_obs.dat").c_str());
-    if (!flagfile.good())
-    {
-        cout << "No flagfile_obs.dat file" << endl;
-        return false;
-    }
-
-    string bufor_do_listy; // maly bufor do przechowywania linii z listy
-
-    // - petla wczytujaca pliki z obserwacjami -
-    while(flagfile.good())
-    {
-      // czytamy linie z pliku
-      getline(flagfile, bufor_do_listy);
-      // jesli jest zerowej dlugosci, to mamy koniec pliku i wywalamy z petli
-      if(bufor_do_listy.size() < 1)
-      {
-        break;
-      }
-      // czytamy plik z listy
-      flagged_avr_files.push_back(bufor_do_listy);
-
-    }
-    return true;
-}
-
-// -- sprawdza, czy podana w argumencie nazwa pliku nie widnieje jako zaflagowana --
-bool body::check_if_flagged(string avr_filename)
-{
-    // jesli nie ma zaladowanych flag to zawsze zwracamy false
-    if (flagged_files_loaded == 0)
-        return false;
-
-    for (int i = 0; i < flagged_avr_files.size(); i++)
-    {
-        // albo zwykłe nazwy plików - jak wybieramy z listy
-        if (avr_filename == flagged_avr_files[i])
-            return true; // jesli znajdziemy na liscie nasza obserwacje - konczymy
-        // albo nazwy z pełną ścieżką - jak wybieramy same pliki
-        if (avr_filename == working_directory + "/" + flagged_avr_files[i])
-            return true; // jesli znajdziemy na liscie nasza obserwacje - konczymy
-    }
-
-
-    return false;
-}
-
-/*
-// -- funkcja do flagowania zaznaczonej na widmie dynamicznym epoki --
-void body::flag_slot()
-{
-    // zapisujemy nazwe oflagowanego pliku
-    string flagged_filename = dataTable->fileNamesTab[xind];
-
-    // -- okno do upewniania sie, ze na pewno chcesz --
-    QMessageBox::StandardButton upewka;
-    upewka = QMessageBox::question(&window, "Are you sure?", QString::fromStdString("Do you realy want to flag " + flagged_filename + "?"), QMessageBox::Yes| QMessageBox::No);
-    if (upewka == QMessageBox::No)
-    {
-        return;
-    }
-
-
-    flags_number = flags_number + 1;
-
-
-
-    // dopisujemy jego nazwe do pliku z flagami
-    ofstream flagfile;
-    flagfile.open((working_directory + "/" + "flagged_obs.dat").c_str(), ios::app);
-    if (!flagfile.good())
-        flagfile.open((working_directory + "/" + "flagged_obs.dat").c_str());
-
-    flagfile << flagged_filename << endl;
-
-    cout << endl << "----> flagged " << flagged_filename << endl;
-
-    flagfile.close();
-
-    // oznaczamy obserwacje na widmie dynamicznym
-    //QCPItemRect * rectangleflag = new QCPItemRect(&dynamic_spectrum_pl);
-    QCPItemRect * tmp = new QCPItemRect(&dynamic_spectrum_pl);
-    flagi.push_back(tmp);
-    QBrush pen;
-    QPen pennywise;
-    pen.setColor(Qt::black);
-    pennywise.setColor(Qt::black);
-    flagi[flags_number-1]->setBrush(pen);
-    flagi[flags_number-1]->setPen(pennywise);
-    flagi[flags_number-1]->topLeft->setCoords(double(xind)-0.5, dataTable->velocityTable[xind][0]);
-    //cout << dataTable->velocityTable[xind][0] << endl;
-    //cout << dataTable->velocityTable[xind][dataTable->velocityTable[xind].size()-1] << endl;
-    flagi[flags_number-1]->bottomRight->setCoords(double(xind)+0.5, dataTable->velocityTable[xind][dataTable->velocityTable[xind].size()-1]);
-
-    flagi[flags_number-1]->setLayer("flags");
-    dynamic_spectrum_pl.moveLayer(flagi[flags_number-1]->layer(), colorMap->layer(), QCustomPlot::limAbove );
-    dynamic_spectrum_pl.replot();
-    flagged_files_on_spectrum = 1;
-    string message;
-    message = "Flagged " + flagged_filename + "\nRELOAD the data to make changes";
-    QMessageBox::information(&window, tr("Message to you"), QString::fromStdString(message));
-
-}
-*/
-
 
 void body::export_file_for_dynamic_spectrum()
 {
@@ -1500,11 +1273,14 @@ void body::export_file_for_dynamic_spectrum()
     max_epoch = minmaxepochs[1];
     if(min == -1 || max == -1 || min_epoch == -1 || max_epoch == -1)
         return;
-    dataTable->saveDynamicSpectrumToFile(min_epoch, max_epoch, min, max, dataTable->includesIsoTime());
+    if (!runDataAction(this, "Dynamic spectrum export error", [&] {
+            dataTable.saveDynamicSpectrumToFile(min_epoch, max_epoch, min, max, dataTable.includesIsoTime());
+        }))
+        return;
 
     // wiadomość końcowa
     string message = "";
-    message = "Dynamic spectrum over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable->getDynSpecFileName(min_epoch, max_epoch);
+    message = "Dynamic spectrum over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable.getDynSpecFileName(min_epoch, max_epoch);
     popupMessage("Message to you", message);
 
     // -- zamykamy sekcje dynspec --
@@ -1513,7 +1289,7 @@ void body::export_file_for_dynamic_spectrum()
 
 void body::open_rms_section_slot()
 {
-    if (!dataTable->loadedData) {
+    if (dataTable.empty()) {
         popupMessage("Error!", "Please, load data first!");
         return;
     }
@@ -1581,7 +1357,7 @@ void body::set_dark_mode(bool mode)
 void body::openIntegrateSection()
 {
     // jeśli dane nie są załadowane
-    if (dataTable->loadedData == 0)
+    if (dataTable.empty())
     {
         popupMessage("Error!", "Please, load data first!");
         return;
@@ -1618,7 +1394,7 @@ void body::closeIntegrateSection()
 void body::openAOVSection()
 {
     // jeśli dane nie są załadowane
-    if (dataTable->loadedData == 0)
+    if (dataTable.empty())
     {
         popupMessage("Error!", "Please, load data first!");
         return;
@@ -1657,7 +1433,7 @@ void body::closeAOVSection()
 void body::openAOTSection()
 {
     // jeśli dane nie są załadowane
-    if (dataTable->loadedData == 0)
+    if (dataTable.empty())
     {
         popupMessage("Error!", "Please, load data first!");
         return;
@@ -1698,7 +1474,7 @@ void body::closeAOTSection()
 
 void body::openSPINDSection()
 {
-    if (!dataTable->loadedData)
+    if (dataTable.empty())
     {
         popupMessage("Error!", "Please, load data first!");
         return;
@@ -1738,7 +1514,7 @@ void body::closeSPINDSection()
 void body::openWDSection()
 {
     // jeśli dane nie są załadowane
-    if (dataTable->loadedData == 0)
+    if (dataTable.empty())
     {
         popupMessage("Error!", "Please, load data first!");
         return;
@@ -1777,7 +1553,7 @@ void body::closeWDSection()
 void body::openCALSection()
 {
     // jeśli dane nie są załadowane
-    if (dataTable->loadedData == 0)
+    if (dataTable.empty())
     {
         popupMessage("Error!", "Please, load data first!");
         return;
@@ -1833,11 +1609,11 @@ std::vector<int> body::readMinMaxValuesFromChannels(
     QSpinBox& minChannel,
     QSpinBox& maxChannel)
 {
-    if (dataTable->spectraTableI.empty())
+    if (dataTable.empty())
         return {-1, -1};
 
     const int channelCount =
-        static_cast<int>(dataTable->spectraTableI[0].size());
+        static_cast<int>(dataTable.commonChannelCount());
 
     if (channelCount == 0)
         return {-1, -1};
@@ -1862,7 +1638,7 @@ std::vector<int> body::readMinMaxValuesFromEpochs(
     QSpinBox& maxEpoch)
 {
     const int epochCount =
-        static_cast<int>(dataTable->spectraTableI.size());
+        static_cast<int>(dataTable.size());
 
     if (epochCount == 0)
         return {-1, -1};
@@ -1931,7 +1707,8 @@ void body::load_l1_caltab_button()
     // eksportujemy nazwę pliku do zmiennej string
     nazwa_pliku = fileName.toStdString();
     // ladujemy caltab
-    dataTable->loadLHCCaltab(nazwa_pliku);
+    if (!fileName.isEmpty())
+        runDataAction(this, "Calibration table error", [&] { dataTable.loadLHCCaltab(nazwa_pliku); });
 }
 
 // -- do przycisku --
@@ -1944,12 +1721,17 @@ void body::load_r1_caltab_button()
     // eksportujemy nazwę pliku do zmiennej string
     nazwa_pliku = fileName.toStdString();
     // ladujemy caltab
-    dataTable->loadRHCCaltab(nazwa_pliku);
+    if (!fileName.isEmpty())
+        runDataAction(this, "Calibration table error", [&] { dataTable.loadRHCCaltab(nazwa_pliku); });
 }
 
 void body::calibrate_button()
 {
-    dataTable->calibrateAll(true);
+    if (runDataAction(this, "Calibration error", [&] { dataTable.calibrateAll(true); })) {
+        dynspecWidget->updateHeatMap();
+        if (displayedView == rms_sec_w)
+            rms_sec_w->fillWithData();
+    }
 }
 
 double body::readNumberFromQTextEdit(QTextEdit *box)
@@ -2033,29 +1815,47 @@ void body::runLoading(
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     };
 
-    loader(progress);
-    dialog.hide();
-}
-
-
-void body::loadSpectra(
-    const std::vector<std::string>& filenames
-)
-{
-    if (filenames.empty())
+    try {
+        loader(progress);
+    } catch (const std::exception& error) {
+        dialog.hide();
+        std::cerr << "Observation load error: " << error.what() << '\n';
+        popupMessage("Observation load error", error.what());
         return;
-
-    runLoading([this, &filenames](const auto& progress)
-    {
-        dataTable->loadDataFromList(filenames, progress);
-    });
+    }
+    dialog.hide();
+    refreshLoadedDataset();
 }
 
-void body::loadSpectra(const std::string& listFile)
+
+void body::loadSpectra(const std::vector<std::string>& filenames)
 {
-    runLoading([this, &listFile](const auto& progress)
-    {
-        dataTable->loadDataFromList(listFile, progress);
-    });
+    if (confirmDiscardEdits())
+        runLoading([this, &filenames](const auto& progress) { dataTable.load(filenames, progress); });
 }
 
+bool body::confirmDiscardEdits()
+{
+    return !dataTable.hasEdits() ||
+           QMessageBox::question(this, tr("Unsaved spectrum edits"),
+                                 tr("Discard spectrum edits and load observations?")) == QMessageBox::Yes;
+}
+
+void body::refreshLoadedDataset()
+{
+    dynspecWidget->normalizationB = false;
+    cancelNormalize->setEnabled(false);
+    dynspecWidget->xIndex = 0;
+    dynspecWidget->yIndex = 0;
+    if (!dynspecWidget->firstPlotDone)
+        display_dynamic_spectrum();
+    else
+        dynspecWidget->resetHeatMap();
+
+    ssWidget->reset();
+    if (displayedView == rms_sec_w)
+        rms_sec_w->fillWithData();
+    setWindowTitle(QString::fromStdString("RT4SV++: " + dataTable.sourceName()));
+    selectorOfRMS->setMaximumValues(static_cast<int>(dataTable.commonChannelCount()));
+    selectorOfRMS->setValuesOfBoxes(dataTable.rmsWindows());
+}

@@ -3,8 +3,6 @@
 #include <QIcon>
 #include <QLocale>
 
-#include <CCfits/CCfits>
-
 #include <exception>
 #include <iostream>
 #include <string>
@@ -13,7 +11,7 @@
 #include "interface/cli.h"
 #include "interface/cli_runner.h"
 
-#define RT4SV_VERSION "1.49"
+#define RT4SV_VERSION "1.50"
 
 int main(int argc, char* argv[])
 {
@@ -59,7 +57,6 @@ int main(int argc, char* argv[])
 
     // Interactive GUI mode
     Q_INIT_RESOURCE(resources);
-    CCfits::FITS::setVerboseMode(false);
 
     // Desktop theme plugins can translate standard buttons using LANGUAGE.
     qputenv("LANGUAGE", "en");

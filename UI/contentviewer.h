@@ -9,7 +9,7 @@
 class contentViewer : public customPopupWidget
 {
 public:
-    contentViewer();
+    explicit contentViewer(QWidget* parent = nullptr);
     void setContent(std::string text, const std::string& fileName = {});
     void show();
 

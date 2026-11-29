@@ -11,6 +11,10 @@ SOURCES += \
     body.cpp \
     data/calibration.cpp \
     data/exportvaroiusdata.cpp \
+    data/observation.cpp \
+    data/observation_flags.cpp \
+    data/observation_io.cpp \
+    data/spectral_analysis.cpp \
     data/spectral_container.cpp \
     libs/qcustomplot.cpp \
     main.cpp \
@@ -39,6 +43,10 @@ HEADERS += \
     UI/varcoefscalcwidget.h \
     body.h \
     data/export_table.h \
+    data/observation.h \
+    data/observation_flags.h \
+    data/observation_io.h \
+    data/spectral_analysis.h \
     data/spectral_container.h \
     libs/qcustomplot.h \
     UI/vbox_main.h \

@@ -1,150 +1,116 @@
 #include "spectral_container.h"
-/*
- * Ten plik źródłowy przechowuje metody, związane z kalibracją danych
- */
-void spectral_container::calibrateEpoch(int epochNr, bool direction)
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <locale>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+
+using CalibrationTable = std::vector<std::pair<double, double>>;
+
+CalibrationTable loadCalibration(const std::string& path)
 {
-    // prosta pętla
-    double MJD = mjdTable[epochNr - 1];
-    double calCoeffLHC = findCalCoeff(caltabLHCMjd, caltabLHC, MJD);
-    double calCoeffRHC = findCalCoeff(caltabRHCMjd, caltabRHC, MJD);
-    for(unsigned long int i = 0; i < spectraTableLHC[epochNr-1].size(); i++)
-    {
-        if(direction)
-        {
-            spectraTableLHC[epochNr-1][i] *= calCoeffLHC;
-            spectraTableRHC[epochNr-1][i] *= calCoeffRHC;
-        }
-        else
-        {
-            spectraTableLHC[epochNr-1][i] /= calCoeffLHC;
-            spectraTableRHC[epochNr-1][i] /= calCoeffRHC;
-        }
+    std::ifstream file(path);
+    if (!file)
+        throw std::runtime_error("Cannot open calibration table: " + path);
+
+    CalibrationTable table;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (const auto comment = line.find('#'); comment != std::string::npos)
+            line.erase(comment);
+        std::istringstream row(line);
+        row.imbue(std::locale::classic());
+        row >> std::ws;
+        if (row.eof())
+            continue;
+        double epoch, coefficient;
+        if (!(row >> epoch >> coefficient) || !std::isfinite(epoch) ||
+            !std::isfinite(coefficient) || coefficient <= 0.)
+            throw std::runtime_error("Invalid calibration row in " + path);
+        row >> std::ws;
+        if (!row.eof())
+            throw std::runtime_error("Extra data in calibration row in " + path);
+        table.emplace_back(epoch + 50000., coefficient);
     }
-    if(direction)
-    {
-        spectraTableLHCERR[epochNr-1] *= calCoeffLHC;
-        spectraTableRHCERR[epochNr-1] *= calCoeffRHC;
-    }
-    else
-    {
-        spectraTableLHCERR[epochNr-1] /= calCoeffLHC;
-        spectraTableRHCERR[epochNr-1] /= calCoeffRHC;
-    }
-    std::vector < std::vector < double > > IV = recreate_from_rlhc(spectraTableLHC[epochNr-1], spectraTableRHC[epochNr-1]);
-    spectraTableI[epochNr - 1] = IV[0];
-    spectraTableV[epochNr - 1] = IV[1];
-    spectraTableIERR[epochNr-1] = (spectraTableRHCERR[epochNr-1] + spectraTableLHCERR[epochNr-1]) / 2.0;
-    spectraTableVERR[epochNr-1] = (spectraTableRHCERR[epochNr-1] + spectraTableLHCERR[epochNr-1]) / 2.0;
+    if (file.bad() || table.empty())
+        throw std::runtime_error("Cannot read calibration values in " + path);
+
+    std::sort(table.begin(), table.end());
+    if (std::adjacent_find(table.begin(), table.end(), [](const auto& left, const auto& right) {
+            return left.first == right.first;
+        }) != table.end())
+        throw std::runtime_error("Duplicate calibration epoch in " + path);
+    return table;
+}
+
+double coefficientAt(const CalibrationTable& table, double mjd)
+{
+    if (mjd <= table.front().first)
+        return table.front().second;
+    if (mjd >= table.back().first)
+        return table.back().second;
+
+    const auto day = std::floor(mjd);
+    const auto sameDay = std::lower_bound(table.begin(), table.end(), day,
+                                          [](const auto& row, double epoch) { return row.first < epoch; });
+    if (std::floor(sameDay->first) == day)
+        return sameDay->second;
+
+    const auto& [pastEpoch, pastCoefficient] = *std::prev(sameDay);
+    const auto& [nextEpoch, nextCoefficient] = *sameDay;
+    const double fraction = (mjd - pastEpoch) / (nextEpoch - pastEpoch);
+    return pastCoefficient + fraction * (nextCoefficient - pastCoefficient);
+}
+
+double applyCoefficient(double sample, double coefficient, bool direction)
+{
+    return direction ? sample * coefficient : sample / coefficient;
+}
+
+} // namespace
+
+void spectral_container::loadLHCCaltab(const std::string& path)
+{
+    calibration_[0] = loadCalibration(path);
+}
+
+void spectral_container::loadRHCCaltab(const std::string& path)
+{
+    calibration_[1] = loadCalibration(path);
 }
 
 void spectral_container::calibrateAll(bool direction)
 {
-    // prosta pętla po wszystkich epokach
-    for(unsigned long int i = 0; i < spectraTableI.size(); i++)
-    {
-        calibrateEpoch(i + 1, direction);
-    }
-}
+    if (calibration_[0].empty() || calibration_[1].empty())
+        throw std::runtime_error("Load both circular-polarization calibration tables first.");
 
-
-//
-std::vector < std::vector < double > > spectral_container::loadCaltab(string CaltabFileName)
-{
-    // deklarujemy zwracane wektory
-    std::vector < double > Coefs;
-    std::vector < double > MJDs;
-    std::vector < std::vector < double > > returnedVector;
-    std::ifstream tab;
-    tab.open(CaltabFileName.c_str());
-    if (!tab.good())
-        return returnedVector;
-
-    double tmpepoch, tmpcoeff;
-    std::string bufor;
-    char check_if_hash;
-    while(tab.good())
-    {
-        tab.get(check_if_hash);
-        if (check_if_hash == '#')
-            getline(tab, bufor);
-        else
-        {
-            tab.seekg(-1, std::ios::cur);
-            tab >> tmpepoch >> tmpcoeff;
-            MJDs.push_back(tmpepoch + 50000.0);
-            Coefs.push_back(tmpcoeff);
+    // Validate every factor and resulting sample before mutating any epoch.
+    std::vector<std::array<double, 2>> coefficients;
+    coefficients.reserve(size());
+    for (const auto& observation : observations_) {
+        const double left = coefficientAt(calibration_[0], observation.mjd);
+        const double right = coefficientAt(calibration_[1], observation.mjd);
+        for (std::size_t channel = 0; channel < observation.channels.size(); ++channel) {
+            const double lhc = applyCoefficient(observation.flux[Lhc][channel], left, direction);
+            const double rhc = applyCoefficient(observation.flux[Rhc][channel], right, direction);
+            if (!std::isfinite(lhc + rhc) || !std::isfinite(rhc - lhc))
+                throw std::runtime_error("Calibration overflow for " + observation.filename);
         }
+        coefficients.push_back({left, right});
     }
-    returnedVector.push_back(MJDs);
-    returnedVector.push_back(Coefs);
-    return returnedVector;
-}
 
-void spectral_container::loadLHCCaltab(string CaltabFileName)
-{
-    std::vector < std::vector < double > > tmp = loadCaltab(CaltabFileName);
-    this->caltabLHCMjd = tmp[0];
-    this->caltabLHC = tmp[1];
-}
-void spectral_container::loadRHCCaltab(string CaltabFileName)
-{
-    std::vector < std::vector < double > > tmp = loadCaltab(CaltabFileName);
-    this->caltabRHCMjd = tmp[0];
-    this->caltabRHC = tmp[1];
-}
-
-double spectral_container::findCalCoeff(std::vector<double> caltabEpochs, std::vector<double> caltabCoeffs, double MJD)
-{
-    // skrajne przypadki
-    if (MJD <= caltabEpochs[0] ) // MJD mniejsze, niż początek tablicy
-        return caltabCoeffs[0];
-    else if (MJD >= caltabEpochs[caltabEpochs.size()-1]) // MJD większe, niż koniec tablicy
-        return caltabCoeffs[caltabCoeffs.size()-1];
-
-    // pętla po caltabie, szukamy epoki
-    for (unsigned long int i = 0; i < caltabEpochs.size(); i++)
-        if (int(caltabEpochs[i]) == int(MJD))
-            return caltabCoeffs[i];
-
-    // jeśli jej nie znajdziemy, musimy zabawić się w interpolację
-    std::vector < std::vector < double > > epochs_coefs_for_1intrpl = findBeforeAndAfterEpochs(caltabEpochs, caltabCoeffs, MJD);
-    double before_epoch = epochs_coefs_for_1intrpl[0][0];
-    double after_epoch = epochs_coefs_for_1intrpl[0][1];
-    double before_coeff = epochs_coefs_for_1intrpl[1][0];
-    double after_coeff = epochs_coefs_for_1intrpl[1][1];
-    return interpolateCAL(before_epoch, before_coeff, after_epoch, after_coeff, MJD);
-}
-
-std::vector < std::vector < double > > spectral_container::findBeforeAndAfterEpochs(std::vector<double> caltabEpochs, std::vector<double> caltabCoeffs, double MJD)
-{
-    // numery epok
-    unsigned long int index_before = 0;
-    unsigned long int index_after = 0;
-
-    for(unsigned long int i = 0; i < caltabEpochs.size(); i++)
-    {
-        if ( i != 0 && MJD < caltabEpochs[i])
-        {
-            index_before = i - 1;
-            index_after = i;
-            break;
+    for (std::size_t index = 0; index < size(); ++index) {
+        auto& observation = observations_[index];
+        for (std::size_t pol = Lhc; pol <= Rhc; ++pol) {
+            for (auto& sample : observation.flux[pol])
+                sample = applyCoefficient(sample, coefficients[index][pol - Lhc], direction);
         }
+        spectral_analysis::deriveStokes(observation);
+        observation.samplesEdited = true;
+        refreshDerived(observation);
     }
-    std::vector < double > coefs(2), mjds(2);
-    std::vector < std::vector < double > > returnedCont;
-    mjds[0] = caltabEpochs[index_before];
-    mjds[1] = caltabEpochs[index_after];
-    coefs[0] = caltabCoeffs[index_before];
-    coefs[1] = caltabCoeffs[index_after];
-    returnedCont.push_back(mjds);
-    returnedCont.push_back(coefs);
-    return returnedCont;
-}
-
-double spectral_container::interpolateCAL(double beginEpoch, double beginCoeff, double endEpoch, double endCoeff, double MJD)
-{
-    double slope = (endCoeff - beginCoeff) / (endEpoch - beginEpoch);
-    double daysPassed = MJD - beginCoeff;
-    return beginCoeff + (slope * daysPassed);
 }

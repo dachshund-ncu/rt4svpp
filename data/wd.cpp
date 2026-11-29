@@ -1,14 +1,14 @@
 #include "spectral_container.h"
 #include "export_table.h"
-/*
-W tym pliku są metody do zapisywania widma dynamicznego do pliku
- */
 
-void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch, int min_channel, int max_channel, bool isotimeInclude)
+void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch, int min_channel, int max_channel, bool isotimeInclude) const
 {
+    validateEpochRange(min_epoch, max_epoch);
+    for (int epoch = min_epoch - 1; epoch < max_epoch; ++epoch)
+        spectral_analysis::validateChannels(min_channel, max_channel, observation(epoch).channels.size());
+
     // otwieramy plik do zapistwania
-    std::ofstream dynSpecFile;
-    dynSpecFile.open(getDynSpecFileName(min_epoch, max_epoch).c_str());
+    ExportFile dynSpecFile(getDynSpecFileName(min_epoch, max_epoch));
 
     int columnw = 15;
     // nagłówek
@@ -23,11 +23,11 @@ void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch,
     } else {
         dynSpecFile << "# ----------------------------------------------" << std::endl;
         dynSpecFile << "# File with data for dynamic spectrum from rt4sv++" << std::endl;
-        dynSpecFile << "# Source: " << nameOfSource << std::endl;
-        dynSpecFile << "# Time range (MJD): " << mjdTable[min_epoch-1] << " -> " << mjdTable[max_epoch-1] << std::endl;
-        dynSpecFile << "# Time range (ISO): " << isotimeTable[min_epoch-1] << " -> " << isotimeTable[max_epoch-1] << std::endl;
+        dynSpecFile << "# Source: " << sourceName() << std::endl;
+        dynSpecFile << "# Time range (MJD): " << observation(min_epoch-1).mjd << " -> " << observation(max_epoch-1).mjd << std::endl;
+        dynSpecFile << "# Time range (ISO): " << observation(min_epoch-1).isoTime << " -> " << observation(max_epoch-1).isoTime << std::endl;
         dynSpecFile << "# Channel range: " << min_channel << " -> " << max_channel << std::endl;
-        dynSpecFile << "# V_lsr range: " << velocityTable[min_epoch-1][min_channel-1] << " -> " << velocityTable[min_epoch-1][max_channel-1] << " km/s" << std::endl;
+        dynSpecFile << "# V_lsr range: " << observation(min_epoch-1).velocityKmPerSecond[min_channel-1] << " -> " << observation(min_epoch-1).velocityKmPerSecond[max_channel-1] << " km/s" << std::endl;
         dynSpecFile << "# columns:" << std::endl;
         dynSpecFile << "# " << std::left << std::setw(4) << "nr ";
         if(isotimeInclude)
@@ -50,30 +50,31 @@ void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch,
         {
             table.number(i - min_epoch + 2, 5);
             if (isotimeInclude)
-                table.text(isotimeTable[i], columnw);
-            table.number(mjdTable[i], rowWidth);
-            table.number(decyrTable[i], rowWidth);
-            table.number(channelTable[i][j], rowWidth);
-            table.number(velocityTable[i][j], rowWidth);
-            table.number(spectraTableI[i][j], rowWidth);
-            table.number(spectraTableIERR[i], rowWidth);
-            table.number(spectraTableV[i][j], rowWidth);
-            table.number(spectraTableVERR[i], rowWidth);
-            table.number(spectraTableLHC[i][j], rowWidth);
-            table.number(spectraTableLHCERR[i], rowWidth);
-            table.number(spectraTableRHC[i][j], rowWidth);
-            table.number(spectraTableRHCERR[i], rowWidth);
+                table.text(observation(i).isoTime, columnw);
+            table.number(observation(i).mjd, rowWidth);
+            table.number(observation(i).decimalYear, rowWidth);
+            table.number(observation(i).channels[j], rowWidth);
+            table.number(observation(i).velocityKmPerSecond[j], rowWidth);
+            table.number(observation(i).flux[StokesI][j], rowWidth);
+            table.number(observation(i).rms[StokesI], rowWidth);
+            table.number(observation(i).flux[StokesV][j], rowWidth);
+            table.number(observation(i).rms[StokesV], rowWidth);
+            table.number(observation(i).flux[Lhc][j], rowWidth);
+            table.number(observation(i).rms[Lhc], rowWidth);
+            table.number(observation(i).flux[Rhc][j], rowWidth);
+            table.number(observation(i).rms[Rhc], rowWidth);
             table.endRow();
         }
 
         if (!table.isCsv())
             table.endRow();
     }
+    dynSpecFile.finish();
 }
 
-std::string spectral_container::getDynSpecFileName(int min_epoch, int max_epoch)
+std::string spectral_container::getDynSpecFileName(int min_epoch, int max_epoch) const
 {
     std::string wdFileName;
-    wdFileName = saveDirectory + "/" + nameOfSource + "_dynamic_spectrum_epochs_" + std::to_string(min_epoch) + "_to_" + std::to_string(max_epoch) + exportExtension();
+    wdFileName = exportPath("_dynamic_spectrum_epochs_" + std::to_string(min_epoch) + "_to_" + std::to_string(max_epoch) + exportExtension());
     return wdFileName;
 }

@@ -43,26 +43,25 @@ std::vector<double> readCsvRow(const std::string& path, int rowIndex)
     return values;
 }
 
-spectral_container exampleData(const std::string& outputDirectory)
+std::vector<Observation> exampleObservations()
 {
-    spectral_container data;
-    data.saveDirectory = outputDirectory;
-    data.nameOfSource = "test_numerical";
-    data.setExportFormat(spectral_container::ExportFormat::Csv, ',');
-    data.spectraTableI = {{20, 10, 2}, {20, 10, 2}, {60, 10, 4}};
-    data.spectraTableV = {{20, 10, 2}, {20, 10, -20}, {60, 10, 20}};
-    data.spectraTableLHC = data.spectraTableRHC = data.spectraTableI;
-    // The large RMS in epoch 1 must not affect indices for epochs 2 and 3.
-    data.spectraTableIERR = {1000, 1, 1};
-    data.spectraTableVERR = {1000, 2, 2};
-    data.spectraTableLHCERR = {1000, 3, 3};
-    data.spectraTableRHCERR = {1000, 4, 4};
-    data.channelTable.assign(3, {1, 2, 3});
-    data.velocityTable.assign(3, {0, 2, 5});
-    data.mjdTable = {55100, 55101, 55102};
-    data.decyrTable = {2010, 2010, 2010};
-    data.isotimeTable = {"2010-01-01", "2010-01-02", "2010-01-03"};
-    return data;
+    const std::array<std::vector<double>, 3> intensity{{{20, 10, 2}, {20, 10, 2}, {60, 10, 4}}};
+    const std::array<std::vector<double>, 3> circular{{{20, 10, 2}, {20, 10, -20}, {60, 10, 20}}};
+    std::vector<Observation> observations(3);
+    for (std::size_t epoch = 0; epoch < observations.size(); ++epoch) {
+        auto& observation = observations[epoch];
+        observation.source = "test_numerical";
+        observation.flux = {intensity[epoch], circular[epoch], intensity[epoch], intensity[epoch]};
+        // The large RMS in epoch 1 must not affect indices for epochs 2 and 3.
+        observation.rms = epoch == 0 ? std::array<double, 4>{1000, 1000, 1000, 1000} :
+                                      std::array<double, 4>{1, 2, 3, 4};
+        observation.channels = {1, 2, 3};
+        observation.velocityKmPerSecond = {0, 2, 5};
+        observation.mjd = 55100 + epoch;
+        observation.decimalYear = 2010;
+        observation.isoTime = "2010-01-0" + std::to_string(epoch + 1);
+    }
+    return observations;
 }
 
 void testVariability(spectral_container& data)
@@ -110,15 +109,14 @@ void testIntegration(spectral_container& data)
     }
     expectNear(data.getIntegrate(2, 3).at(0).at(1), 18.0, "integration subrange");
     expectNear(data.getIntegrate(2, 2).at(0).at(1), 0.0, "single-channel trapezoidal integral");
-    expectNear(data.integratePolErr(1, 1, {{0}}, {2}).at(0), 0.0, "single-channel uncertainty");
-    expectNear(data.integratePol(1, 3, {{5, 2, 0}}, {{2, 10, 20}}).at(0), 48.0,
+    expectNear(spectral_analysis::integrationNoise({0}, 2, 1, 1), 0.0, "single-channel uncertainty");
+    expectNear(spectral_analysis::integrate({5, 2, 0}, {2, 10, 20}, 1, 3), 48.0,
                "descending-axis integral");
-    expectInvalid([&] { data.integratePol(1, 3, {{0, 2}}, {{2, 4}}); });
+    expectInvalid([&] { spectral_analysis::integrate({0, 2}, {2, 4}, 1, 3); });
 }
 
 void testTimeAveraging(spectral_container& data)
 {
-    data.spectraTableIERR = {12.0, 3.0, 4.0};
     data.averOverTime4Pols(2, 3);
     auto row = readCsvRow(data.getAverOverTimeFileName(2, 3), 0);
     expectNear(row.at(2), 40.0, "time average flux");
@@ -141,14 +139,26 @@ int main(int argc, char** argv)
         return 2;
     }
     try {
-        auto data = exampleData(argv[1]);
+        auto observations = exampleObservations();
+        spectral_container data(observations, argv[1]);
+        data.setExportFormat(spectral_container::ExportFormat::Csv, ',');
         testVariability(data);
         testIntegration(data);
-        testTimeAveraging(data);
-        data.spectraTableV.back().pop_back();
-        expectInvalid([&] { data.averOverTime4Pols(2, 3); });
-        expectInvalid([&] { data.spectralIndex4Pol(2, 3); });
-        expectInvalid([&] { data.setNormalizationCoeffs(1, 3); });
+
+        observations[0].rms[StokesI] = 12.;
+        observations[1].rms[StokesI] = 3.;
+        observations[2].rms[StokesI] = 4.;
+        spectral_container timeData(observations, argv[1]);
+        timeData.setExportFormat(spectral_container::ExportFormat::Csv, ',');
+        testTimeAveraging(timeData);
+
+        expectNear(spectral_analysis::peakMean(data.observation(0), 1, 3).flux[StokesI],
+                   32.0 / 3.0, "three-channel peak mean");
+        expectNear(spectral_analysis::peakMean(data.observation(0), 2, 3).velocity,
+                   3.5, "two-channel velocity mean");
+        observations.back().flux[StokesV].pop_back();
+        expectInvalid([&] { spectral_container invalidShape(observations, argv[1]); });
+        expectInvalid([&] { data.setNormalizationCoeffs(1, 4); });
         std::cout << "Numerical regression tests passed.\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

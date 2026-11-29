@@ -1,11 +1,10 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::saveSpectrum(int epoch)
+void spectral_container::saveSpectrum(int epoch) const
 {
-    // otwieramy plik do zapisywania
-    std::ofstream asciiSpec;
-    asciiSpec.open( (getFileNameForAsciiSave(epoch)).c_str() );
+    validateEpochRange(epoch, epoch);
+    ExportFile asciiSpec(getFileNameForAsciiSave(epoch));
 
     int columnw = 13;
     // piszemy nagłówek pliku
@@ -17,8 +16,8 @@ void spectral_container::saveSpectrum(int epoch)
     } else {
         asciiSpec << "# ----------------------------------------------" << std::endl;
         asciiSpec << "# ascii file, spectrum from epoch no. " << epoch << std::endl;
-        asciiSpec << "# time (MJD): " << mjdTable[epoch-1] << std::endl;
-        asciiSpec << "# time (ISO): " << isotimeTable[epoch-1] << std::endl;
+        asciiSpec << "# time (MJD): " << observation(epoch-1).mjd << std::endl;
+        asciiSpec << "# time (ISO): " << observation(epoch-1).isoTime << std::endl;
         asciiSpec << "# columns:" << std::endl;
         asciiSpec << "# " << std::left << std::setw(columnw) << "channel "<< std::setw(columnw) << "V_lsr (km/s)  ";
         asciiSpec << std::setw(columnw) << "I "<< std::setw(columnw) << "+/- "<< std::setw(columnw) << "V ";
@@ -29,44 +28,39 @@ void spectral_container::saveSpectrum(int epoch)
 
     asciiSpec << std::right << std::fixed << std::setprecision(7);
     const int epochIndex = epoch - 1;
-    for (std::size_t i = 0; i < spectraTableI[epochIndex].size(); ++i)
+    for (std::size_t i = 0; i < observation(epochIndex).flux[StokesI].size(); ++i)
     {
-        table.number(channelTable[epochIndex][i], 12);
-        table.number(velocityTable[epochIndex][i], 12);
-        table.number(spectraTableI[epochIndex][i], 12);
-        table.number(spectraTableIERR[epochIndex], 12);
-        table.number(spectraTableV[epochIndex][i], 12);
-        table.number(spectraTableVERR[epochIndex], 12);
-        table.number(spectraTableLHC[epochIndex][i], 12);
-        table.number(spectraTableLHCERR[epochIndex], 12);
-        table.number(spectraTableRHC[epochIndex][i], 12);
-        table.number(spectraTableRHCERR[epochIndex], 12);
+        table.number(observation(epochIndex).channels[i], 12);
+        table.number(observation(epochIndex).velocityKmPerSecond[i], 12);
+        table.number(observation(epochIndex).flux[StokesI][i], 12);
+        table.number(observation(epochIndex).rms[StokesI], 12);
+        table.number(observation(epochIndex).flux[StokesV][i], 12);
+        table.number(observation(epochIndex).rms[StokesV], 12);
+        table.number(observation(epochIndex).flux[Lhc][i], 12);
+        table.number(observation(epochIndex).rms[Lhc], 12);
+        table.number(observation(epochIndex).flux[Rhc][i], 12);
+        table.number(observation(epochIndex).rms[Rhc], 12);
         table.endRow();
     }
+    asciiSpec.finish();
 }
 
-void spectral_container::saveAllSpectra()
+void spectral_container::saveAllSpectra() const
 {
+    validateEpochRange(1, 1);
     // wykonujemy prostą pętlę po wszystkich epokach
-    for(int i = 0; i < (int) spectraTableI.size(); i++)
+    for(int i = 0; i < (int) size(); i++)
     {
         saveSpectrum(i+1); // epoka jest +1 bo tam przyjmujemy w argumencie numer epoki, numerowaney od 1
     }
 }
 
-std::string spectral_container::getFileNameForAsciiSave(int epoch)
+std::string spectral_container::getFileNameForAsciiSave(int epoch) const
 {
-    std::string oldFileName = fileNamesTab[epoch-1];
-    std::string asciiFileName = "";
-    // dodajemy coś jeszcze
-    if (!fileTypesTab[epoch-1])
-    {
-        oldFileName.erase(oldFileName.end()-4, oldFileName.end());
-    }
-    else
-    {
-        oldFileName.erase(oldFileName.end()-5, oldFileName.end());
-    }
-    asciiFileName += oldFileName + "_ascii" + exportExtension(".DAT");
-    return asciiFileName;
+    validateEpochRange(epoch, epoch);
+    auto path = std::filesystem::path(observation(epoch - 1).absolutePath);
+    if (path.empty())
+        return exportPath("_epoch_" + std::to_string(epoch) + "_ascii" + exportExtension(".DAT"));
+    path.replace_extension();
+    return path.string() + "_ascii" + exportExtension(".DAT");
 }

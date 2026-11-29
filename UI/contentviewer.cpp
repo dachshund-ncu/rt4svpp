@@ -10,8 +10,9 @@
 #include <algorithm>
 #include <QItemSelectionModel>
 
-contentViewer::contentViewer()
+contentViewer::contentViewer(QWidget* parent) : customPopupWidget(parent)
 {
+    setWindowFlag(Qt::Window);
     setVisible(false);
     setWindowTitle("Obs. properties");
     initializeLayout();

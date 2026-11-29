@@ -2,8 +2,6 @@
 #include "cli_runner.h"
 #include "data/spectral_container.h"
 
-#include <CCfits/CCfits>
-
 #include <cstddef>
 #include <exception>
 #include <iostream>
@@ -13,59 +11,6 @@
 #include <vector>
 
 namespace {
-
-bool isFitsFile(const std::string& filename)
-{
-    try {
-        CCfits::FITS fits(filename, CCfits::Read);
-        fits.extension(1);
-        return true;
-    }
-    catch (...) {
-        return false;
-    }
-}
-
-void loadInput(
-    spectral_container& data,
-    const std::vector<std::string>& files)
-{
-    if (files.empty()) {
-        throw std::runtime_error(
-            "No input files provided"
-        );
-    }
-
-    auto progress = [](
-        std::size_t /*current*/,
-        std::size_t /*total*/)
-    {
-        // Progress reporting disabled.
-    };
-
-    // Preserve legacy behavior for a single list file.
-    if (files.size() == 1 && !isFitsFile(files.front())) {
-        std::cout << "Loading observations list: "
-                  << files.front() << '\n';
-
-        data.loadDataFromList(files.front(), progress);
-    }
-    else {
-        std::cout << "Loading "
-                  << files.size()
-                  << " input file(s)\n";
-
-        data.loadDataFromList(files, progress);
-    }
-
-    if (!data.loadedData ||
-        data.spectraTableI.empty() ||
-        data.spectraTableI.front().empty()) {
-        throw std::runtime_error(
-            "Could not load spectral data"
-        );
-    }
-}
 
 // Convert ALL (-1, -1) into the actual data range.
 CliOptions::Range resolveRange(
@@ -138,21 +83,12 @@ std::vector<CliOptions::Range> prepareRanges(
 int CliRunner::run(const CliOptions& options) const
 {
     try {
-        CCfits::FITS::setVerboseMode(false);
-
-
-
         spectral_container data;
         data.setFlaggedFile(options.flaggedFile);
+        data.load(options.inputFiles);
 
-        // 1. Load observations.
-        loadInput(data, options.inputFiles);
-
-        const std::size_t nEpochs =
-            data.spectraTableI.size();
-
-        const std::size_t nChannels =
-            data.spectraTableI.front().size();
+        const auto nEpochs = data.size();
+        const auto nChannels = data.commonChannelCount();
 
         std::cout << "Loaded "
                   << nEpochs << " epochs and "
@@ -171,6 +107,9 @@ int CliRunner::run(const CliOptions& options) const
             nEpochs,
             "--aot"
         );
+
+        for (const auto& [first, last] : aotRanges)
+            data.validateCommonGrid(first, last);
 
         // 3. Average over velocity (channels).
         for (const auto& [first, last] : aovRanges) {

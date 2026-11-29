@@ -370,6 +370,7 @@ QObject::connect(showCross, SIGNAL(clicked()), this, SLOT(showCrosshairSlot()));
 
 void Rms_sec_widget::setUpPopupWindow()
 {
+    popupWindow->setWindowFlag(Qt::Window);
     popupWindow->setVisible(false);
     popupWindow->setGeometry(300, 300, 1320, 720);
     spectrumOnPopupWindow_layout->addWidget(spectrumOnPopupWindow);
@@ -484,7 +485,7 @@ replotGraphs();
 void Rms_sec_widget::fillWithData()
 {
     // -- gdy nie załadowano danych --
-    if (!dataTable->loadedData)
+    if (dataTable->empty())
         return;
     /* BUGFIX */
     // -- czyścimy zaznaczenia --
@@ -494,21 +495,24 @@ void Rms_sec_widget::fillWithData()
         popupWindow->setVisible(false);
     // -- zaczynamy pisać --
     // - w stylue c: deklarujemy kontenery -
-    unsigned long int size = dataTable->spectraTableIERR.size();
+    unsigned long int size = dataTable->size();
     QVector < double > mjdTab(size), iRms(size), vRms(size), lhcRms(size), rhcRms(size), tsys(size);
     // - zapełniamy wektory -
     for(unsigned long int i = 0; i < size; i++)
     {
         // --
-        mjdTab[i] = dataTable->mjdTable[i];
+        mjdTab[i] = dataTable->observation(i).mjd;
         // --
-        iRms[i] = dataTable->spectraTableIERR[i];
-        vRms[i] = dataTable->spectraTableVERR[i];
-        lhcRms[i] = dataTable->spectraTableLHCERR[i];
-        rhcRms[i] = dataTable->spectraTableRHCERR[i];
+        iRms[i] = dataTable->observation(i).rms[StokesI];
+        vRms[i] = dataTable->observation(i).rms[StokesV];
+        lhcRms[i] = dataTable->observation(i).rms[Lhc];
+        rhcRms[i] = dataTable->observation(i).rms[Rhc];
         // --
-        tsys[i] = dataTable->tsysTable[i];
+        tsys[i] = dataTable->observation(i).systemTemperature;
     }
+    const int channels = static_cast<int>(dataTable->commonChannelCount());
+    RmsIntStart->setMaximum(channels);
+    RmsIntEnd->setMaximum(channels);
     recalculateIntegrationSlot();
     // -- dodajemy do graphów --
     // - RMS -
@@ -547,7 +551,7 @@ plot->xAxis->setRange(min_x - (0.05 * diffrence_x), max_x + (0.05 * diffrence_x)
 plot->yAxis->setRange(min_y - (0.05 * diffrence_y), max_y + (0.05 * diffrence_y));
 }
 
-std::vector < std::vector < double > > Rms_sec_widget::getIntegrateFromDataTable()
+spectral_container::PolarizationSeries Rms_sec_widget::getIntegrateFromDataTable()
 {
     int min = getChannel(RmsIntStart);
     int max = getChannel(RmsIntEnd);
@@ -556,10 +560,10 @@ std::vector < std::vector < double > > Rms_sec_widget::getIntegrateFromDataTable
         min = 1;
         RmsIntStart->setValue(1);
     }
-    if (max > (int) dataTable->spectraTableI[0].size())
+    if (max > (int) dataTable->commonChannelCount())
     {
-        max = (int) dataTable->spectraTableI[0].size();
-        RmsIntEnd->setValue( (int) dataTable->spectraTableI[0].size());
+        max = (int) dataTable->commonChannelCount();
+        RmsIntEnd->setValue( (int) dataTable->commonChannelCount());
     }
     return dataTable->getIntegrate(min,max);
 }
@@ -716,7 +720,7 @@ void Rms_sec_widget::crossHairRmsVsTime(QMouseEvent* event)
     // -- label --
     rmsCshLabel->position->setCoords(x,y);
     rmsCshLabel->setPositionAlignment(Qt::AlignTop|Qt::AlignLeft);
-string tekst;
+std::string tekst;
     tekst = "X: " + std::to_string(x) + "\n" + "Y: " + std::to_string(y) + "\n\n";
     rmsCshLabel->setText(tekst.c_str());
     // -- reploty --
@@ -754,7 +758,7 @@ void Rms_sec_widget::crossHairTsysVsTime(QMouseEvent* event)
     // -- label --
     tsysCshLabel->position->setCoords(x,y);
     tsysCshLabel->setPositionAlignment(Qt::AlignTop|Qt::AlignLeft);
-string tekst;
+std::string tekst;
     tekst = "X: " + std::to_string(x) + "\n" + "Y: " + std::to_string(y) + "\n\n";
     tsysCshLabel->setText(tekst.c_str());
     // -- reploty --
@@ -792,7 +796,7 @@ void Rms_sec_widget::crossHairTintVsTime(QMouseEvent* event)
     // -- label --
     tintCshLabel->position->setCoords(x,y);
     tintCshLabel->setPositionAlignment(Qt::AlignTop|Qt::AlignLeft);
-string tekst;
+std::string tekst;
     tekst = "X: " + std::to_string(x) + "\n" + "Y: " + std::to_string(y) + "\n\n";
     tintCshLabel->setText(tekst.c_str());
     // -- reploty --
@@ -816,8 +820,9 @@ void Rms_sec_widget::setCrosshairPen(QPen pen)
 
 void Rms_sec_widget::exportRmsVsTimeSlot()
 {
-    dataTable->exportRmsData();
-string message = "Saved Rms vs Time to\n" + dataTable->getFileNameForExportedRms();
+    if (!runDataAction(this, "RMS export error", [&] { dataTable->exportRmsData(); }))
+        return;
+std::string message = "Saved Rms vs Time to\n" + dataTable->getFileNameForExportedRms();
 CustomMessageBox ee(
         "Message to you",
 QString::fromStdString(message));
@@ -836,7 +841,7 @@ void Rms_sec_widget::exportTintVsTimeSlot()
         return;
     }
     // --- wiadomość końcowa ---
-string message = "";
+std::string message = "";
     message = "Integrated over channels " + std::to_string(min) + " -> " + std::to_string(max) + "\n" + "Saved to " + dataTable->getIntegrationFileName(min, max);
 CustomMessageBox ee(
         "Message to you",
@@ -846,8 +851,9 @@ QString::fromStdString(message));
 
 void Rms_sec_widget::exportTsysVsTimeSlot()
 {
-    dataTable->exportTsysData();
-string message = "Saved Tsys vs Time to\n" + dataTable->getFileNameForExportedTsys();
+    if (!runDataAction(this, "Tsys export error", [&] { dataTable->exportTsysData(); }))
+        return;
+std::string message = "Saved Tsys vs Time to\n" + dataTable->getFileNameForExportedTsys();
     // QMessageBox::information(this, tr("Message to you"), QString::fromStdString(message));
 CustomMessageBox ee(
         "Message to you",
@@ -864,7 +870,7 @@ exportTintVsTimeSlot();
 
 void Rms_sec_widget::recalculateIntegrationSlot()
 {
-    std::vector<std::vector<double>> calki;
+    spectral_container::PolarizationSeries calki;
     try {
         calki = getIntegrateFromDataTable();
     } catch (const std::exception& error) {
@@ -874,13 +880,13 @@ void Rms_sec_widget::recalculateIntegrationSlot()
         qWarning() << error.what();
         return;
     }
-    unsigned long int size = dataTable->spectraTableIERR.size();
+    unsigned long int size = dataTable->size();
 QVector < double > mjdTab(size), sintI(size), sintV(size), sintLhc(size), sintRhc(size);
     // - zapełniamy wektory -
     for(unsigned long int i = 0; i < size; i++)
     {
         // --
-        mjdTab[i] = dataTable->mjdTable[i];
+        mjdTab[i] = dataTable->observation(i).mjd;
         // --
         sintI[i] = calki[0][i];
         sintV[i] = calki[1][i];
@@ -973,7 +979,7 @@ void Rms_sec_widget::showPopupWindowSlot()
         return;
     // wyciągamy indeks (xD ile tego)
     int index = RmsVsTime->selectedGraphs().constFirst()->selection().dataRange().begin();
-    if (index > (int) dataTable->spectraTableI.size()-1)
+    if (index > (int) dataTable->size()-1)
         return;
     // zapełniamy popup window danymi
 fillPopupWindowWithData(index);
@@ -990,25 +996,25 @@ void Rms_sec_widget::closePopupWindowSlot()
 void Rms_sec_widget::fillPopupWindowWithData(int index)
 {
     // -- gdy nie załadowano danych --
-    if (!dataTable->loadedData)
+    if (dataTable->empty())
         return;
-    if((int) dataTable->spectraTableI.size()-1 < index)
+    if (index < 0 || static_cast<std::size_t>(index) >= dataTable->size())
         return;
     indexOfTheSpectrum = index;
     // -- zaczynamy pisać --
     // - w stylue c: deklarujemy kontenery -
-    unsigned long int size = dataTable->spectraTableI[index].size();
+    unsigned long int size = dataTable->observation(index).flux[StokesI].size();
 QVector < double > velTab(size), Itab(size), vTab(size), lhcTab(size), rhcTab(size);
     // - zapełniamy wektory -
     for(unsigned long int i = 0; i < size; i++)
     {
         // --
-        velTab[i] = dataTable->velocityTable[index][i];
+        velTab[i] = dataTable->observation(index).velocityKmPerSecond[i];
         // --
-        Itab[i] = dataTable->spectraTableI[index][i];
-        vTab[i] = dataTable->spectraTableV[index][i];
-        lhcTab[i] = dataTable->spectraTableLHC[index][i];
-        rhcTab[i] = dataTable->spectraTableRHC[index][i];
+        Itab[i] = dataTable->observation(index).flux[StokesI][i];
+        vTab[i] = dataTable->observation(index).flux[StokesV][i];
+        lhcTab[i] = dataTable->observation(index).flux[Lhc][i];
+        rhcTab[i] = dataTable->observation(index).flux[Rhc][i];
     }
     // -- dodajemy do graphów --
     // - RMS -
@@ -1026,14 +1032,14 @@ autoscaleGraph(spectrumOnPopupWindow);
 void Rms_sec_widget::setLabelOnPopupWindow(int index)
 {
     std::string label_to_popup_window;
-    label_to_popup_window = "Filename: " + dataTable->getFileNameFromFullPath(dataTable->fileNamesTab[index]) + "\n";
-    label_to_popup_window += "MJD: " + std::to_string(dataTable->mjdTable[index]) + "\n";
-    label_to_popup_window += "Date (YYYY MM DD): " + dataTable->isotimeTable[index] +  "\n\n";
-    label_to_popup_window += "Tsys: " + std::to_string(dataTable->tsysTable[index]) +"\n\n";
-    label_to_popup_window += "RMS (I): " + std::to_string(dataTable->spectraTableIERR[index]) +"\n";
-    label_to_popup_window += "RMS (V): " + std::to_string(dataTable->spectraTableVERR[index]) +"\n";
-    label_to_popup_window += "RMS (LHC): " + std::to_string(dataTable->spectraTableLHCERR[index]) +"\n";
-    label_to_popup_window += "RMS (RHC): " + std::to_string(dataTable->spectraTableRHCERR[index]) +"\n\n";
+    label_to_popup_window = "Filename: " + dataTable->observation(index).filename + "\n";
+    label_to_popup_window += "MJD: " + std::to_string(dataTable->observation(index).mjd) + "\n";
+    label_to_popup_window += "Date (YYYY MM DD): " + dataTable->observation(index).isoTime +  "\n\n";
+    label_to_popup_window += "Tsys: " + std::to_string(dataTable->observation(index).systemTemperature) +"\n\n";
+    label_to_popup_window += "RMS (I): " + std::to_string(dataTable->observation(index).rms[StokesI]) +"\n";
+    label_to_popup_window += "RMS (V): " + std::to_string(dataTable->observation(index).rms[StokesV]) +"\n";
+    label_to_popup_window += "RMS (LHC): " + std::to_string(dataTable->observation(index).rms[Lhc]) +"\n";
+    label_to_popup_window += "RMS (RHC): " + std::to_string(dataTable->observation(index).rms[Rhc]) +"\n\n";
     labelOnPopupWindow->setText(QString::fromStdString(label_to_popup_window));
 }
 
@@ -1049,7 +1055,7 @@ void Rms_sec_widget::rescaleGraphs()
 
 void Rms_sec_widget::flagActualEpoch()
 {
-    dataTable->flag(indexOfTheSpectrum + 1);
+    runDataAction(this, "Flagging error", [&] { dataTable->flag(indexOfTheSpectrum + 1); });
 }
 
 void Rms_sec_widget::clearGraphSelections()
@@ -1084,16 +1090,11 @@ void Rms_sec_widget::showCrosshairSlot()
 
 void Rms_sec_widget::autoscaleTimeAxes()
 {
-    if (dataTable->mjdTable.empty())
+    if (dataTable->empty())
         return;
 
-    const auto [minIt, maxIt] = std::minmax_element(
-        dataTable->mjdTable.begin(),
-        dataTable->mjdTable.end()
-    );
-
-    const double minX = *minIt;
-    const double maxX = *maxIt;
+    const double minX = dataTable->observations().front().mjd;
+    const double maxX = dataTable->observations().back().mjd;
     const double margin = maxX > minX ? (maxX - minX) * 0.05 : 0.5;
 
     RmsVsTime->xAxis->setRange(minX - margin, maxX + margin);

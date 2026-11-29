@@ -10,14 +10,14 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QLabel>
-#include <vector>
+#include <array>
 #include <UI/custom_ui_elements.h>
 
 class rms_selector : public customPopupWidget
 {
     Q_OBJECT
 public:
-    rms_selector();
+    explicit rms_selector(QWidget* parent = nullptr);
     // layout
     QGridLayout * grid = new QGridLayout(this);
     // buttons
@@ -39,8 +39,8 @@ public:
 public slots:
     void cancelSlot();
     void show();
-    std::vector < int > getValuesFromBoxes();
-    void setValuesOfBoxes(std::vector < unsigned long int > values);
+    std::array<int, 4> getValuesFromBoxes();
+    void setValuesOfBoxes(const std::array<int, 4>& values);
 };
 
 #endif // RMS_SELECTOR_H

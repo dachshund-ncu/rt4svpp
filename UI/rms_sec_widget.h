@@ -82,7 +82,7 @@ public:
     bool selectable = false;
     // --------------------------
     // -- popup window --
-    customPopupWidget * popupWindow = new customPopupWidget();
+    customPopupWidget * popupWindow = new customPopupWidget(this);
     QGridLayout * gridOfPopupWindow = new QGridLayout(popupWindow);
     customWidget * spectrumOnPopupWindow_w = new customWidget(popupWindow);
     QVBoxLayout * spectrumOnPopupWindow_layout = new QVBoxLayout(spectrumOnPopupWindow_w);
@@ -101,7 +101,7 @@ private:
     void placeOnGrid();
     void connectElementsToSlots();
     void autoscaleGraph(QCustomPlot * plot);
-    std::vector < std::vector < double > > getIntegrateFromDataTable();
+    spectral_container::PolarizationSeries getIntegrateFromDataTable();
     int getChannel(QSpinBox * pole);
     void colorCanvas(QPen background, QPen spines);
     void colorSpines(QCustomPlot *plot, QPen pendulum);

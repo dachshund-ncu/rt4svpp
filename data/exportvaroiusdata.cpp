@@ -1,11 +1,11 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::exportRmsData()
+void spectral_container::exportRmsData() const
 {
+    validateEpochRange(1, 1);
     // -- otwieramy plik --
-    std::ofstream rmsValues;
-    rmsValues.open( (getFileNameForExportedRms()).c_str() );
+    ExportFile rmsValues(getFileNameForExportedRms());
     int columnw = 13;
     // -- piszemy nagłówek pliku --
     ExportTable table(rmsValues, exportSeparator());
@@ -14,7 +14,7 @@ void spectral_container::exportRmsData()
         table.endRow();
     } else {
         rmsValues << "# ----------------------------------------------" << std::endl;
-        rmsValues << "Rms values from source " << nameOfSource << std::endl;
+        rmsValues << "Rms values from source " << sourceName() << std::endl;
         rmsValues << "# columns:" << std::endl;
         rmsValues << "# " << std::left << std::setw(columnw) << "MJD " << std::setw(columnw) << "RMS I ";
         rmsValues << std::setw(columnw) << "RMS V ";
@@ -24,22 +24,23 @@ void spectral_container::exportRmsData()
     }
 
     rmsValues << std::right << std::fixed << std::setprecision(7);
-    for (std::size_t i = 0; i < mjdTable.size(); ++i)
+    for (std::size_t i = 0; i < size(); ++i)
     {
-        table.number(mjdTable[i], columnw);
-        table.number(spectraTableIERR[i], columnw);
-        table.number(spectraTableVERR[i], columnw);
-        table.number(spectraTableLHCERR[i], columnw);
-        table.number(spectraTableRHCERR[i], columnw);
+        table.number(observation(i).mjd, columnw);
+        table.number(observation(i).rms[StokesI], columnw);
+        table.number(observation(i).rms[StokesV], columnw);
+        table.number(observation(i).rms[Lhc], columnw);
+        table.number(observation(i).rms[Rhc], columnw);
         table.endRow();
     }
+    rmsValues.finish();
 }
 
-void spectral_container::exportTsysData()
+void spectral_container::exportTsysData() const
 {
+    validateEpochRange(1, 1);
     // -- otwieramy plik --
-    std::ofstream tsysValues;
-    tsysValues.open( (getFileNameForExportedTsys()).c_str() );
+    ExportFile tsysValues(getFileNameForExportedTsys());
     int columnw = 13;
     // -- piszemy nagłówek pliku --
     ExportTable table(tsysValues, exportSeparator());
@@ -48,29 +49,30 @@ void spectral_container::exportTsysData()
         table.endRow();
     } else {
         tsysValues << "# ----------------------------------------------" << std::endl;
-        tsysValues << "Rms values from source " << nameOfSource << std::endl;
+        tsysValues << "Rms values from source " << sourceName() << std::endl;
         tsysValues << "# columns:" << std::endl;
         tsysValues << "# " << std::left << std::setw(columnw) << "MJD " << std::setw(columnw) << "Tsys " << std::endl;
         tsysValues << "# ----------------------------------------------" << std::endl;
     }
 
     tsysValues << std::right << std::fixed << std::setprecision(7);
-    for (std::size_t i = 0; i < mjdTable.size(); ++i)
+    for (std::size_t i = 0; i < size(); ++i)
     {
-        table.number(mjdTable[i], columnw);
-        table.number(tsysTable[i], columnw, false);
+        table.number(observation(i).mjd, columnw);
+        table.number(observation(i).systemTemperature, columnw, false);
         table.endRow();
     }
+    tsysValues.finish();
 }
 
-std::string spectral_container::getFileNameForExportedRms()
+std::string spectral_container::getFileNameForExportedRms() const
 {
-    std::string fileName = saveDirectory + "/" + nameOfSource + "_rms_vs_time" + exportExtension();
+    std::string fileName = exportPath(std::string("_rms_vs_time") + exportExtension());
     return fileName;
 }
 
-std::string spectral_container::getFileNameForExportedTsys()
+std::string spectral_container::getFileNameForExportedTsys() const
 {
-    std::string fileName = saveDirectory + "/" + nameOfSource + "_tsys_vs_time" + exportExtension();
+    std::string fileName = exportPath(std::string("_tsys_vs_time") + exportExtension());
     return fileName;
 }

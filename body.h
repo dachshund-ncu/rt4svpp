@@ -10,9 +10,7 @@
 #include <fstream>
 #include <vector>
 #include "libs/qcustomplot.h"
-#include <deque>
 #include <stdlib.h>
-#include <CCfits/CCfits>
 #include "data/spectral_container.h"
 #include "UI/vbox_main.h"
 #include "UI/integrate_widget.h"
@@ -34,6 +32,8 @@ class body : public QMainWindow
 
     Q_OBJECT
 
+    spectral_container dataTable;
+
 public:
     explicit body(
         QWidget* parent = nullptr,
@@ -53,15 +53,14 @@ public:
     calsection * calibrateWidget = new calsection(this, "Calibrate");
     // -------------------------------
     // -- do przechowywania danych --
-    spectral_container * dataTable = new spectral_container;
     // -- do widma dynamicznego --
-    heat_map_widget * dynspecWidget = new heat_map_widget(dataTable);
+    heat_map_widget * dynspecWidget = new heat_map_widget(&dataTable);
     // -- do single spectrum --
-    single_spec_widget * ssWidget = new single_spec_widget(dataTable);
+    single_spec_widget * ssWidget = new single_spec_widget(&dataTable);
     // -- do RMS section --
-    Rms_sec_widget * rms_sec_w = new Rms_sec_widget(dataTable);
+    Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable);
     // -- menu --
-    rms_selector * selectorOfRMS = new rms_selector();
+    rms_selector * selectorOfRMS = new rms_selector(this);
     // END OF NEW STUFF
 
     // -- deklarujemy obiekty w programie  --
@@ -73,12 +72,9 @@ public:
     // -- glowne widgety --
     //QPushButton * kill_dynspec = new QPushButton(dynspecWidget);
 
-    deque < QCPItemRect * > flagi;
-    int flags_number = 0;
 
     //QPushButton * kill_singspec = new QPushButton(&window);
 
-    QStringList AVRNAMES_from_load;
 
     // -- do robienia sekcji rms vs czas --
     // - buttony -
@@ -178,7 +174,6 @@ public:
     // boole
 
     // bole
-    bool geometry_window_set = 0;
     // -- ploty --
     bool loaded_from_listfile = 0;
 
@@ -194,7 +189,6 @@ public:
     bool dot_single_added = 0;
     bool dot_lcs_added = 0;
     bool lcs_line_added = 0;
-    bool loaded_data = 1;
     bool chan4rms_loaded = 0;
     bool chan4int_loaded = 0;
     bool layout_buttons_loaded_dynspec = 0;
@@ -214,8 +208,6 @@ public:
     bool spind_window_opened = 0;
     bool aver_over_time_window_opened = 0;
     bool aver_over_velocity_window_opened = 0;
-    bool flagged_files_loaded = 0;
-    bool flagged_files_on_spectrum = 0;
     bool dyns_first_open = 1;
     bool made_rotation = 0;
     bool check_if_loading_not_interrupted = 0;
@@ -240,12 +232,12 @@ private:
     void showExportSettings();
     void showShortcutHelp();
     void showAbout();
-    bool checkIfFits(const char * filename);
     QWidget* displayedView = nullptr;
     void showView(QWidget* view);
     void popupMessage(std::string message_type, std::string message_text);
     void loadSpectra(const std::vector<std::string>& filenames);
-    void loadSpectra(const std::string& listFile);
+    bool confirmDiscardEdits();
+    void refreshLoadedDataset();
     void runLoading(
         const std::function<void(
             const spectral_container::ProgressCallback&
@@ -282,7 +274,6 @@ public:
     // -- do calkowania kanaly --
     int chan4int_start, chan4int_end;
     int chan4aver_start, chan4ver_end;
-    string list_filename = "";
     string list_path;
     double jd, mjd; // MJD
     double el, az; // Elewacja i azymut
@@ -333,7 +324,6 @@ public:
     // -- stale kontenery -- (podwojne)
     vector < string > headerlst; // lista z headerami
     vector < string > avrnames; // lista z plikami avr
-    vector < string > flagged_avr_files; // lista z oflagowanymi plikami avr
 
     vector < double > VI_I, VI_LHC, VI_RHC, VI_V;
     vector < double > FI_I, FI_LHC, FI_RHC, FI_V;
@@ -349,9 +339,7 @@ public:
 
     void read_chan4rms();
 
-    bool read_flagged_files();
     bool read_chan4int();
-    bool check_if_flagged(string avr_filename);
     void set_label_on_popup_window();
     bool read_calconfig();
 

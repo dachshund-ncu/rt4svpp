@@ -1,7 +1,8 @@
 #include "rms_selector.h"
 
-rms_selector::rms_selector()
+rms_selector::rms_selector(QWidget* parent) : customPopupWidget(parent)
 {
+    setWindowFlag(Qt::Window);
     this->setWindowTitle("Choose new RMS Channels");
     this->setVisible(false);
     setUpWidgets();
@@ -62,22 +63,18 @@ void rms_selector::show()
     this->setVisible(true);
 }
 
-std::vector < int > rms_selector::getValuesFromBoxes()
+std::array<int, 4> rms_selector::getValuesFromBoxes()
 {
-    std::vector < int > returnedValues(4);
-    returnedValues[0] = rmsRange1Start->cleanText().toInt();
-    returnedValues[1] = rmsRange1Stop->cleanText().toInt();
-    returnedValues[2] = rmsRange2Start->cleanText().toInt();
-    returnedValues[3] = rmsRange2Stop->cleanText().toInt();
-    return returnedValues;
+    return {rmsRange1Start->value(), rmsRange1Stop->value(),
+            rmsRange2Start->value(), rmsRange2Stop->value()};
 }
 
-void rms_selector::setValuesOfBoxes(std::vector<unsigned long int> values)
+void rms_selector::setValuesOfBoxes(const std::array<int, 4>& values)
 {
-    rmsRange1Start->setValue((int)values[0]);
-    rmsRange1Stop->setValue((int)values[1]);
-    rmsRange2Start->setValue((int)values[2]);
-    rmsRange2Stop->setValue((int)values[3]);
+    rmsRange1Start->setValue(values[0]);
+    rmsRange1Stop->setValue(values[1]);
+    rmsRange2Start->setValue(values[2]);
+    rmsRange2Stop->setValue(values[3]);
 }
 
 void rms_selector::setMaximumValues(int value)

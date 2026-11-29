@@ -1,6 +1,8 @@
 #ifndef CUSTOM_UI_ELEMENTS_H
 #define CUSTOM_UI_ELEMENTS_H
 
+#include <exception>
+
 #include <QDialog>
 #include <QLabel>
 #include <QPushButton>
@@ -33,7 +35,7 @@ public:
     CustomMessageBox(const QString& title, const QString& text, QWidget* parent = nullptr)
         : QDialog(parent)
     {
-        setWindowFlags(Qt::FramelessWindowHint);
+        setWindowFlag(Qt::FramelessWindowHint);
         setMinimumSize(300, 150);
         setWindowTitle(title);
 
@@ -56,6 +58,19 @@ public:
         layout->addWidget(okButton, 0, Qt::AlignRight);
     }
 };
+
+template <typename Action>
+bool runDataAction(QWidget* parent, const QString& failureTitle, Action action)
+{
+    try {
+        action();
+        return true;
+    } catch (const std::exception& error) {
+        CustomMessageBox message(failureTitle, QString::fromUtf8(error.what()), parent);
+        message.exec();
+        return false;
+    }
+}
 
 class customPopupWidget : public QWidget
 {

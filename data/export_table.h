@@ -1,11 +1,39 @@
 #ifndef RT4SVPP_EXPORT_TABLE_H
 #define RT4SVPP_EXPORT_TABLE_H
 
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
+#include <stdexcept>
+#include <string>
 #include <initializer_list>
 #include <locale>
 #include <ostream>
 #include <string_view>
+
+// A successful export includes the stream's final flush and close.
+class ExportFile : public std::ofstream
+{
+public:
+    explicit ExportFile(const std::string& path) : path_(path)
+    {
+        if (std::filesystem::is_symlink(std::filesystem::symlink_status(path)))
+            throw std::runtime_error("Cannot write export through a symbolic link: " + path);
+        open(path);
+        if (!*this)
+            throw std::runtime_error("Cannot open export: " + path);
+    }
+
+    void finish()
+    {
+        close();
+        if (!*this)
+            throw std::runtime_error("Cannot write export: " + path_);
+    }
+
+private:
+    std::string path_;
+};
 
 // Writes the same fields to a CSV table or to the existing fixed-width layout.
 class ExportTable

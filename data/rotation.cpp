@@ -1,291 +1,109 @@
 #include "spectral_container.h"
-/*
-Ten plik źródłowy przechowuje kod z metodami do rotacji widm
-*/
+#include "observation_io.h"
 
-// rotuje wskazane części widma
+#include <algorithm>
+#include <stdexcept>
 
-void spectral_container::rotate(
-    int epoch,
-    int nChans,
-    bool direction,
-    bool Irot,
-    bool Vrot,
-    bool LHCrot,
-    bool RHCrot
-)
+void spectral_container::rotate(int epoch, int channels, bool direction,
+                                bool rotateI, bool rotateV, bool rotateLhc, bool rotateRhc)
 {
-    if (epoch < 1 ||
-        static_cast<std::size_t>(epoch) > spectraTableI.size())
+    validateEpochRange(epoch, epoch);
+    auto& observation = observations_[epoch - 1];
+    const auto channelCount = observation.channels.size();
+    if (channels <= 0 || !(rotateI || rotateV || rotateLhc || rotateRhc))
         return;
-
-    const auto channelCount = spectraTableI[epoch - 1].size();
-
-    if (channelCount == 0 || nChans <= 0)
-        return;
-
-    // Normalize shift to the number of channels.
-    const auto shift = static_cast<std::size_t>(nChans) % channelCount;
-
+    const auto shift = static_cast<std::size_t>(channels) % channelCount;
     if (shift == 0)
         return;
 
-    const int effectiveShift = static_cast<int>(
-        direction ? shift : channelCount - shift
-    );
+    const bool fits = observation.format == ObservationFormat::Fits;
+    const bool rotateAll = rotateI && rotateV && rotateLhc && rotateRhc;
+    const std::array<bool, polarizationCount> selected{rotateI, rotateV, rotateLhc, rotateRhc};
+    const auto offset = direction ? shift : channelCount - shift;
+    for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+        if (!selected[pol])
+            continue;
+        auto& flux = observation.flux[pol];
+        std::rotate(flux.begin(), flux.begin() + offset, flux.end());
+        if (canReload()) {
+            // Both file readers mask these channels and AVR stores only the interior.
+            std::fill_n(flux.begin(), maskedEdgeChannels, 0.);
+            std::fill_n(flux.rbegin(), maskedEdgeChannels, 0.);
+        }
+    }
 
-    if (Irot)
-        rotate1Pol(spectraTableI, epoch, effectiveShift);
+    if (fits && !rotateAll && (rotateI || rotateV))
+        observation.fitsStokesEdited = true;
+    if (fits && !observation.fitsStokesEdited && (rotateLhc || rotateRhc))
+        spectral_analysis::deriveStokes(observation);
 
-    if (Vrot)
-        rotate1Pol(spectraTableV, epoch, effectiveShift);
-
-    if (LHCrot)
-        rotate1Pol(spectraTableLHC, epoch, effectiveShift);
-
-    if (RHCrot)
-        rotate1Pol(spectraTableRHC, epoch, effectiveShift);
-
-    madeRotation = true;
-    addToListOfModified(epoch);
+    if (!fits || rotateLhc || rotateRhc)
+        observation.samplesEdited = true;
+    refreshDerived(observation);
 }
 
-
-void spectral_container::rotate1Pol(std::vector<std::vector<double> > &poltab, int epoch, int nChans)
+void spectral_container::recalculateIfromPols(bool modifiedOnly)
 {
-    unsigned long int noOfChannels = poltab[epoch-1].size();
-    std::vector < double > tmptab(noOfChannels);
+    for (auto& observation : observations_) {
+        if (modifiedOnly && !observation.dirty())
+            continue;
+        if (observation.format == ObservationFormat::Fits && !observation.fitsStokesEdited)
+            continue;
 
-    for (unsigned long int i = 0; i < noOfChannels; i++)
-    {
-        if(nChans + i < noOfChannels)
-            tmptab[i] = poltab[epoch-1][i + nChans];
-        else
-            tmptab[i] = poltab[epoch-1][(i+nChans) - noOfChannels];
+        spectral_analysis::deriveStokes(observation);
+        if (observation.format == ObservationFormat::Avr)
+            observation.samplesEdited = true;
+        refreshDerived(observation);
     }
-    poltab[epoch-1] = tmptab;
 }
 
-void spectral_container::addToListOfModified(int epoch)
+bool spectral_container::hasEdits() const
 {
-    if(!checkIfOnTheList(epoch, listOfModified))
-        listOfModified.push_back(epoch);
+    return std::any_of(observations_.begin(), observations_.end(),
+                       [](const auto& observation) { return observation.dirty(); });
 }
 
-bool spectral_container::checkIfOnTheList(int epoch, std::vector<int> &list)
+std::vector<std::string> spectral_container::saveModifiedEpochs()
 {
-    for (unsigned long int i = 0; i < list.size(); i++)
-    {
-        if(epoch == list[i])
-            return true;
-    }
-    return false;
-}
+    namespace fs = std::filesystem;
 
-void spectral_container::recalculateIfromPols(bool modified)
-{
-    if (modified == true)
-    {
-        for(unsigned long int i = 0; i < listOfModified.size(); i++)
-        {
-            int epoch = listOfModified[i];
-            std::vector < std::vector < double > > tmpIV;
-            tmpIV = recreate_from_rlhc(spectraTableLHC[epoch-1], spectraTableRHC[epoch-1]);
-            spectraTableI[epoch-1] = tmpIV[0];
-            spectraTableV[epoch-1] = tmpIV[1];
+    std::vector<std::string> saved;
+    if (!hasEdits())
+        return saved;
+    if (!canReload())
+        throw std::runtime_error("This dataset has no local observation files to save.");
+
+    for (const auto& observation : observations_) {
+        if (!observation.dirty())
+            continue;
+        if (observation.fitsStokesEdited)
+            throw std::runtime_error(observation.absolutePath +
+                ": FITS stores LHC and RHC. Recalculate I and V from LHC and RHC before saving.");
+
+        for (const auto& other : observations_) {
+            std::error_code error;
+            if (&observation != &other && fs::equivalent(observation.absolutePath, other.absolutePath, error))
+                throw std::runtime_error("Multiple epochs refer to the same observation file: " +
+                                         observation.absolutePath);
         }
     }
-    else
-    {
-        for(unsigned long int i = 0; i < spectraTableI.size(); i++)
-        {
-            int epoch = i+1;
-            std::vector < std::vector < double > > tmpIV;
-            tmpIV = recreate_from_rlhc(spectraTableLHC[epoch-1], spectraTableRHC[epoch-1]);
-            spectraTableI[epoch-1] = tmpIV[0];
-            spectraTableV[epoch-1] = tmpIV[1];
+
+    saved.reserve(size());
+    for (auto& observation : observations_) {
+        if (!observation.dirty())
+            continue;
+
+        auto path = observation.absolutePath;
+        try {
+            observation_io::write(observation);
+        } catch (const std::exception& error) {
+            if (saved.empty())
+                throw;
+            throw std::runtime_error(std::to_string(saved.size()) + " observation(s) saved before failure. " +
+                                     error.what());
         }
+        refreshDerived(observation);
+        saved.push_back(std::move(path));
     }
-    madeRotation = true;
-}
-
-void spectral_container::saveModifiedEpochs()
-{
-    // prosta pętla po zmodyfikowanych epokach
-    for(unsigned long int i = 0; i < listOfModified.size(); i++)
-    {
-        int epoch = listOfModified[i];
-
-
-        if(!fileTypesTab[epoch-1])
-        {
-            //makeBackupOfFile(epoch - 1, false);
-            saveActualTablesToAVR(epoch - 1);
-        }
-        else
-        {
-            //makeBackupOfFile(epoch - 1, true);
-            saveActualTablesToFits(epoch - 1);
-        }
-
-    }
-
-    // clearujemy tablicę z modyfikowanymi
-    listOfModified.clear();
-    // setujemy boola na false
-    madeRotation = false;
-}
-
-void spectral_container::makeBackupOfFile(int epoch, bool fits=true)
-{
-    // nazwy plików
-    std::string oldFilename = fileNamesTab[epoch];
-    std::string newFilename = oldFilename;
-    if (!fits)
-    {
-        newFilename.erase(newFilename.end()-7, newFilename.end());
-        newFilename = newFilename + "noedt.DAT";
-    }
-    else
-    {
-        newFilename.erase(newFilename.end()-8, newFilename.end());
-        newFilename = newFilename + "noedt.fits";
-    }
-
-    // obiekty plików
-    std::ofstream backupDestination;
-    std::ifstream fileToBackup;
-
-    // zapisujemy
-    backupDestination.open(newFilename.c_str(), std::ios::binary);
-    fileToBackup.open(oldFilename.c_str(), std::ios::binary);
-    // kopjujemy
-    backupDestination << fileToBackup.rdbuf();
-    // zamykamy pliki
-    backupDestination.close();
-    fileToBackup.close();
-}
-
-void spectral_container::saveActualTablesToAVR(int epoch)
-{
-    // zestaw tymczasowych zmiennych
-    string filename = fileNamesTab[epoch];
-    string header = AVRHeaders[epoch];
-    if (header == "")
-    {
-        // nic nie robimy, jeśli header jest pustym stringiem
-        std::cout << "Header is empty! Is it really AVR file?" << std::endl;
-        return;
-    }
-
-    // obiekt pliku do zapisywania
-    std::ofstream fileToSave;
-    fileToSave.open(filename.c_str());
-
-    // deklarujemy tymczasowe tablice z polaryzacjami
-    std::vector < double > Is = spectraTableI[epoch];
-    std::vector < double > Vs = spectraTableV[epoch];
-    std::vector < double > LHCs = spectraTableLHC[epoch];
-    std::vector < double > RHCs = spectraTableRHC[epoch];
-
-    // zapisujemy wszystko do pliku
-    // header
-    fileToSave << header;
-
-    // I
-    for (unsigned long int i = 0; i < Is.size(); i++)
-    {
-        if (i%8 == 0)
-        {
-            if(i != 0)
-                fileToSave << std::endl;
-
-            fileToSave << std::setw(11) << std::setprecision(1) << std::fixed << Is[i]*1000.0;
-        }
-        else
-        {
-            fileToSave << std::setw(10) << std::setprecision(1) << std::fixed << Is[i]*1000.0;
-        }
-    }
-    // header
-    fileToSave << std::endl << header;
-    // V
-    for (unsigned long int i = 0; i < Vs.size(); i++)
-    {
-        if (i%8 == 0)
-        {
-            if(i != 0)
-                fileToSave << std::endl;
-
-            fileToSave << std::setw(11) << std::setprecision(1) << std::fixed << Vs[i]*1000.0;
-        }
-        else
-        {
-            fileToSave << std::setw(10) << std::setprecision(1) << std::fixed << Vs[i]*1000.0;
-        }
-    }
-    // header
-    fileToSave << std::endl << header;
-    // LHC
-    for (unsigned long int i = 0; i < LHCs.size(); i++)
-    {
-        if (i%8 == 0)
-        {
-            if(i != 0)
-                fileToSave << std::endl;
-
-            fileToSave << std::setw(11) << std::setprecision(1) << std::fixed << LHCs[i]*1000.0;
-        }
-        else
-        {
-            fileToSave << std::setw(10) << std::setprecision(1) << std::fixed << LHCs[i]*1000.0;
-        }
-    }
-    // header
-    fileToSave << std::endl << header;
-    // RHC
-    for (unsigned long int i = 0; i < RHCs.size(); i++)
-    {
-        if (i%8 == 0)
-        {
-            if(i != 0)
-                fileToSave << std::endl;
-
-            fileToSave << std::setw(11) << std::setprecision(1) << std::fixed << RHCs[i]*1000.0;
-        }
-        else
-        {
-            fileToSave << std::setw(10) << std::setprecision(1) << std::fixed << RHCs[i]*1000.0;
-        }
-    }
-    fileToSave.close();
-}
-
-void spectral_container::saveActualTablesToFits(int epoch)
-{
-    CCfits::FITS::setVerboseMode(false);
-    // -- poczatkowe stale --
-    std::string filename = fileNamesTab[epoch];
-    // zapisujemy tablice odwrotnie
-    std::vector < double > lhc ((int) spectraTableLHC[epoch].size());
-    std::vector < double > rhc ((int) spectraTableLHC[epoch].size());
-    for (unsigned long int ee = 0; ee < lhc.size(); ee++)
-    {
-        lhc[lhc.size() - 1 - ee] = spectraTableLHC[epoch][ee];
-        rhc[lhc.size() - 1 - ee] = spectraTableRHC[epoch][ee];
-    }
-
-    // -- otwieramy plik fits --
-    CCfits::FITS fitsFile(filename.c_str(), CCfits::Write);
-    /*
-    // -- otwieramy tymczasowy plik fits --
-    CCfits::FITS fitsFileNew("jamnikowyFitsTymczasowy.fits", fitsFile);
-
-    // kopiujemy plik do tego tymczasowego
-    fitsFileNew
-    */
-    fitsFile.extension(1).column("Pol 1").write(lhc,0);
-    fitsFile.extension(1).column("Pol 2").write(rhc,0);
-
-    fitsFile.destroy();
+    return saved;
 }

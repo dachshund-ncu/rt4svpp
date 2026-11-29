@@ -1,0 +1,322 @@
+#include "spectral_analysis.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+
+namespace spectral_analysis {
+
+namespace {
+
+template <typename Range>
+bool finite(const Range& values)
+{
+    return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); });
+}
+
+struct Variability
+{
+    double vi = 0.0;
+    double fi = 0.0;
+    double reducedChiSquared = 0.0;
+};
+
+Variability calculateVariability(std::size_t channel, int firstEpoch, int endEpoch,
+                                 const std::vector<Observation>& observations, std::size_t pol,
+                                 double meanRms, double relativeError)
+{
+    const int count = endEpoch - firstEpoch;
+    if (count < 2)
+        return {};
+
+    double meanFlux = 0.0;
+    for (int epoch = firstEpoch; epoch < endEpoch; ++epoch)
+        meanFlux += observations[epoch].flux[pol][channel];
+    meanFlux /= count;
+
+    double minFlux = 0.0;
+    double maxFlux = 0.0;
+    double minError = 0.0;
+    double maxError = 0.0;
+    bool hasNonnegativeFlux = false;
+    bool hasValidWeights = true;
+    double chiSquared = 0.0;
+    double sumWeights = 0.0;
+    double weightedMoment = 0.0;
+    for (int epoch = firstEpoch; epoch < endEpoch; ++epoch) {
+        const double flux = observations[epoch].flux[pol][channel];
+        const double error = std::hypot(observations[epoch].rms[pol], relativeError * flux);
+        if (!std::isfinite(flux) || !std::isfinite(error))
+            return {};
+
+        // VI retains the emission-only extrema and significance cuts.
+        if (flux >= 0.0) {
+            if (!hasNonnegativeFlux || flux < minFlux) {
+                minFlux = flux;
+                minError = error;
+            }
+            if (!hasNonnegativeFlux || flux > maxFlux) {
+                maxFlux = flux;
+                maxError = error;
+            }
+            hasNonnegativeFlux = true;
+        }
+
+        if (error == 0.0) {
+            hasValidWeights = false;
+            continue;
+        }
+
+        const double normalizedResidual = (flux - meanFlux) / error;
+        chiSquared += normalizedResidual * normalizedResidual;
+        const double weight = 1.0 / (error * error);
+        sumWeights += weight;
+        weightedMoment += flux * (flux - meanFlux) * weight;
+    }
+
+    Variability result;
+    const double upper = maxFlux - maxError;
+    const double lower = minFlux + minError;
+    if (maxFlux > 3.0 * maxError && upper - lower > 0.1)
+        result.vi = (upper - lower) / (upper + lower);
+
+    if (hasValidWeights) {
+        result.reducedChiSquared = chiSquared / (count - 1);
+        // Durjasz et al. (2019), Eq. A2, with the arithmetic mean flux.
+        if (meanFlux > 0.0 && meanFlux >= 3.0 * meanRms && sumWeights > 0.0) {
+            const double excessVariance = (weightedMoment / (count - 1) - 1.0)
+                * count / sumWeights;
+            if (excessVariance > 0.0)
+                result.fi = std::sqrt(excessVariance) / meanFlux;
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+void validateChannels(int first, int last, std::size_t channelCount)
+{
+    if (first < 1 || last < first || static_cast<std::size_t>(last) > channelCount)
+        throw std::invalid_argument("Channel range exceeds available spectral channels.");
+}
+
+void validateRmsWindows(const RmsWindows& windows, std::size_t channelCount)
+{
+    validateChannels(windows[0], windows[1], channelCount);
+    validateChannels(windows[2], windows[3], channelCount);
+    if (windows[1] >= windows[2])
+        throw std::invalid_argument("RMS windows must be ordered and disjoint.");
+}
+
+void validateObservation(const Observation& observation)
+{
+    const auto count = observation.channels.size();
+    if (count < 2 || count > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        observation.velocityKmPerSecond.size() != count || !finite(observation.velocityKmPerSecond))
+        throw std::invalid_argument("Invalid observation channel or velocity axis.");
+
+    const auto& velocity = observation.velocityKmPerSecond;
+    const bool ascending = velocity.front() < velocity.back();
+    for (std::size_t channel = 0; channel < count; ++channel) {
+        if (observation.channels[channel] != channel + 1 ||
+            (channel > 0 && (ascending ? velocity[channel] <= velocity[channel - 1]
+                                       : velocity[channel] >= velocity[channel - 1])))
+            throw std::invalid_argument("Observation axes must have ordered, distinct channel centres.");
+    }
+    for (const auto& flux : observation.flux) {
+        if (flux.size() != count || !finite(flux))
+            throw std::invalid_argument("Invalid polarization samples or incompatible observation dimensions.");
+    }
+    if (!finite(observation.rms) ||
+        std::any_of(observation.rms.begin(), observation.rms.end(), [](double error) { return error < 0.; }))
+        throw std::invalid_argument("Invalid observation RMS.");
+    const std::array<double, 16> metadata{
+        observation.jd, observation.mjd, observation.decimalYear, observation.systemTemperature,
+        observation.azimuth, observation.elevation, observation.zenithDistance,
+        observation.restFrequencyMHz, observation.bandwidthMHz, observation.systemicVelocityKmPerSecond,
+        observation.equinox, observation.frequencyBeginMHz, observation.frequencyEndMHz,
+        observation.dopplerSunKmPerSecond, observation.dopplerObserverKmPerSecond,
+        observation.dopplerTotalKmPerSecond
+    };
+    if (!finite(metadata) || !finite(observation.dateTime))
+        throw std::invalid_argument("Invalid observation metadata.");
+}
+
+double rms(const std::vector<double>& flux, const RmsWindows& windows)
+{
+    double sum = 0.;
+    for (std::size_t window = 0; window < 4; window += 2) {
+        for (int channel = windows[window] - 1; channel < windows[window + 1]; ++channel)
+            sum += flux[channel] * flux[channel];
+    }
+    const int count = (windows[1] - windows[0] + 1) + (windows[3] - windows[2] + 1);
+    if (std::isfinite(sum))
+        return std::sqrt(sum / (count - 1));
+
+    // Scale before accumulating when a finite sample squared exceeds double.
+    double scaledNorm = 0.;
+    const auto scale = std::sqrt(static_cast<double>(count - 1));
+    for (std::size_t window = 0; window < 4; window += 2) {
+        for (int channel = windows[window] - 1; channel < windows[window + 1]; ++channel)
+            scaledNorm = std::hypot(scaledNorm, flux[channel] / scale);
+    }
+    return scaledNorm;
+}
+
+double mean(const std::vector<double>& flux, int first, int last)
+{
+    if (first == last)
+        return flux[first - 1];
+    return std::accumulate(flux.begin() + (first - 1), flux.begin() + last, 0.) / (last - first + 1);
+}
+
+double integrate(const std::vector<double>& axis, const std::vector<double>& flux, int first, int last)
+{
+    if (axis.size() != flux.size())
+        throw std::invalid_argument("Spectrum and velocity axis have different channel counts.");
+    validateChannels(first, last, axis.size());
+    double result = 0.;
+    for (int channel = first; channel < last; ++channel) {
+        const double width = std::abs(axis[channel] - axis[channel - 1]);
+        result += width * (flux[channel - 1] + flux[channel]) / 2.;
+    }
+    return result;
+}
+
+double integrationNoise(const std::vector<double>& axis, double rms, int first, int last)
+{
+    validateChannels(first, last, axis.size());
+    double previousHalfWidth = 0.;
+    double sumSquaredWeights = 0.;
+    for (int channel = first; channel < last; ++channel) {
+        const double halfWidth = std::abs(axis[channel] - axis[channel - 1]) / 2.;
+        const double weight = previousHalfWidth + halfWidth;
+        sumSquaredWeights += weight * weight;
+        previousHalfWidth = halfWidth;
+    }
+    sumSquaredWeights += previousHalfWidth * previousHalfWidth;
+    return rms * std::sqrt(sumSquaredWeights);
+}
+
+void deriveStokes(Observation& observation)
+{
+    const auto count = observation.flux[Lhc].size();
+    observation.flux[StokesI].resize(count);
+    observation.flux[StokesV].resize(count);
+    for (std::size_t channel = 0; channel < count; ++channel) {
+        const double left = observation.flux[Lhc][channel];
+        const double right = observation.flux[Rhc][channel];
+        observation.flux[StokesI][channel] = (left + right) / 2.;
+        observation.flux[StokesV][channel] = (right - left) / 2.;
+    }
+    observation.fitsStokesEdited = false;
+}
+
+bool compatibleVelocityGrids(const Observation& first, const Observation& second)
+{
+    const auto& reference = first.velocityKmPerSecond;
+    const auto& candidate = second.velocityKmPerSecond;
+    if (reference.size() < 2 || reference.size() != candidate.size() || first.channels != second.channels)
+        return false;
+
+    // Allow floating-point roundoff, bounded by a small fraction of local channel spacing.
+    constexpr double absoluteToleranceKmPerSecond = 1e-6;
+    constexpr double maximumChannelFraction = 1e-3;
+    for (std::size_t channel = 0; channel < reference.size(); ++channel) {
+        const auto neighbor = channel == 0 ? 1 : channel - 1;
+        const double spacing = std::abs(reference[channel] - reference[neighbor]);
+        const double tolerance = std::min(absoluteToleranceKmPerSecond, spacing * maximumChannelFraction);
+        if (std::abs(reference[channel] - candidate[channel]) > tolerance)
+            return false;
+    }
+    return true;
+}
+
+TimeAverage averageOverTime(const std::vector<Observation>& observations, int first, int last)
+{
+    TimeAverage result{};
+    const auto count = observations.at(first).channels.size();
+    for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+        auto& flux = result.flux[pol];
+        flux.resize(count, 0.);
+        double sumSquares = 0.;
+        for (int epoch = first; epoch < last; ++epoch) {
+            const auto& observation = observations[epoch];
+            for (std::size_t channel = 0; channel < count; ++channel)
+                flux[channel] += observation.flux[pol][channel];
+            sumSquares += observation.rms[pol] * observation.rms[pol];
+        }
+        for (auto& sample : flux)
+            sample /= last - first;
+        if (last - first == 1) {
+            result.rms[pol] = observations[first].rms[pol];
+        } else if (std::isfinite(sumSquares)) {
+            result.rms[pol] = std::sqrt(sumSquares) / (last - first);
+        } else {
+            for (int epoch = first; epoch < last; ++epoch)
+                result.rms[pol] = std::hypot(result.rms[pol], observations[epoch].rms[pol] / (last - first));
+        }
+    }
+    return result;
+}
+
+VariabilitySpectra variability(const std::vector<Observation>& observations, int first, int last,
+                               double relativeError)
+{
+    if (!std::isfinite(relativeError) || relativeError < 0.)
+        throw std::invalid_argument("Invalid relative calibration error.");
+
+    VariabilitySpectra result;
+    const auto count = observations.at(first).channels.size();
+    for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+        double meanRms = 0.;
+        for (int epoch = first; epoch < last; ++epoch)
+            meanRms += observations[epoch].rms[pol];
+        meanRms /= last - first;
+        result.vi[pol].resize(count);
+        result.fi[pol].resize(count);
+        result.reducedChiSquared[pol].resize(count);
+        for (std::size_t channel = 0; channel < count; ++channel) {
+            const auto indices = calculateVariability(channel, first, last, observations, pol, meanRms, relativeError);
+            result.vi[pol][channel] = indices.vi;
+            result.fi[pol][channel] = indices.fi;
+            result.reducedChiSquared[pol][channel] = indices.reducedChiSquared;
+        }
+    }
+    return result;
+}
+
+PeakMean peakMean(const Observation& observation, int first, int last)
+{
+    validateChannels(first, last, observation.channels.size());
+    std::vector<int> order(last - first + 1);
+    std::iota(order.begin(), order.end(), first - 1);
+
+    // Preserve the legacy ordering of tied Stokes I samples. Other
+    // polarizations and velocities use those same selected channels.
+    const auto& intensity = observation.flux[StokesI];
+    for (std::size_t left = 0; left + 1 < order.size(); ++left) {
+        for (std::size_t right = left + 1; right < order.size(); ++right) {
+            if (intensity[order[right]] < intensity[order[left]])
+                std::swap(order[left], order[right]);
+        }
+    }
+
+    PeakMean result{};
+    const auto peaks = std::min<std::size_t>(3, order.size());
+    for (std::size_t peak = 0; peak < peaks; ++peak) {
+        const auto channel = order[order.size() - 1 - peak];
+        result.velocity += observation.velocityKmPerSecond[channel];
+        for (std::size_t pol = 0; pol < polarizationCount; ++pol)
+            result.flux[pol] += observation.flux[pol][channel];
+    }
+    result.velocity /= peaks;
+    for (auto& flux : result.flux)
+        flux /= peaks;
+    return result;
+}
+
+} // namespace spectral_analysis
