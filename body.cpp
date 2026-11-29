@@ -18,6 +18,8 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QProgressBar>
+#include <QMenuBar>
+#include <QPixmap>
 
 using namespace std;
 using namespace CCfits;
@@ -46,6 +48,37 @@ body::body(
     // -- RMS SELECTION --
     connectButtonsOnRmsSelection();
     // --
+
+    // -- University branding in the top-right corner of the menu bar --
+    const QPixmap umkLogo(":/images/logo-umk-en.png");
+    auto* brandingWidget = new QWidget(superMegaMenuBar);
+    brandingWidget->setStyleSheet("background: transparent; border: none;");
+
+    auto* brandingLayout = new QHBoxLayout(brandingWidget);
+    brandingLayout->setContentsMargins(8, 8, 12, 2);
+    brandingLayout->setSpacing(10);
+
+    if (!umkLogo.isNull())
+    {
+        auto* logoLabel = new QLabel(brandingWidget);
+        logoLabel->setPixmap(umkLogo.scaledToHeight(26, Qt::SmoothTransformation));
+        brandingLayout->addWidget(logoLabel, 0, Qt::AlignVCenter);
+    }
+
+    auto* brandingText = new QLabel(
+        "<span style='font-weight: 700;'>NCU</span>"
+        "<span style='font-weight: 300;'> | </span>"
+        "<span style='font-weight: 400;'>Institute of Astronomy</span>",
+        brandingWidget
+    );
+    brandingText->setObjectName("universityBrandingText");
+    brandingText->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+    brandingLayout->addWidget(brandingText, 0, Qt::AlignVCenter);
+
+    brandingWidget->setToolTip("Nicolaus Copernicus University in Torun");
+    superMegaMenuBar->setCornerWidget(brandingWidget, Qt::TopRightCorner);
+    // --
+
     window.layout()->setMenuBar(superMegaMenuBar);
     grid->addWidget(left_hand_list, 0, 0, 9, 1, Qt::AlignLeft);
     grid->setColumnStretch(0, 0);
@@ -1529,6 +1562,28 @@ void body::set_dark_mode(bool mode)
     ssWidget->darthMode(mode);
     rms_sec_w->darthMode(mode);
     left_hand_list->darthMode(mode);
+    if (auto* branding = superMegaMenuBar->cornerWidget(Qt::TopRightCorner))
+    {
+        if (auto* label = branding->findChild<QLabel*>("universityBrandingText"))
+        {
+            const QString color = mode ? "#BDBDBD" : "#424242";
+
+            label->setStyleSheet(QString(
+                "QLabel#universityBrandingText {"
+                " background: transparent;"
+                " border: none;"
+                " color: %1;"
+                " font-size: 12px;"
+                " font-family: silka;"
+                "}"
+            ).arg(color));
+
+            QPalette palette = label->palette();
+            palette.setColor(QPalette::WindowText, QColor(color));
+            label->setPalette(palette);
+        }
+    }
+
 
 }
 

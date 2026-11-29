@@ -35,5 +35,6 @@
         <file>images/rotate-left-solid_black.svg</file>
         <file>images/rotate-right-solid_black.svg</file>
         <file>images/flag-regular_black.svg</file>
+        <file>images/logo-umk-en.png</file>
     </qresource>
 </RCC>
