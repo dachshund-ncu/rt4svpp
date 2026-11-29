@@ -39,8 +39,10 @@ public:
     // -- ploty --
     customWidget * singleSpectrumWidget_w = new customWidget(this);
     QVBoxLayout * singleSpectrumWidget__layout = new QVBoxLayout(singleSpectrumWidget_w);
-    QCustomPlot * SingleSpectrumWidget = new QCustomPlot(this);
+    QCustomPlot * SingleSpectrumWidget;
 private:
+    void showEvent(QShowEvent* event) override;
+    void queuePlotRefresh();
     void setUpButtons();
     void placeEverythingTogether();
     void connectEv();
@@ -54,6 +56,8 @@ private:
     QCheckBox* showLegend = new QCheckBox(tr("Show legend"), this);
     std::vector<int> epochsPlotted;
     bool darkMode = true;
+    bool refreshPending = true;
+    bool fitPending = false;
     void colorSpines(QCustomPlot * plot, QPen pendulum);
 public:
     void darthMode(bool enabled = false);

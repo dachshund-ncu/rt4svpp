@@ -1,16 +1,56 @@
 #include "single_spec_widget.h"
 
+#include <QWheelEvent>
+
 #include <algorithm>
+#include <cmath>
 #include <array>
 
 namespace {
+class SingleSpectrumPlot final : public QCustomPlot
+{
+public:
+    using QCustomPlot::QCustomPlot;
+
+protected:
+    void wheelEvent(QWheelEvent* event) override
+    {
+        auto* plotArea = axisRect();
+        const QPointF cursor = event->position();
+        if (!interactions().testFlag(QCP::iRangeZoom) || !plotArea->rect().contains(cursor.toPoint())) {
+            QCustomPlot::wheelEvent(event);
+            return;
+        }
+
+        // Wheel zoom uses the axes directly. QCustomPlot otherwise hit-tests every
+        // visible trace before forwarding the event to the axis rect.
+        emit mouseWheel(event);
+        const double steps = event->angleDelta().y() / 120.0;
+        if (steps != 0.0) {
+            xAxis->scaleRange(std::pow(plotArea->rangeZoomFactor(Qt::Horizontal), steps),
+                              xAxis->pixelToCoord(cursor.x()));
+            yAxis->scaleRange(std::pow(plotArea->rangeZoomFactor(Qt::Vertical), steps),
+                              yAxis->pixelToCoord(cursor.y()));
+            replot(rpQueuedReplot);
+        }
+        event->accept();
+    }
+
+    void resizeEvent(QResizeEvent*) override
+    {
+        setViewport(rect());
+        replot(rpQueuedReplot);
+    }
+};
+
 QString observationLabel(int epoch, const Observation& observation)
 {
     return QStringLiteral("[%1] %2").arg(epoch).arg(QString::fromStdString(observation.isoTime));
 }
 }
 
-single_spec_widget::single_spec_widget(spectral_container * dataTable) : dataTable(dataTable)
+single_spec_widget::single_spec_widget(spectral_container * dataTable)
+    : dataTable(dataTable), SingleSpectrumWidget(new SingleSpectrumPlot(this))
 {
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
@@ -94,7 +134,28 @@ void single_spec_widget::updateLegendVisibility()
 {
     showLegend->setEnabled(!epochsPlotted.empty());
     SingleSpectrumWidget->legend->setVisible(showLegend->isChecked() && !epochsPlotted.empty());
-    SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
+    queuePlotRefresh();
+}
+
+void single_spec_widget::queuePlotRefresh()
+{
+    if (SingleSpectrumWidget->isVisible())
+        SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
+    else
+        refreshPending = true;
+}
+
+void single_spec_widget::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (fitPending) {
+        rescaleGraph(SingleSpectrumWidget);
+        fitPending = false;
+    }
+    if (refreshPending) {
+        refreshPending = false;
+        SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
+    }
 }
 
 void single_spec_widget::styleSpectrum(QCPGraph* graph, std::size_t index) const
@@ -110,7 +171,8 @@ void single_spec_widget::styleSpectrum(QCPGraph* graph, std::size_t index) const
     };
     static constexpr std::array styles = {Qt::SolidLine, Qt::DashLine, Qt::DashDotLine};
     QPen pen(QColor::fromRgb((darkMode ? dark : light)[index % light.size()]));
-    pen.setWidthF(1.5);
+    // QCustomPlot can draw a one-pixel stroke through Qt's fast cosmetic pen path.
+    pen.setWidthF(1.0);
     pen.setStyle(styles[(index / light.size()) % styles.size()]);
     graph->setPen(pen);
     pen.setWidthF(2.5);
@@ -148,6 +210,7 @@ void single_spec_widget::setUpGraphs()
     SingleSpectrumWidget->axisRect()->setRangeZoom(Qt::Horizontal| Qt::Vertical);
     SingleSpectrumWidget->axisRect()->setRangeZoomAxes(SingleSpectrumWidget->xAxis, SingleSpectrumWidget->yAxis);
     SingleSpectrumWidget->setSelectionRectMode(QCP::srmZoom);
+    SingleSpectrumWidget->setPlottingHint(QCP::phFastPolylines);
     // -- krzyżyk --
     SingleSpectrumWidget->setCursor(QCursor(Qt::CrossCursor));
     SingleSpectrumWidget->legend->setMargins(QMargins(8, 4, 8, 4));
@@ -208,8 +271,11 @@ void single_spec_widget::pop()
 }
 void single_spec_widget::setDefaultRangeSlot()
 {
-    rescaleGraph(SingleSpectrumWidget);
-    SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
+    if (isVisible())
+        rescaleGraph(SingleSpectrumWidget);
+    else
+        fitPending = true;
+    queuePlotRefresh();
 }
 void single_spec_widget::savePlotsOnSingleSpectrumSlot()
 {
@@ -255,7 +321,7 @@ void single_spec_widget::darthMode(bool enabled)
         styleSpectrum(SingleSpectrumWidget->graph(index), index);
         updateObservationHighlight(epochsPlotted[index]);
     }
-    SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
+    queuePlotRefresh();
 }
 
 void single_spec_widget::colorSpines(QCustomPlot *plot, QPen pendulum)
@@ -291,6 +357,7 @@ void single_spec_widget::reset()
 {
     SingleSpectrumWidget->clearGraphs();
     epochsPlotted.clear();
+    fitPending = false;
     fillListWithObservations();
     updateLegendVisibility();
 }
