@@ -20,6 +20,75 @@
 #include <QProgressBar>
 #include <QMenuBar>
 #include <QPixmap>
+#include <QScreen>
+#include <QSettings>
+#include <QByteArray>
+#include <QTimer>
+#include <QEvent>
+#include <QDebug>
+
+namespace {
+class WindowGeometrySaver final : public QObject
+{
+public:
+    explicit WindowGeometrySaver(QWidget* window)
+        : QObject(window), window_(window)
+    {
+        timer_.setSingleShot(true);
+        timer_.setInterval(500);
+        connect(&timer_, &QTimer::timeout, this, [this]() { save(); });
+        window_->installEventFilter(this);
+    }
+
+    void save()
+    {
+        if (window_->isMinimized())
+            return;
+
+        const QByteArray geometry = window_->saveGeometry();
+        if (geometry == lastSaved_)
+            return;
+
+        QSettings settings("NCU", "RT4SV++");
+        settings.setValue("MainWindow/geometry", geometry);
+        settings.sync();
+        if (settings.status() == QSettings::NoError)
+            lastSaved_ = geometry;
+        else
+            qWarning() << "Cannot save window geometry:" << settings.fileName()
+                       << "status:" << settings.status();
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (watched == window_)
+        {
+            switch (event->type())
+            {
+            case QEvent::Move:
+            case QEvent::Resize:
+            case QEvent::WindowStateChange:
+            case QEvent::Show:
+                timer_.start();
+                break;
+            case QEvent::Close:
+                timer_.stop();
+                save();
+                break;
+            default:
+                break;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QWidget* window_;
+    QTimer timer_;
+    QByteArray lastSaved_;
+};
+} // namespace
 
 using namespace std;
 using namespace CCfits;
@@ -35,8 +104,6 @@ body::body(
     dataTable->setFlaggedFile(options.flaggedFile);
     
     window.setVisible(false);
-    // -- ustawiamy rozmiary okna --
-    this->setGeometry(300, 300, 1360, 720);
     // -- ustawiamy tytul okna --
     this->setWindowTitle("RT4SV++");
     // -- setting up SUPER MEGA MENU BAR --
@@ -56,7 +123,7 @@ body::body(
 
     auto* brandingLayout = new QHBoxLayout(brandingWidget);
     brandingLayout->setContentsMargins(8, 8, 12, 2);
-    brandingLayout->setSpacing(10);
+    brandingLayout->setSpacing(7);
 
     if (!umkLogo.isNull())
     {
@@ -72,6 +139,7 @@ body::body(
         brandingWidget
     );
     brandingText->setObjectName("universityBrandingText");
+    brandingText->setContentsMargins(0, 2, 0, 0);
     brandingText->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     brandingLayout->addWidget(brandingText, 0, Qt::AlignVCenter);
 
@@ -121,13 +189,6 @@ body::body(
             list_filename =
                 files.size() == 1 ? files[0] : "";
 
-            this->setGeometry(
-                this->geometry().x(),
-                this->geometry().y(),
-                1360,
-                720
-            );
-
             display_dynamic_spectrum();
             dynspecWidget->setMapPressed(0, 0);
 
@@ -160,6 +221,37 @@ body::body(
 
     set_dark_mode(true);
     window.setVisible(true);
+
+    // -- Adaptive window geometry (logical pixels) --
+    const QScreen* currentScreen = screen();
+    if (!currentScreen)
+        currentScreen = QGuiApplication::primaryScreen();
+
+    const QRect available = currentScreen
+        ? currentScreen->availableGeometry()
+        : QRect(0, 0, 1360, 800);
+
+    const int usableWidth = qMax(1, qRound(available.width() * 0.9));
+    const int usableHeight = qMax(1, qRound(available.height() * 0.9));
+
+    setMinimumSize(qMin(1024, usableWidth), qMin(600, usableHeight));
+
+    QSettings settings("NCU", "RT4SV++");
+    const QByteArray savedGeometry =
+        settings.value("MainWindow/geometry").toByteArray();
+
+    if (savedGeometry.isEmpty() || !restoreGeometry(savedGeometry))
+    {
+        resize(qMin(1360, usableWidth), qMin(800, usableHeight));
+        move(available.center() - rect().center());
+    }
+
+    // Save after geometry changes, not only during application shutdown.
+    qInfo() << "Window geometry settings:" << settings.fileName();
+    auto* geometrySaver = new WindowGeometrySaver(this);
+    connect(qApp, &QCoreApplication::aboutToQuit, geometrySaver,
+            [geometrySaver]() { geometrySaver->save(); });
+
     this->show();
 }
 
@@ -958,7 +1050,6 @@ void body::loadTimeSeriesWrapper(QFileDialog* dialog)
     if (geometry_window_set == 0)
     {
         display_dynamic_spectrum();
-        this->setMinimumSize(1360, 720);
         geometry_window_set = 1;
     }
 
