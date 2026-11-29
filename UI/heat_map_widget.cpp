@@ -2,11 +2,10 @@
 
 // -- konstruktor widgetu --
 // -- od razu ustala wskaźnik na kontener z danymi --
-heat_map_widget::heat_map_widget(spectral_container * dataTable, QCheckBox * isotime){
+heat_map_widget::heat_map_widget(spectral_container* dataTable) : dataTable(dataTable)
+{
 
     this->setVisible(false);
-    this->dataTable = dataTable;
-    this->isotime = isotime;
     setButtonsProperties();
     processTextEdits();
     placeWidgets();
@@ -979,7 +978,7 @@ void heat_map_widget::recal()
 
 void heat_map_widget::makeLCS()
 {
-    dataTable->averageOverVelocity4Pols(yIndex+1, yIndex+1, isotime->isChecked());
+    dataTable->averageOverVelocity4Pols(yIndex+1, yIndex+1, dataTable->includesIsoTime());
     string message = "";
     message = "Created lc over channel " + std::to_string(yIndex+1) + "\n" + "Saved to " + dataTable->getAverOverVelFileName(yIndex+1, yIndex+1);
     CustomMessageBox ee(
@@ -994,7 +993,7 @@ void heat_map_widget::makeSpectrum()
 {   
     dataTable->averOverTime4Pols(xIndex+1, xIndex+1);
     string message = "";
-    message = "Exported spectrum for epoch no. " + std::to_string(xIndex+1) + "\n" + "Saved to " + dataTable->getAverOverVelFileName(xIndex+1, xIndex+1);
+    message = "Exported spectrum for epoch no. " + std::to_string(xIndex+1) + "\n" + "Saved to " + dataTable->getAverOverTimeFileName(xIndex+1, xIndex+1);
     CustomMessageBox ee(
         "Message to you",
         QString::fromStdString(message),

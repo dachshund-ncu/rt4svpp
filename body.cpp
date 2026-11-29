@@ -12,6 +12,11 @@
 #include <CCfits/CCfits>
 
 #include <QProgressDialog>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <functional>
@@ -28,6 +33,10 @@
 #include <QDebug>
 
 namespace {
+constexpr auto exportFormatKey = "Export/format";
+constexpr auto csvSeparatorKey = "Export/csvSeparator";
+constexpr auto includeIsoTimeKey = "Export/includeIsoTime";
+
 void saveBooleanPreference(const QString& key, bool value)
 {
     QSettings settings("NCU", "RT4SV++");
@@ -112,6 +121,13 @@ body::body(
     customizeApperance();
     customizeApperanceLight();
     dataTable->setFlaggedFile(options.flaggedFile);
+
+    QSettings settings("NCU", "RT4SV++");
+    const auto exportFormat = settings.value(exportFormatKey).toString() == "csv"
+        ? spectral_container::ExportFormat::Csv : spectral_container::ExportFormat::Text;
+    const char csvSeparator = settings.value(csvSeparatorKey).toString() == ";" ? ';' : ',';
+    dataTable->setExportFormat(exportFormat, csvSeparator);
+    dataTable->setIncludeIsoTime(settings.value(includeIsoTimeKey, false).toBool());
     
     window.setVisible(false);
     // -- ustawiamy tytul okna --
@@ -229,12 +245,6 @@ body::body(
         }
     }
 
-    QSettings settings("NCU", "RT4SV++");
-    const bool includeIsoTime = settings.value(
-        "Export/includeIsoTime", left_hand_list->IsotimeInclude->isChecked()
-    ).toBool();
-    left_hand_list->IsotimeInclude->setChecked(includeIsoTime);
-    isoTimeA->setChecked(includeIsoTime);
     set_dark_mode(settings.value("Appearance/darkMode", true).toBool());
     window.setVisible(true);
 
@@ -262,7 +272,7 @@ body::body(
     }
 
     // Save after geometry changes, not only during application shutdown.
-    qInfo() << "Window geometry settings:" << settings.fileName();
+    qInfo() << "----> Settings saved to:" << settings.fileName();
     auto* geometrySaver = new WindowGeometrySaver(this);
     connect(qApp, &QCoreApplication::aboutToQuit, geometrySaver,
             [geometrySaver]() { geometrySaver->save(); });
@@ -488,10 +498,8 @@ void body::makeActions()
     openExportDynSpectrumA->setText("Export dynamic spectrum");
     //openCalibrateSectionA->setText("Open calibrate section");
     darthModeA->setText("Darth Mode");
-    isoTimeA->setText("Include isotime");
     setRmsChannelsA->setText("Set channels for RMS calculation");
     darthModeA->setCheckable(true);
-    isoTimeA->setCheckable(true);
     darthModeA->setChecked(true);
     showIonDS->setCheckable(true);
     showVonDS->setCheckable(true);
@@ -512,7 +520,8 @@ void body::makeActions()
     //advancedM->addAction(openCalibrateSectionA);
     advancedM->addSeparator();
     advancedM->addAction(darthModeA);
-    advancedM->addAction(isoTimeA);
+    auto* exportSettingsAction = advancedM->addAction(tr("Export settings…"));
+    connect(exportSettingsAction, &QAction::triggered, this, &body::showExportSettings);
     advancedM->addSeparator();
     advancedM->addAction(setRmsChannelsA);
     // -----------------------
@@ -657,7 +666,6 @@ void body::connectActionsInSuperBar()
     QObject::connect(openExportDynSpectrumA, SIGNAL(triggered()), this, SLOT(openWDSection()));
     //QObject::connect(openCalibrateSectionA, SIGNAL(triggered()), this, SLOT(openCALSection()));
     QObject::connect(darthModeA, SIGNAL(triggered()), this, SLOT(darkModeAction()));
-    QObject::connect(isoTimeA, SIGNAL(triggered()), this, SLOT(isoTimeWrapperAction()));
     QObject::connect(setRmsChannelsA, SIGNAL(triggered()), this, SLOT(showRmsSelector()));
     // -------
     QObject::connect(showIonDS, SIGNAL(triggered()), this, SLOT(choosePolIButton()));
@@ -735,26 +743,126 @@ void body::connectSomeButtons()
 
     QObject::connect(dynspecWidget->setLogScale, SIGNAL(clicked()), this, SLOT(setLogScaleSlot()));
     QObject::connect(dynspecWidget->rotateAllPols, SIGNAL(clicked()), this, SLOT(setIVLRAction()));
-
-    QObject::connect(left_hand_list->IsotimeInclude, SIGNAL(clicked()), this, SLOT(isoTimeWrapper()));
 }
 
-
-
-/*
- * This is for handling checkboxes - so they turn on and off at the same time
-*/
-void body::isoTimeWrapper()
+void body::showExportSettings()
 {
-    const bool enabled = left_hand_list->IsotimeInclude->isChecked();
-    isoTimeA->setChecked(enabled);
-    saveBooleanPreference("Export/includeIsoTime", enabled);
-}
-void body::isoTimeWrapperAction()
-{
-    const bool enabled = isoTimeA->isChecked();
-    left_hand_list->IsotimeInclude->setChecked(enabled);
-    saveBooleanPreference("Export/includeIsoTime", enabled);
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Export settings"));
+    const auto& popupStyle = dark_mode_enabled ? customPopupWidget::defaultDarkStyleSheet
+                                              : customPopupWidget::defaultLightStyleSheet;
+    dialog.setStyleSheet(popupStyle + QStringLiteral(R"(
+        QComboBox {
+            combobox-popup: 0;
+            background-color: %1;
+            color: %2;
+            border: 1px solid %3;
+            border-radius: 4px;
+            padding: 8px 26px 8px 12px;
+            min-width: 140px;
+            font-family: silka;
+            font-size: 15px;
+        }
+        QComboBox::drop-down {
+            width: 24px;
+            border: none;
+        }
+        QComboBox::down-arrow {
+            image: url(:/images/dropdown-chevron.svg);
+            width: 12px;
+            height: 12px;
+        }
+        QComboBox:hover:enabled, QComboBox:focus, QPushButton:focus {
+            border: 1px solid #C2185B;
+        }
+        QComboBox:disabled {
+            background-color: transparent;
+            color: %4;
+        }
+        QComboBox QAbstractItemView {
+            background-color: %1;
+            color: %2;
+            border: 1px solid %3;
+            selection-background-color: #C2185B;
+            selection-color: white;
+        }
+        QCheckBox::indicator {
+            width: 14px;
+            height: 14px;
+            padding: 0;
+            background-color: %1;
+            border: 1px solid %3;
+        }
+        QCheckBox::indicator:checked {
+            background-color: #C2185B;
+            border-color: #C2185B;
+        }
+        QCheckBox::indicator:focus {
+            border-color: %2;
+        }
+        QPushButton {
+            border: 1px solid transparent;
+            min-width: 72px;
+            text-align: center;
+        }
+        QPushButton:default {
+            background-color: #C2185B;
+            color: white;
+        }
+        QPushButton:default:hover { background-color: #AD1457; }
+        QPushButton:default:pressed { background-color: #880E4F; }
+    )").arg(dark_mode_enabled ? "#252525" : "#F0F3F5",
+            dark_mode_enabled ? "#FFFFFF" : "#000000",
+            dark_mode_enabled ? "#484848" : "#AAB4BC",
+            dark_mode_enabled ? "#8B8B8B" : "#59656D"));
+
+    auto* format = new QComboBox(&dialog);
+    format->addItem(tr("Plain text (.txt)"));
+    format->addItem(tr("CSV (.csv)"));
+    format->setCurrentIndex(dataTable->getExportFormat() == spectral_container::ExportFormat::Csv ? 1 : 0);
+
+    auto* separator = new QComboBox(&dialog);
+    separator->addItem(tr("Comma (,)"));
+    separator->addItem(tr("Semicolon (;)"));
+    separator->setCurrentIndex(dataTable->getCsvSeparator() == ';' ? 1 : 0);
+    separator->setEnabled(format->currentIndex() == 1);
+    connect(format, &QComboBox::currentIndexChanged, separator, [separator](int index) {
+        separator->setEnabled(index == 1);
+    });
+
+    auto* isoTime = new QCheckBox(tr("Include &ISO time"), &dialog);
+    isoTime->setChecked(dataTable->includesIsoTime());
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Save)->setDefault(true);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    auto* layout = new QFormLayout(&dialog);
+    layout->setContentsMargins(20, 20, 20, 20);
+    layout->setHorizontalSpacing(16);
+    layout->setVerticalSpacing(12);
+    layout->addRow(tr("File &format"), format);
+    layout->addRow(tr("CSV &separator"), separator);
+    layout->addRow(isoTime);
+    layout->addRow(buttons);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const bool useCsv = format->currentIndex() == 1;
+    const auto exportFormat = useCsv ? spectral_container::ExportFormat::Csv : spectral_container::ExportFormat::Text;
+    const char csvSeparator = separator->currentIndex() == 1 ? ';' : ',';
+    dataTable->setExportFormat(exportFormat, csvSeparator);
+    dataTable->setIncludeIsoTime(isoTime->isChecked());
+
+    QSettings settings("NCU", "RT4SV++");
+    settings.setValue(exportFormatKey, useCsv ? QStringLiteral("csv") : QStringLiteral("txt"));
+    settings.setValue(csvSeparatorKey, QString(QChar::fromLatin1(csvSeparator)));
+    settings.setValue(includeIsoTimeKey, isoTime->isChecked());
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        popupMessage("Export settings", "The export preferences apply to this session, but could not be saved to the configuration file.");
 }
 
 
@@ -967,7 +1075,7 @@ void body::performExtraction()
         hideExtractionWindow();
         return;
     }
-    dataTable->extractLCS4Pol(chns[0], chns[1], left_hand_list->IsotimeInclude->isChecked());
+    dataTable->extractLCS4Pol(chns[0], chns[1], dataTable->includesIsoTime());
     hideExtractionWindow();
     // -- message to the user --
     string message = "";
@@ -1115,7 +1223,7 @@ void body::integrate_time_series()
     if (min == -1 and max == -1)
         return;
     // --- całka właściwa ---
-    dataTable->integrate4Pols(min, max, left_hand_list->IsotimeInclude->isChecked());
+    dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
     // --- wiadomość końcowa ---
     string message = "";
     message = "Integrated over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable->getIntegrationFileName(min, max);
@@ -1299,7 +1407,7 @@ void body::calculate_aver_over_velocity()
         return;
 
     // liczymy aver over velocity
-    dataTable->averageOverVelocity4Pols(min, max, left_hand_list->IsotimeInclude->isChecked());
+    dataTable->averageOverVelocity4Pols(min, max, dataTable->includesIsoTime());
 
     string message = "";
     message = "Averaged over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable->getAverOverVelFileName(min, max);
@@ -1563,7 +1671,7 @@ void body::export_file_for_dynamic_spectrum()
     max_epoch = minmaxepochs[1];
     if(min == -1 || max == -1 || min_epoch == -1 || max_epoch == -1)
         return;
-    dataTable->saveDynamicSpectrumToFile(min_epoch, max_epoch, min, max, left_hand_list->IsotimeInclude->isChecked());
+    dataTable->saveDynamicSpectrumToFile(min_epoch, max_epoch, min, max, dataTable->includesIsoTime());
 
     // wiadomość końcowa
     string message = "";

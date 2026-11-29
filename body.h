@@ -57,8 +57,7 @@ public:
     // -- do przechowywania danych --
     spectral_container * dataTable = new spectral_container;
     // -- do widma dynamicznego --
-    // dostaje dodatkowy wskaźnik na checkbox do isotime, żeby móc czytać jaki jest jego stan
-    heat_map_widget * dynspecWidget = new heat_map_widget(dataTable, left_hand_list->IsotimeInclude);
+    heat_map_widget * dynspecWidget = new heat_map_widget(dataTable);
     // -- do single spectrum --
     single_spec_widget * ssWidget = new single_spec_widget(dataTable);
     // -- do RMS section --
@@ -117,7 +116,6 @@ public:
     QAction * openExportDynSpectrumA = new QAction(advancedM);
     //QAction * openCalibrateSectionA = new QAction(advancedM);
     QAction * darthModeA = new QAction(advancedM);
-    QAction * isoTimeA = new QAction(advancedM);
     QAction * setRmsChannelsA = new QAction(advancedM);
     // DYNAMIC SPECTRUM
     QAction * showIonDS = new QAction(dynSpecM);
@@ -244,6 +242,7 @@ public:
     //int max_range_mjd_index;
 
 private:
+    void showExportSettings();
     bool checkIfFits(const char * filename);
     void setCheckedProperButtons();
     void customizeApperance();
@@ -446,9 +445,6 @@ public slots:
     // -- dark mode --
     void darkModeAction();
     void darkModeSlot();
-    // -- isotime --
-    void isoTimeWrapper();
-    void isoTimeWrapperAction();
     // -- RMS SECTION --
     //void setIonRMSAction();
     //void setVonRMSAction();

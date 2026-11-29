@@ -20,10 +20,9 @@ class heat_map_widget : public customWidget
 
 public:
     // wskaźnik na kontener z danymi
-    spectral_container * dataTable = new spectral_container;
-    QCheckBox * isotime = new QCheckBox();
+    spectral_container* dataTable;
     // konstruktor
-    explicit heat_map_widget(spectral_container * dataTable, QCheckBox * isotime);
+    explicit heat_map_widget(spectral_container* dataTable);
 
     // główne miejsca
     // grid

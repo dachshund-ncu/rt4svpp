@@ -27,7 +27,6 @@ void vbox_mainw::setupLabels()
 {
     DarthMode->setChecked(true);
     DarthMode->setVisible(false);
-    IsotimeInclude->setVisible(false);
 }
 
 void vbox_mainw::addEverythingToWidget()

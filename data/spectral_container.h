@@ -28,6 +28,19 @@ class spectral_container
 
 // -- publiczne metody i atrybuty --
 public:
+    enum class ExportFormat { Legacy, Text, Csv };
+
+    void setExportFormat(ExportFormat format, char separator)
+    {
+        exportFormat = format;
+        csvSeparator = separator == ';' ? ';' : ',';
+    }
+
+    ExportFormat getExportFormat() const { return exportFormat; }
+    char getCsvSeparator() const { return csvSeparator; }
+    void setIncludeIsoTime(bool enabled) { includeIsoTime = enabled; }
+    bool includesIsoTime() const { return includeIsoTime; }
+
     // - kontenery z danymi -
     // widma (2-D)
     std::vector < std::vector < double > > spectraTableI; // 2d kontener z widmami (polaryzacja I)
@@ -162,6 +175,25 @@ public:
     void setNormalizationCoeffs(int startingChan, int endingChan);
     void setFlaggedFile(const std::string& filename);
 private:
+    ExportFormat exportFormat = ExportFormat::Legacy;
+    char csvSeparator = ',';
+    bool includeIsoTime = false;
+
+    char exportSeparator() const
+    {
+        return exportFormat == ExportFormat::Csv ? csvSeparator : '\0';
+    }
+
+    const char* exportExtension(const char* legacy = ".dat") const
+    {
+        switch (exportFormat) {
+        case ExportFormat::Text: return ".txt";
+        case ExportFormat::Csv: return ".csv";
+        case ExportFormat::Legacy: return legacy;
+        }
+        return legacy;
+    }
+
     // -- flagging helper variables --
     std::string flaggedFileName = "flagged_obs.dat";
     std::filesystem::path inputDirectory;
@@ -246,16 +278,16 @@ private:
     // vi
     std::vector < double > viSpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
     double viSpectralIndex1channel(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    void saveVItoFile(int begin_epoch, int end_epoch, double relativeError, std::vector < std::vector < double > > &VIContainer);
+    void saveVariabilitySpectrum(const std::string& path, const char* label,
+                                 int beginEpoch, int endEpoch, double relativeError,
+                                 const std::vector<std::vector<double>>& values);
     std::vector < double > calculateMinAndMax(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
     // fi
     std::vector < double > fiSpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
     double fiSpectralIndex1channel(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    void saveFItoFile(int begin_epoch, int end_epoch, double relativeError, std::vector < std::vector < double > > &FIContainer);
     // chi2
     std::vector < double > chi2SpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
     double chi2redFromSingleChannel (int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    void saveChi2RedToFile(int begin_epoch, int end_epoch, double relativeError, std::vector < std::vector < double > > &Chi2RedContainer);
     // mean
     double meanOfChannel(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab);
     double mean(std::vector < double > tab);

@@ -33,7 +33,6 @@ public:
 
     // checkboxy
     QCheckBox * DarthMode = new QCheckBox("Darth Mode", this);
-    QCheckBox * IsotimeInclude = new QCheckBox("Iso time", this);
 
     bool setctionOpened = 0;
 

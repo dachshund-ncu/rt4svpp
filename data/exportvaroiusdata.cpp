@@ -1,4 +1,5 @@
 #include "spectral_container.h"
+#include "export_table.h"
 
 void spectral_container::exportRmsData()
 {
@@ -7,25 +8,31 @@ void spectral_container::exportRmsData()
     rmsValues.open( (getFileNameForExportedRms()).c_str() );
     int columnw = 13;
     // -- piszemy nagłówek pliku --
-    rmsValues << "# ----------------------------------------------" << std::endl;
-    rmsValues << "Rms values from source " << nameOfSource << std::endl;
-    rmsValues << "# columns:" << std::endl;
-    rmsValues << "# " << std::left << std::setw(columnw) << "MJD " << std::setw(columnw) << "RMS I ";
-    rmsValues << std::setw(columnw) << "RMS V ";
-    rmsValues << std::setw(columnw) << "RMS LHC ";
-    rmsValues << std::setw(columnw) << "RMS RHC " << std::endl;
-    rmsValues << "# ----------------------------------------------" << std::endl;
-    // -- pętla zapisująca dane --
-    for(unsigned long int i = 0; i < mjdTable.size(); i++)
-    {
-        rmsValues << std::right << std::fixed << std::setprecision(7) << std::setw(columnw) << mjdTable[i] << " ";
-        rmsValues << std::setw(columnw) << spectraTableIERR[i] << " ";
-        rmsValues << std::setw(columnw) << spectraTableVERR[i] << " ";
-        rmsValues << std::setw(columnw) << spectraTableLHCERR[i] << " ";
-        rmsValues << std::setw(columnw) << spectraTableRHCERR[i] << " ";
-        rmsValues << std::endl;
+    ExportTable table(rmsValues, exportSeparator());
+    if (table.isCsv()) {
+        table.columns({"MJD", "RMS_I", "RMS_V", "RMS_LHC", "RMS_RHC"});
+        table.endRow();
+    } else {
+        rmsValues << "# ----------------------------------------------" << std::endl;
+        rmsValues << "Rms values from source " << nameOfSource << std::endl;
+        rmsValues << "# columns:" << std::endl;
+        rmsValues << "# " << std::left << std::setw(columnw) << "MJD " << std::setw(columnw) << "RMS I ";
+        rmsValues << std::setw(columnw) << "RMS V ";
+        rmsValues << std::setw(columnw) << "RMS LHC ";
+        rmsValues << std::setw(columnw) << "RMS RHC " << std::endl;
+        rmsValues << "# ----------------------------------------------" << std::endl;
     }
-    rmsValues.close();
+
+    rmsValues << std::right << std::fixed << std::setprecision(7);
+    for (std::size_t i = 0; i < mjdTable.size(); ++i)
+    {
+        table.number(mjdTable[i], columnw);
+        table.number(spectraTableIERR[i], columnw);
+        table.number(spectraTableVERR[i], columnw);
+        table.number(spectraTableLHCERR[i], columnw);
+        table.number(spectraTableRHCERR[i], columnw);
+        table.endRow();
+    }
 }
 
 void spectral_container::exportTsysData()
@@ -35,28 +42,35 @@ void spectral_container::exportTsysData()
     tsysValues.open( (getFileNameForExportedTsys()).c_str() );
     int columnw = 13;
     // -- piszemy nagłówek pliku --
-    tsysValues << "# ----------------------------------------------" << std::endl;
-    tsysValues << "Rms values from source " << nameOfSource << std::endl;
-    tsysValues << "# columns:" << std::endl;
-    tsysValues << "# " << std::left << std::setw(columnw) << "MJD " << std::setw(columnw) << "Tsys " << std::endl;
-    tsysValues << "# ----------------------------------------------" << std::endl;
-    // -- pętla zapisująca dane --
-    for(unsigned long int i = 0; i < mjdTable.size(); i++)
-    {
-        tsysValues << std::right << std::fixed << std::setprecision(7) << std::setw(columnw) << mjdTable[i] << " ";
-        tsysValues << std::setw(columnw) << tsysTable[i] << std::endl;
+    ExportTable table(tsysValues, exportSeparator());
+    if (table.isCsv()) {
+        table.columns({"MJD", "Tsys"});
+        table.endRow();
+    } else {
+        tsysValues << "# ----------------------------------------------" << std::endl;
+        tsysValues << "Rms values from source " << nameOfSource << std::endl;
+        tsysValues << "# columns:" << std::endl;
+        tsysValues << "# " << std::left << std::setw(columnw) << "MJD " << std::setw(columnw) << "Tsys " << std::endl;
+        tsysValues << "# ----------------------------------------------" << std::endl;
     }
-    tsysValues.close();
+
+    tsysValues << std::right << std::fixed << std::setprecision(7);
+    for (std::size_t i = 0; i < mjdTable.size(); ++i)
+    {
+        table.number(mjdTable[i], columnw);
+        table.number(tsysTable[i], columnw, false);
+        table.endRow();
+    }
 }
 
 std::string spectral_container::getFileNameForExportedRms()
 {
-    std::string fileName = saveDirectory + "/" + nameOfSource + "_rms_vs_time.dat";
+    std::string fileName = saveDirectory + "/" + nameOfSource + "_rms_vs_time" + exportExtension();
     return fileName;
 }
 
 std::string spectral_container::getFileNameForExportedTsys()
 {
-    std::string fileName = saveDirectory + "/" + nameOfSource + "_tsys_vs_time.dat";
+    std::string fileName = saveDirectory + "/" + nameOfSource + "_tsys_vs_time" + exportExtension();
     return fileName;
 }

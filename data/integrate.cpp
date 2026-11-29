@@ -1,4 +1,5 @@
 #include "spectral_container.h"
+#include "export_table.h"
 /*
 Ten plik źródłowy przechowuje kod z metodami do liczenia
 całki z widm
@@ -82,43 +83,49 @@ void spectral_container::saveIntegrationToFile(int min_channel, int max_channel,
 
     int columnw = 14;
     // piszemy nagłówek pliku
-    integ << "# ----------------------------------------------" << std::endl;
-    integ << "# integrated from channel " << min_channel << " to " << max_channel << std::endl;
-    integ << "# velocity range: " << velocityTable[0][min_channel-1] << " to " << velocityTable[0][max_channel-1] << " km/s" << std::endl;
-    integ << "# columns:" << std::endl;
-    integ << "# " << std::left;
-    if(isotimeInclude)
-        integ << std::setw(columnw+14) << "time_in_isoformat ";
-
-    integ << std::setw(columnw) << "MJD  " << std::setw(columnw+3) << "year ";
-    integ << std::setw(columnw) << "I " << std::setw(columnw) << "+/- ";
-    integ << std::setw(columnw) << "V " << std::setw(columnw) << "+/- ";
-    integ << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
-    integ << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
-    integ << "# ----------------------------------------------" << std::endl;
-
-    // pętla, zapisująca dane
-    for (int i = 0; i < (int) integrationResults[0].size(); i++)
-    {
-        // czas
+    ExportTable table(integ, exportSeparator());
+    if (table.isCsv()) {
         if (isotimeInclude)
-        {
-            integ << std::right << std::fixed << std::setprecision(7) << isotimeTable[i] << " ";
-        }
-        integ << std::right << std::fixed << std::setprecision(7) << std::setw(columnw+1) << mjdTable[i] << " " << std::setw(columnw-1) << decyrTable[i] << " ";
-        // dane (pętla po I,V,RHC,LHC)
-        for (int polind = 0; polind < 4; polind++)
-            integ << std::setw(columnw-1) << integrationResults[polind][i] << " " << std::setw(columnw-1) << integrationErrors[polind][i] << " "; // I
-        integ << std::endl;
+            table.text("time_in_isoformat");
+        table.columns({"MJD", "year"});
+        table.fluxColumns();
+        table.endRow();
+    } else {
+        integ << "# ----------------------------------------------" << std::endl;
+        integ << "# integrated from channel " << min_channel << " to " << max_channel << std::endl;
+        integ << "# velocity range: " << velocityTable[0][min_channel-1] << " to " << velocityTable[0][max_channel-1] << " km/s" << std::endl;
+        integ << "# columns:" << std::endl;
+        integ << "# " << std::left;
+        if(isotimeInclude)
+            integ << std::setw(columnw+14) << "time_in_isoformat ";
+
+        integ << std::setw(columnw) << "MJD  " << std::setw(columnw+3) << "year ";
+        integ << std::setw(columnw) << "I " << std::setw(columnw) << "+/- ";
+        integ << std::setw(columnw) << "V " << std::setw(columnw) << "+/- ";
+        integ << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
+        integ << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
+        integ << "# ----------------------------------------------" << std::endl;
     }
 
-    // zamykamy plik
-    integ.close();
+    integ << std::right << std::fixed << std::setprecision(7);
+    for (std::size_t i = 0; i < integrationResults[0].size(); ++i)
+    {
+        if (isotimeInclude)
+            table.text(isotimeTable[i]);
+        table.number(mjdTable[i], columnw + 1);
+        table.number(decyrTable[i], columnw - 1);
+        for (int pol = 0; pol < 4; ++pol)
+        {
+            table.number(integrationResults[pol][i], columnw - 1);
+            table.number(integrationErrors[pol][i], columnw - 1);
+        }
+        table.endRow();
+    }
 }
 
 std::string spectral_container::getIntegrationFileName(int min_channel, int max_channel)
 {
-    std::string integration_file_name = saveDirectory + "/" + nameOfSource + "_integrated_from_" + std::to_string(min_channel) + "_to_" + std::to_string(max_channel) + ".dat";
+    std::string integration_file_name = saveDirectory + "/" + nameOfSource + "_integrated_from_" + std::to_string(min_channel) + "_to_" + std::to_string(max_channel) + exportExtension();
     return integration_file_name;
 }
 

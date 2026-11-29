@@ -1,4 +1,5 @@
 #include "spectral_container.h"
+#include "export_table.h"
 /*
  * This set of methods aims to extract the light curve from a given range of channels
  * Approach used to achieve this will be:
@@ -180,41 +181,51 @@ void spectral_container::saveExtractingToFile(int min_channel, int max_channel, 
 
     int columnw = 14;
     // piszemy nagłówek pliku
-    extractVel << "# ----------------------------------------------" << std::endl;
-    extractVel << "# velocity-extracted light curve from channel " << min_channel << " to " << max_channel << std::endl;
-    extractVel << "# velocity range of extraction: " << velocityTable[0][min_channel-1] << " to " << velocityTable[0][max_channel-1] << " km/s" << std::endl;
-    extractVel << "# light curve created by averaging three brightest channels in requested channel range" << std::endl;
-    extractVel << "# columns:" << std::endl;
-    extractVel << "# " << std::left;
-    if(isotimeInclude)
-        extractVel << std::setw(columnw+14) << "time_in_isoformat ";
-    extractVel << std::setw(columnw) << "MJD  " << std::setw(columnw+3) << "year ";
-    extractVel << std::setw(columnw) << "V_central ";
-    extractVel << std::setw(columnw) << "I " << std::setw(columnw) << "+/- ";
-    extractVel << std::setw(columnw) << "V " << std::setw(columnw) << "+/- ";
-    extractVel << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
-    extractVel << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
-    extractVel << "# ----------------------------------------------" << std::endl;
-
-    for (int i = 0; i < (int) extractingResults[0].size(); i++)
-    {
-        // czas
+    ExportTable table(extractVel, exportSeparator());
+    if (table.isCsv()) {
         if (isotimeInclude)
-        {
-            extractVel << std::right << std::fixed << std::setprecision(7) << isotimeTable[i] << " ";
-        }
-        extractVel << std::right << std::fixed << std::setprecision(7) << std::setw(columnw+1) << mjdTable[i] << " " << std::setw(columnw-1) << decyrTable[i] << " " << std::setw(columnw) << extractingVels[i] << " ";
-        // dane (pętla po I,V,RHC,LHC)
-        for (int polind = 0; polind < 4; polind++)
-            extractVel << std::setw(columnw-1) << extractingResults[polind][i] << " " << std::setw(columnw-1) << extractingErrors[polind][i] << " ";
-        extractVel << std::endl;
+            table.text("time_in_isoformat");
+        table.columns({"MJD", "year", "V_central (km/s)"});
+        table.fluxColumns();
+        table.endRow();
+    } else {
+        extractVel << "# ----------------------------------------------" << std::endl;
+        extractVel << "# velocity-extracted light curve from channel " << min_channel << " to " << max_channel << std::endl;
+        extractVel << "# velocity range of extraction: " << velocityTable[0][min_channel-1] << " to " << velocityTable[0][max_channel-1] << " km/s" << std::endl;
+        extractVel << "# light curve created by averaging three brightest channels in requested channel range" << std::endl;
+        extractVel << "# columns:" << std::endl;
+        extractVel << "# " << std::left;
+        if(isotimeInclude)
+            extractVel << std::setw(columnw+14) << "time_in_isoformat ";
+        extractVel << std::setw(columnw) << "MJD  " << std::setw(columnw+3) << "year ";
+        extractVel << std::setw(columnw) << "V_central ";
+        extractVel << std::setw(columnw) << "I " << std::setw(columnw) << "+/- ";
+        extractVel << std::setw(columnw) << "V " << std::setw(columnw) << "+/- ";
+        extractVel << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
+        extractVel << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
+        extractVel << "# ----------------------------------------------" << std::endl;
     }
-    extractVel.close();
+
+    extractVel << std::right << std::fixed << std::setprecision(7);
+    for (std::size_t i = 0; i < extractingResults[0].size(); ++i)
+    {
+        if (isotimeInclude)
+            table.text(isotimeTable[i]);
+        table.number(mjdTable[i], columnw + 1);
+        table.number(decyrTable[i], columnw - 1);
+        table.number(extractingVels[i], columnw);
+        for (int pol = 0; pol < 4; ++pol)
+        {
+            table.number(extractingResults[pol][i], columnw - 1);
+            table.number(extractingErrors[pol][i], columnw - 1);
+        }
+        table.endRow();
+    }
 }
 
 std::string spectral_container::getExtractedFileName(int min_channel, int max_channel)
 {
     std::string extractFileName;
-    extractFileName = saveDirectory + "/" + nameOfSource + "_extracted_over_velocity_from_" + std::to_string(min_channel) + "_to_" + std::to_string(max_channel) + ".dat";
+    extractFileName = saveDirectory + "/" + nameOfSource + "_extracted_over_velocity_from_" + std::to_string(min_channel) + "_to_" + std::to_string(max_channel) + exportExtension();
     return extractFileName;
 }

@@ -1,4 +1,5 @@
 #include "spectral_container.h"
+#include "export_table.h"
 
 void spectral_container::saveSpectrum(int epoch)
 {
@@ -8,31 +9,40 @@ void spectral_container::saveSpectrum(int epoch)
 
     int columnw = 13;
     // piszemy nagłówek pliku
-    asciiSpec << "# ----------------------------------------------" << std::endl;
-    asciiSpec << "# ascii file, spectrum from epoch no. " << epoch << std::endl;
-    asciiSpec << "# time (MJD): " << mjdTable[epoch-1] << std::endl;
-    asciiSpec << "# time (ISO): " << isotimeTable[epoch-1] << std::endl;
-    asciiSpec << "# columns:" << std::endl;
-    asciiSpec << "# " << std::left << std::setw(columnw) << "channel "<< std::setw(columnw) << "V_lsr (km/s)  ";
-    asciiSpec << std::setw(columnw) << "I "<< std::setw(columnw) << "+/- "<< std::setw(columnw) << "V ";
-    asciiSpec << std::setw(columnw) << "+/- " << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
-    asciiSpec << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
-    asciiSpec << "# ----------------------------------------------" << std::endl;
-
-    // pętla zapisująca
-    for (int i = 0; i < (int) spectraTableI[epoch-1].size(); i++)
-    {
-        asciiSpec << std::right << std::fixed << std::setprecision(7) << std::setw(12) << channelTable[epoch-1][i] << " " << std::setw(12) << velocityTable[epoch-1][i] << " ";
-        // dane (I)
-        asciiSpec << std::setw(12) << spectraTableI[epoch-1][i] << " " << std::setw(12) << spectraTableIERR[epoch-1] << " ";
-        asciiSpec << std::setw(12) << spectraTableV[epoch-1][i] << " " << std::setw(12) << spectraTableVERR[epoch-1] << " ";
-        asciiSpec << std::setw(12) << spectraTableLHC[epoch-1][i] << " " << std::setw(12) << spectraTableLHCERR[epoch-1] << " ";
-        asciiSpec << std::setw(12) << spectraTableRHC[epoch-1][i] << " " << std::setw(12) << spectraTableRHCERR[epoch-1] << " ";
-        asciiSpec << std::endl;
+    ExportTable table(asciiSpec, exportSeparator());
+    if (table.isCsv()) {
+        table.columns({"channel", "V_lsr (km/s)"});
+        table.fluxColumns();
+        table.endRow();
+    } else {
+        asciiSpec << "# ----------------------------------------------" << std::endl;
+        asciiSpec << "# ascii file, spectrum from epoch no. " << epoch << std::endl;
+        asciiSpec << "# time (MJD): " << mjdTable[epoch-1] << std::endl;
+        asciiSpec << "# time (ISO): " << isotimeTable[epoch-1] << std::endl;
+        asciiSpec << "# columns:" << std::endl;
+        asciiSpec << "# " << std::left << std::setw(columnw) << "channel "<< std::setw(columnw) << "V_lsr (km/s)  ";
+        asciiSpec << std::setw(columnw) << "I "<< std::setw(columnw) << "+/- "<< std::setw(columnw) << "V ";
+        asciiSpec << std::setw(columnw) << "+/- " << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
+        asciiSpec << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
+        asciiSpec << "# ----------------------------------------------" << std::endl;
     }
-    // zamykamy plik
-    asciiSpec.close();
 
+    asciiSpec << std::right << std::fixed << std::setprecision(7);
+    const int epochIndex = epoch - 1;
+    for (std::size_t i = 0; i < spectraTableI[epochIndex].size(); ++i)
+    {
+        table.number(channelTable[epochIndex][i], 12);
+        table.number(velocityTable[epochIndex][i], 12);
+        table.number(spectraTableI[epochIndex][i], 12);
+        table.number(spectraTableIERR[epochIndex], 12);
+        table.number(spectraTableV[epochIndex][i], 12);
+        table.number(spectraTableVERR[epochIndex], 12);
+        table.number(spectraTableLHC[epochIndex][i], 12);
+        table.number(spectraTableLHCERR[epochIndex], 12);
+        table.number(spectraTableRHC[epochIndex][i], 12);
+        table.number(spectraTableRHCERR[epochIndex], 12);
+        table.endRow();
+    }
 }
 
 void spectral_container::saveAllSpectra()
@@ -57,6 +67,6 @@ std::string spectral_container::getFileNameForAsciiSave(int epoch)
     {
         oldFileName.erase(oldFileName.end()-5, oldFileName.end());
     }
-    asciiFileName += oldFileName + "_ascii.DAT";
+    asciiFileName += oldFileName + "_ascii" + exportExtension(".DAT");
     return asciiFileName;
 }

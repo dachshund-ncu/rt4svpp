@@ -1,4 +1,5 @@
 #include "spectral_container.h"
+#include "export_table.h"
 /*
 Ten plik źródłowy przechowuje kod z metodami do liczenia
 średniej po prędkościach
@@ -67,48 +68,54 @@ void spectral_container::saveAveragingToFile(int min_channel, int max_channel, s
 
     int columnw = 14;
     // piszemy nagłówek pliku
-    averVel << "# ----------------------------------------------" << std::endl;
-    averVel << "# averaged over velocity from channel " << min_channel << " to " << max_channel << std::endl;
-    averVel << "# velocity range: " << velocityTable[0][min_channel-1] << " to " << velocityTable[0][max_channel-1] << " km/s" << std::endl;
-    averVel << "# central velocity: " << getCentralVelocityOfAveraging(min_channel, max_channel) << " km/s" << std::endl;
-    averVel << "# columns:" << std::endl;
-    averVel << "# " << std::left;
-    if(isotimeInclude)
-        averVel << std::setw(columnw+14) << "time_in_isoformat ";
-
-    averVel << std::setw(columnw) << "MJD  " << std::setw(columnw+3) << "year ";
-    averVel << std::setw(columnw) << "I " << std::setw(columnw) << "+/- ";
-    averVel << std::setw(columnw) << "V " << std::setw(columnw) << "+/- ";
-    averVel << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
-    averVel << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
-    averVel << "# ----------------------------------------------" << std::endl;
-
-    // pętla, zapisująca dane
-    for (int i = 0; i < (int) averagingResults[0].size(); i++)
-    {
-        // czas
+    ExportTable table(averVel, exportSeparator());
+    if (table.isCsv()) {
         if (isotimeInclude)
-        {
-            averVel << std::right << std::fixed << std::setprecision(7) << isotimeTable[i] << " ";
-        }
-        averVel << std::right << std::fixed << std::setprecision(7) << std::setw(columnw+1) << mjdTable[i] << " " << std::setw(columnw-1) << decyrTable[i] << " ";
-        // dane (pętla po I,V,RHC,LHC)
-        for (int polind = 0; polind < 4; polind++)
-            averVel << std::setw(columnw-1) << averagingResults[polind][i] << " " << std::setw(columnw-1) << errors[polind][i] << " ";
-        averVel << std::endl;
+            table.text("time_in_isoformat");
+        table.columns({"MJD", "year"});
+        table.fluxColumns();
+        table.endRow();
+    } else {
+        averVel << "# ----------------------------------------------" << std::endl;
+        averVel << "# averaged over velocity from channel " << min_channel << " to " << max_channel << std::endl;
+        averVel << "# velocity range: " << velocityTable[0][min_channel-1] << " to " << velocityTable[0][max_channel-1] << " km/s" << std::endl;
+        averVel << "# central velocity: " << getCentralVelocityOfAveraging(min_channel, max_channel) << " km/s" << std::endl;
+        averVel << "# columns:" << std::endl;
+        averVel << "# " << std::left;
+        if(isotimeInclude)
+            averVel << std::setw(columnw+14) << "time_in_isoformat ";
+
+        averVel << std::setw(columnw) << "MJD  " << std::setw(columnw+3) << "year ";
+        averVel << std::setw(columnw) << "I " << std::setw(columnw) << "+/- ";
+        averVel << std::setw(columnw) << "V " << std::setw(columnw) << "+/- ";
+        averVel << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
+        averVel << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
+        averVel << "# ----------------------------------------------" << std::endl;
     }
 
-    // zamykamy plik
-    averVel.close();
+    averVel << std::right << std::fixed << std::setprecision(7);
+    for (std::size_t i = 0; i < averagingResults[0].size(); ++i)
+    {
+        if (isotimeInclude)
+            table.text(isotimeTable[i]);
+        table.number(mjdTable[i], columnw + 1);
+        table.number(decyrTable[i], columnw - 1);
+        for (int pol = 0; pol < 4; ++pol)
+        {
+            table.number(averagingResults[pol][i], columnw - 1);
+            table.number(errors[pol][i], columnw - 1);
+        }
+        table.endRow();
+    }
 }
 
 std::string spectral_container::getAverOverVelFileName(int min_channel, int max_channel)
 {
     std::string averFileName;
     if (min_channel != max_channel)
-        averFileName = saveDirectory + "/" + nameOfSource + "_averaged_over_velocity_from_" + std::to_string(min_channel) + "_to_" + std::to_string(max_channel) + ".dat";
+        averFileName = saveDirectory + "/" + nameOfSource + "_averaged_over_velocity_from_" + std::to_string(min_channel) + "_to_" + std::to_string(max_channel) + exportExtension();
     else
-        averFileName = saveDirectory + "/" + nameOfSource + "_lc_over_channel_" + std::to_string(min_channel) + ".dat";
+        averFileName = saveDirectory + "/" + nameOfSource + "_lc_over_channel_" + std::to_string(min_channel) + exportExtension();
 
     return averFileName;
 }

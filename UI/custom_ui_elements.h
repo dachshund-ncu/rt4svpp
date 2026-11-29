@@ -477,7 +477,7 @@ public:
 class customPopupWidget: public QWidget
 {
 public:
-    QString styleSheetDark = R"(
+    inline static const QString defaultDarkStyleSheet = R"(
             QWidget {
                 background-color: #121212;
                 border-radius: 8px; /* border radius */
@@ -637,7 +637,7 @@ public:
                 padding: 2px;
             }
         )";
-    QString styleSheetLight = R"(
+    inline static const QString defaultLightStyleSheet = R"(
             QWidget {
                 background-color: #DEE4E7;
                 border-radius: 8px; /* border radius */
@@ -797,6 +797,9 @@ public:
                 padding: 2px;
             }
         )";
+    QString styleSheetDark = defaultDarkStyleSheet;
+    QString styleSheetLight = defaultLightStyleSheet;
+
     customPopupWidget(){
         setAttribute(Qt::WA_StyledBackground);
         this->setDarkModeW();

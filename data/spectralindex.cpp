@@ -1,4 +1,5 @@
 #include "spectral_container.h"
+#include "export_table.h"
 /* Zawiera metody do obliczania VI, FI i chi2red */
 
 void spectral_container::spectralIndex4Pol(int begin_epoch, int end_epoch, double relativeError)
@@ -21,9 +22,12 @@ void spectral_container::spectralIndex4Pol(int begin_epoch, int end_epoch, doubl
     CHI2REDContainer.push_back(chi2SpectralIndex1Pol(begin_epoch, end_epoch, spectraTableLHC, spectraTableIERR, relativeError));
     CHI2REDContainer.push_back(chi2SpectralIndex1Pol(begin_epoch, end_epoch, spectraTableRHC, spectraTableIERR, relativeError));
 
-    saveVItoFile(begin_epoch, end_epoch, relativeError, VIContainer);
-    saveFItoFile(begin_epoch, end_epoch, relativeError, FIContainer);
-    saveChi2RedToFile(begin_epoch, end_epoch, relativeError, CHI2REDContainer);
+    saveVariabilitySpectrum(getVIFileName(begin_epoch, end_epoch), "VI",
+                            begin_epoch, end_epoch, relativeError, VIContainer);
+    saveVariabilitySpectrum(getFIFileName(begin_epoch, end_epoch), "FI",
+                            begin_epoch, end_epoch, relativeError, FIContainer);
+    saveVariabilitySpectrum(getChi2RedFileName(begin_epoch, end_epoch), "Chi2Red",
+                            begin_epoch, end_epoch, relativeError, CHI2REDContainer);
 }
 
 std::vector < double > spectral_container::chi2SpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector<std::vector<double>> &poltab, std::vector<double> &errors, double relativeError)
@@ -202,127 +206,60 @@ std::vector < double > spectral_container::calculateMinAndMax(int channel, int b
 std::string spectral_container::getFIFileName(int begin_epoch, int end_epoch)
 {
     std::string viFileName;
-    viFileName = saveDirectory + "/" + nameOfSource + "_FI_spectrum_from_epoch_" + std::to_string(begin_epoch) + "_to_" + std::to_string(end_epoch) + ".dat";
+    viFileName = saveDirectory + "/" + nameOfSource + "_FI_spectrum_from_epoch_" + std::to_string(begin_epoch) + "_to_" + std::to_string(end_epoch) + exportExtension();
     return viFileName;
 }
 
 std::string spectral_container::getVIFileName(int begin_epoch, int end_epoch)
 {
     std::string viFileName;
-    viFileName = saveDirectory + "/" + nameOfSource + "_VI_spectrum_from_epoch_" + std::to_string(begin_epoch) + "_to_" + std::to_string(end_epoch) + ".dat";
+    viFileName = saveDirectory + "/" + nameOfSource + "_VI_spectrum_from_epoch_" + std::to_string(begin_epoch) + "_to_" + std::to_string(end_epoch) + exportExtension();
     return viFileName;
 }
 
 std::string spectral_container::getChi2RedFileName(int begin_epoch, int end_epoch)
 {
     std::string chi2RedFileName;
-    chi2RedFileName = saveDirectory + "/" + nameOfSource + "_chi2red_spectrum_from_epoch_" + std::to_string(begin_epoch) + "_to_" + std::to_string(end_epoch) + ".dat";
+    chi2RedFileName = saveDirectory + "/" + nameOfSource + "_chi2red_spectrum_from_epoch_" + std::to_string(begin_epoch) + "_to_" + std::to_string(end_epoch) + exportExtension();
     return chi2RedFileName;
 }
 
-void spectral_container::saveVItoFile(int begin_epoch, int end_epoch, double relativeError, std::vector<std::vector<double> > & VIContainer)
+void spectral_container::saveVariabilitySpectrum(
+    const std::string& path, const char* label,
+    int beginEpoch, int endEpoch, double relativeError,
+    const std::vector<std::vector<double>>& values)
 {
-    // otwieramy plik do zapistwania
-    std::ofstream viFle;
-    viFle.open(getVIFileName(begin_epoch, end_epoch).c_str());
-    int columnw = 13;
-    // piszemy nagłówek pliku
-    viFle << "# ----------------------------------------------" << std::endl;
-    viFle << "# VI from epoch " << begin_epoch << " to " << end_epoch << std::endl;
-    viFle << "# time range (MJD): " << mjdTable[begin_epoch-1] << " to " << mjdTable[end_epoch-1] << std::endl;
-    viFle << "# time range (ISO): " << isotimeTable[begin_epoch-1] << " to " << isotimeTable[end_epoch-1] << std::endl;
-    if (relativeError != 0.0)
-        viFle << "# Applied relative calibration error of " << relativeError << std::endl;
-    viFle << "# columns:" << std::endl;
-    viFle << "# " << std::left << std::setw(columnw) << "channel "<< std::setw(columnw) << "V_lsr (km/s)  ";
-    viFle << std::setw(columnw) << "I "<< std::setw(columnw) << "V ";
-    viFle << std::setw(columnw) << "LHC ";
-    viFle << std::setw(columnw) << "RHC " << std::endl;
-    viFle << "# ----------------------------------------------" << std::endl;
-
-    // pętla, zapisująca dane
-    for (unsigned long int i = 0; i < VIContainer[0].size(); i++)
-    {
-        viFle << std::right << std::fixed << std::setprecision(7) << std::setw(12) << channelTable[begin_epoch-1][i] << " " << std::setw(12) << velocityTable[begin_epoch-1][i] << " ";
-        // dane (pętla po I,V,RHC,LHC)
-        for (int polind = 0; polind < 4; polind++)
-        {
-            viFle << std::setw(12) << VIContainer[polind][i] << " ";
-        }
-        viFle << std::endl;
+    std::ofstream output(path);
+    ExportTable table(output, exportSeparator());
+    const int start = beginEpoch - 1;
+    const int end = endEpoch - 1;
+    if (table.isCsv()) {
+        table.columns({"channel", "V_lsr (km/s)", "I", "V", "LHC", "RHC"});
+        table.endRow();
+    } else {
+        const int columnWidth = 13;
+        output << "# ----------------------------------------------\n";
+        output << "# " << label << " from epoch " << beginEpoch << " to " << endEpoch << '\n';
+        output << "# time range (MJD): " << mjdTable[start] << " to " << mjdTable[end] << '\n';
+        output << "# time range (ISO): " << isotimeTable[start] << " to " << isotimeTable[end] << '\n';
+        if (relativeError != 0.0)
+            output << "# Applied relative calibration error of " << relativeError << '\n';
+        output << "# columns:\n";
+        output << "# " << std::left << std::setw(columnWidth) << "channel " << std::setw(columnWidth) << "V_lsr (km/s)  ";
+        output << std::setw(columnWidth) << "I " << std::setw(columnWidth) << "V ";
+        output << std::setw(columnWidth) << "LHC " << std::setw(columnWidth) << "RHC " << '\n';
+        output << "# ----------------------------------------------\n";
     }
-    // zamykamy plik
-    viFle.close();
-}
 
-void spectral_container::saveFItoFile(int begin_epoch, int end_epoch, double relativeError, std::vector<std::vector<double> > &FIContainer)
-{
-    // otwieramy plik do zapistwania
-    std::ofstream fiFle;
-    fiFle.open(getFIFileName(begin_epoch, end_epoch).c_str());
-    int columnw = 13;
-    // piszemy nagłówek pliku
-    fiFle << "# ----------------------------------------------" << std::endl;
-    fiFle << "# FI from epoch " << begin_epoch << " to " << end_epoch << std::endl;
-    fiFle << "# time range (MJD): " << mjdTable[begin_epoch-1] << " to " << mjdTable[end_epoch-1] << std::endl;
-    fiFle << "# time range (ISO): " << isotimeTable[begin_epoch-1] << " to " << isotimeTable[end_epoch-1] << std::endl;
-    if (relativeError != 0.0)
-        fiFle << "# Applied relative calibration error of " << relativeError << std::endl;
-    fiFle << "# columns:" << std::endl;
-    fiFle << "# " << std::left << std::setw(columnw) << "channel "<< std::setw(columnw) << "V_lsr (km/s)  ";
-    fiFle << std::setw(columnw) << "I "<< std::setw(columnw) << "V ";
-    fiFle << std::setw(columnw) << "LHC ";
-    fiFle << std::setw(columnw) << "RHC " << std::endl;
-    fiFle << "# ----------------------------------------------" << std::endl;
-
-    // pętla, zapisująca dane
-    for (unsigned long int i = 0; i < FIContainer[0].size(); i++)
+    output << std::right << std::fixed << std::setprecision(7);
+    for (std::size_t channel = 0; channel < values[0].size(); ++channel)
     {
-        fiFle << std::right << std::fixed << std::setprecision(7) << std::setw(12) << channelTable[begin_epoch-1][i] << " " << std::setw(12) << velocityTable[begin_epoch-1][i] << " ";
-        // dane (pętla po I,V,RHC,LHC)
-        for (int polind = 0; polind < 4; polind++)
-        {
-            fiFle << std::setw(12) << FIContainer[polind][i] << " ";
-        }
-        fiFle << std::endl;
+        table.number(channelTable[start][channel], 12);
+        table.number(velocityTable[start][channel], 12);
+        for (const auto& polarization : values)
+            table.number(polarization[channel], 12);
+        table.endRow();
     }
-    // zamykamy plik
-    fiFle.close();
-}
-
-void spectral_container::saveChi2RedToFile(int begin_epoch, int end_epoch, double relativeError, std::vector<std::vector<double>> &Chi2RedContainer)
-{
-    // otwieramy plik do zapistwania
-    std::ofstream chi2redFle;
-    chi2redFle.open(getChi2RedFileName(begin_epoch, end_epoch).c_str());
-    int columnw = 13;
-    // piszemy nagłówek pliku
-    chi2redFle << "# ----------------------------------------------" << std::endl;
-    chi2redFle << "# Chi2Red from epoch " << begin_epoch << " to " << end_epoch << std::endl;
-    chi2redFle << "# time range (MJD): " << mjdTable[begin_epoch-1] << " to " << mjdTable[end_epoch-1] << std::endl;
-    chi2redFle << "# time range (ISO): " << isotimeTable[begin_epoch-1] << " to " << isotimeTable[end_epoch-1] << std::endl;
-    if (relativeError != 0.0)
-        chi2redFle << "# Applied relative calibration error of " << relativeError << std::endl;
-    chi2redFle << "# columns:" << std::endl;
-    chi2redFle << "# " << std::left << std::setw(columnw) << "channel "<< std::setw(columnw) << "V_lsr (km/s)  ";
-    chi2redFle << std::setw(columnw) << "I "<< std::setw(columnw) << "V ";
-    chi2redFle << std::setw(columnw) << "LHC ";
-    chi2redFle << std::setw(columnw) << "RHC " << std::endl;
-    chi2redFle << "# ----------------------------------------------" << std::endl;
-
-    // pętla, zapisująca dane
-    for (unsigned long int i = 0; i < Chi2RedContainer[0].size(); i++)
-    {
-        chi2redFle << std::right << std::fixed << std::setprecision(7) << std::setw(12) << channelTable[begin_epoch-1][i] << " " << std::setw(12) << velocityTable[begin_epoch-1][i] << " ";
-        // dane (pętla po I,V,RHC,LHC)
-        for (int polind = 0; polind < 4; polind++)
-        {
-            chi2redFle << std::setw(12) << Chi2RedContainer[polind][i] << " ";
-        }
-        chi2redFle << std::endl;
-    }
-    // zamykamy plik
-    chi2redFle.close();
 }
 
 double spectral_container::meanOfChannel(int channel, int begin_epoch, int end_epoch, std::vector<std::vector<double>> &poltab)

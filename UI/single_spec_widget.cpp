@@ -48,7 +48,7 @@ void single_spec_widget::setUpButtons()
     displayPlotOnSingleSpectrum->setText("Display plot on single spectrum");
     setDefaultRangeButton->setText("Set default range");
     eraseLastGraph->setText("Erase last graph");
-    saveAllSpectraToGnuplot->setText("Save all spectra for gnuplot");
+    saveAllSpectraToGnuplot->setText(tr("Export all spectra"));
 }
 
 void single_spec_widget::placeEverythingTogether()

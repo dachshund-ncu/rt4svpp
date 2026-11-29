@@ -849,7 +849,7 @@ void Rms_sec_widget::exportTintVsTimeSlot()
 {
     int min = getChannel(RmsIntStart);
     int max = getChannel(RmsIntEnd);
-    dataTable->integrate4Pols(min, max, 0);
+    dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
     // --- wiadomość końcowa ---
 string message = "";
     message = "Integrated over channels " + std::to_string(min) + " -> " + std::to_string(max) + "\n" + "Saved to " + dataTable->getIntegrationFileName(min, max);

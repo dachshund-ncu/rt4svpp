@@ -1,4 +1,5 @@
 #include "spectral_container.h"
+#include "export_table.h"
 /*
 Ten plik źródłowy przechowuje kod z metodami do liczenia
 średniej po czasie
@@ -70,7 +71,7 @@ double spectral_container::averOverTime1PolErr(int begin_epoch, int end_epoch, s
 std::string spectral_container::getAverOverTimeFileName(int begin_epoch, int end_epoch)
 {
     std::string averFileName;
-    averFileName = saveDirectory + "/" + nameOfSource + "_averaged_over_time_from_" + std::to_string(begin_epoch) + "_to_" + std::to_string(end_epoch) + ".dat";
+    averFileName = saveDirectory + "/" + nameOfSource + "_averaged_over_time_from_" + std::to_string(begin_epoch) + "_to_" + std::to_string(end_epoch) + exportExtension();
     return averFileName;
 }
 
@@ -82,27 +83,35 @@ void spectral_container::saveAverOverTime(int begin_epoch, int end_epoch, std::v
 
     int columnw = 13;
     // piszemy nagłówek pliku
-    averTime << "# ----------------------------------------------" << std::endl;
-    averTime << "# averaged over time from epoch " << begin_epoch << " to " << end_epoch << std::endl;
-    averTime << "# time range (MJD): " << mjdTable[begin_epoch-1] << " to " << mjdTable[end_epoch-1] << std::endl;
-    averTime << "# time range (ISO): " << isotimeTable[begin_epoch-1] << " to " << isotimeTable[end_epoch-1] << std::endl;
-    averTime << "# columns:" << std::endl;
-    averTime << "# " << std::left << std::setw(columnw) << "channel "<< std::setw(columnw) << "V_lsr (km/s)  ";
-    averTime << std::setw(columnw) << "I "<< std::setw(columnw) << "+/- "<< std::setw(columnw) << "V ";
-    averTime << std::setw(columnw) << "+/- " << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
-    averTime << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
-    averTime << "# ----------------------------------------------" << std::endl;
-
-    // pętla, zapisująca dane
-    for (int i = 0; i < (int) results[0].size(); i++)
-    {
-        averTime << std::right << std::fixed << std::setprecision(7) << std::setw(12) << channelTable[begin_epoch-1][i] << " " << std::setw(12) << velocityTable[begin_epoch-1][i] << " ";
-        // dane (pętla po I,V,RHC,LHC)
-        for (int polind = 0; polind < 4; polind++)
-            averTime << std::setw(12) << results[polind][i] << " " << std::setw(12) << errors[polind] << " ";
-        averTime << std::endl;
+    ExportTable table(averTime, exportSeparator());
+    if (table.isCsv()) {
+        table.columns({"channel", "V_lsr (km/s)"});
+        table.fluxColumns();
+        table.endRow();
+    } else {
+        averTime << "# ----------------------------------------------" << std::endl;
+        averTime << "# averaged over time from epoch " << begin_epoch << " to " << end_epoch << std::endl;
+        averTime << "# time range (MJD): " << mjdTable[begin_epoch-1] << " to " << mjdTable[end_epoch-1] << std::endl;
+        averTime << "# time range (ISO): " << isotimeTable[begin_epoch-1] << " to " << isotimeTable[end_epoch-1] << std::endl;
+        averTime << "# columns:" << std::endl;
+        averTime << "# " << std::left << std::setw(columnw) << "channel "<< std::setw(columnw) << "V_lsr (km/s)  ";
+        averTime << std::setw(columnw) << "I "<< std::setw(columnw) << "+/- "<< std::setw(columnw) << "V ";
+        averTime << std::setw(columnw) << "+/- " << std::setw(columnw) << "LHC " << std::setw(columnw) << "+/- ";
+        averTime << std::setw(columnw) << "RHC " << std::setw(columnw) << "+/- " << std::endl;
+        averTime << "# ----------------------------------------------" << std::endl;
     }
 
-    // zamykamy plik
-    averTime.close();
+    averTime << std::right << std::fixed << std::setprecision(7);
+    const int epoch = begin_epoch - 1;
+    for (std::size_t i = 0; i < results[0].size(); ++i)
+    {
+        table.number(channelTable[epoch][i], 12);
+        table.number(velocityTable[epoch][i], 12);
+        for (int pol = 0; pol < 4; ++pol)
+        {
+            table.number(results[pol][i], 12);
+            table.number(errors[pol], 12);
+        }
+        table.endRow();
+    }
 }

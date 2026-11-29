@@ -38,6 +38,7 @@ HEADERS += \
     UI/custom_ui_elements.h \
     UI/varcoefscalcwidget.h \
     body.h \
+    data/export_table.h \
     data/spectral_container.h \
     libs/qcustomplot.h \
     UI/vbox_main.h \

@@ -108,6 +108,8 @@ rt4sv++ --input observations/*.fits
 
 The graphical interface can also load observation lists containing paths to spectral files.
 
+Use **Advanced → Export settings…** to choose plain text (`.txt`) or CSV (`.csv`) for data exports. CSV supports comma and semicolon separators. Plain text uses the existing fixed-width layout. **Include ISO time** adds an ISO timestamp column to light curves, integrated flux, and dynamic spectrum exports. The application saves your choices in its configuration and restores them at startup. New GUI configurations default to plain text. Headless commands keep their `.dat` output.
+
 ### Command-line mode
 
 General syntax:
