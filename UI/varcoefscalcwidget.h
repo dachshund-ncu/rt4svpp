@@ -31,18 +31,18 @@ public:
     QHBoxLayout* startChannels = new QHBoxLayout();
     QHBoxLayout* endChannels = new QHBoxLayout();
     QHBoxLayout* buttonsLayout = new QHBoxLayout();
-    QHBoxLayout* absCalLayout = new QHBoxLayout();
+    QHBoxLayout* calibrationLayout = new QHBoxLayout();
 
     // Numeric inputs
     QSpinBox* startingChannelInt = new QSpinBox(this);
     QSpinBox* endingChannelInt = new QSpinBox(this);
-    QDoubleSpinBox* absoluteErrorBox = new QDoubleSpinBox(this);
+    QDoubleSpinBox* relativeErrorBox = new QDoubleSpinBox(this);
 
     // Labels
     QLabel* sectionLabel = new QLabel(this);
     QLabel* startChannelLabel = new QLabel(this);
     QLabel* endChannelLabel = new QLabel(this);
-    QLabel* absoluteCalibrationLabel = new QLabel(this);
+    QLabel* relativeCalibrationLabel = new QLabel(this);
 
 private:
     void setUpWidget(const char* name = nullptr);

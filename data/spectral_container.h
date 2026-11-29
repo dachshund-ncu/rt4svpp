@@ -125,8 +125,10 @@ public:
     void integrate4Pols(int min_channel, int max_channel, bool isotimeInclude);
     std::vector < std::vector < double > > getIntegrate(int min_channel, int max_channel);
     // pomocnicze metody publiczne
-    std::vector < double > integratePol(int min_channel, int max_channel, std::vector < std::vector < double > > & veltab, std::vector < std::vector < double > > &poltab );
-    std::vector < double > integratePolErr(std::vector < std::vector < double > > & veltab, std::vector < double > & errtab );
+    std::vector<double> integratePol(int min_channel, int max_channel,
+        const std::vector<std::vector<double>>& velocities, const std::vector<std::vector<double>>& fluxes);
+    std::vector<double> integratePolErr(int min_channel, int max_channel,
+        const std::vector<std::vector<double>>& velocities, const std::vector<double>& rms);
     std::string getIntegrationFileName(int min_channel, int max_channel);
     // -- średnia po prędkości --
     void averageOverVelocity4Pols(int min_channel, int max_channel, bool isotimeInclude);
@@ -258,8 +260,6 @@ private:
     std::string getHeaderFromAVRFile(std::vector < std::string > linesInFile);
     void print_loaded_comm(int obsnum, std::string isotime, double obs_error);
     // -- całkowanie widma --
-    double integrateSingleEpoch(int min_channel, int max_channel, std::vector < double > veltab, std::vector < double > poltab);
-    double integrateSingleEpochErr(std::vector < double > veltab, double epochRms);
     void saveIntegrationToFile(int min_channel, int max_channel, std::vector < std::vector < double > > & integrationResults, std::vector < std::vector < double > > & integrationErrors, bool isotimeInclude);
     // ----------------------
     // -- aver over velocity --
@@ -275,22 +275,9 @@ private:
     void saveAverOverTime(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & results, std::vector < double > & errors);
     // ----------------------
     // -- spectral index --
-    // vi
-    std::vector < double > viSpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    double viSpectralIndex1channel(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
     void saveVariabilitySpectrum(const std::string& path, const char* label,
                                  int beginEpoch, int endEpoch, double relativeError,
                                  const std::vector<std::vector<double>>& values);
-    std::vector < double > calculateMinAndMax(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    // fi
-    std::vector < double > fiSpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    double fiSpectralIndex1channel(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    // chi2
-    std::vector < double > chi2SpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    double chi2redFromSingleChannel (int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError);
-    // mean
-    double meanOfChannel(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab);
-    double mean(std::vector < double > tab);
     // ----------------------
     // -- rotate --
     void rotate1Pol(std::vector < std::vector  < double > > & poltab, int epoch, int nChans);

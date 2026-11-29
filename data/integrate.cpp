@@ -1,78 +1,81 @@
 #include "spectral_container.h"
 #include "export_table.h"
+
+#include <cmath>
+#include <stdexcept>
 /*
 Ten plik źródłowy przechowuje kod z metodami do liczenia
 całki z widm
 */
 
+namespace {
+
+void validateIntegrationRange(int firstChannel, int lastChannel, std::size_t channelCount)
+{
+    if (firstChannel < 1 || lastChannel < firstChannel ||
+        static_cast<std::size_t>(lastChannel) > channelCount)
+        throw std::invalid_argument("Integration range exceeds available spectral channels.");
+}
+
+} // namespace
+
 void spectral_container::integrate4Pols(int min_channel, int max_channel, bool isotimeInclude)
 {
-    std::vector < std::vector < double > > integrationResults, integrationErrs;
-    // wyniki integracji
-    integrationResults.push_back(integratePol(min_channel, max_channel, velocityTable, spectraTableI));
-    integrationResults.push_back(integratePol(min_channel, max_channel, velocityTable, spectraTableV));
-    integrationResults.push_back(integratePol(min_channel, max_channel, velocityTable, spectraTableLHC));
-    integrationResults.push_back(integratePol(min_channel, max_channel, velocityTable, spectraTableRHC));
-    // niepewności
-    integrationErrs.push_back(integratePolErr(velocityTable, spectraTableIERR));
-    integrationErrs.push_back(integratePolErr(velocityTable, spectraTableVERR));
-    integrationErrs.push_back(integratePolErr(velocityTable, spectraTableLHCERR));
-    integrationErrs.push_back(integratePolErr(velocityTable, spectraTableRHCERR));
-    // zapisujemy do pliku
-    saveIntegrationToFile(min_channel, max_channel, integrationResults, integrationErrs, isotimeInclude);
+    auto integrationResults = getIntegrate(min_channel, max_channel);
+    std::vector<std::vector<double>> integrationErrors;
+    for (const auto* rms : {&spectraTableIERR, &spectraTableVERR, &spectraTableLHCERR, &spectraTableRHCERR})
+        integrationErrors.push_back(integratePolErr(min_channel, max_channel, velocityTable, *rms));
+
+    saveIntegrationToFile(min_channel, max_channel, integrationResults, integrationErrors, isotimeInclude);
 }
 
-std::vector < double > spectral_container::integratePol(int min_channel, int max_channel, std::vector<std::vector<double> > &veltab, std::vector<std::vector<double> > &poltab)
+std::vector<double> spectral_container::integratePol(int min_channel, int max_channel,
+    const std::vector<std::vector<double>>& velocities, const std::vector<std::vector<double>>& fluxes)
 {
-    // deklarujemy tablicę, do której będziemy zapisywać wartości
-    std::vector < double > integration_res(poltab.size());
-    // w pętli liczymy kolejne wartości całki
-    for (unsigned long int i = 0; i < poltab.size(); i++)
-    {
-        integration_res[i] = integrateSingleEpoch(min_channel, max_channel, veltab[i], poltab[i]);
+    if (fluxes.empty() || velocities.size() != fluxes.size())
+        throw std::invalid_argument("Missing spectra or velocity axes for integration.");
+
+    std::vector<double> results(fluxes.size());
+    for (std::size_t epoch = 0; epoch < fluxes.size(); ++epoch) {
+        const auto& axis = velocities[epoch];
+        const auto& flux = fluxes[epoch];
+        if (axis.size() != flux.size())
+            throw std::invalid_argument("Spectrum and velocity axis have different channel counts.");
+        validateIntegrationRange(min_channel, max_channel, axis.size());
+
+        // The integration limits are the centres of the selected endpoint channels.
+        for (int channel = min_channel; channel < max_channel; ++channel) {
+            const double width = std::abs(axis[channel] - axis[channel - 1]);
+            results[epoch] += width * (flux[channel - 1] + flux[channel]) / 2.0;
+        }
     }
-    return integration_res;
+    return results;
 }
 
-std::vector < double > spectral_container::integratePolErr(std::vector<std::vector<double> > &veltab, std::vector<double> &errtab)
+std::vector<double> spectral_container::integratePolErr(int min_channel, int max_channel,
+    const std::vector<std::vector<double>>& velocities, const std::vector<double>& rms)
 {
-    std::vector < double > errors(errtab.size());
+    if (velocities.empty() || rms.size() != velocities.size())
+        throw std::invalid_argument("Missing velocity axes or RMS values for integration.");
 
-    for(unsigned long int i = 0.0; i < errtab.size(); i++)
-    {
-        errors[i] = integrateSingleEpochErr(veltab[i], errtab[i]);
+    std::vector<double> errors(rms.size());
+    for (std::size_t epoch = 0; epoch < rms.size(); ++epoch) {
+        const auto& axis = velocities[epoch];
+        validateIntegrationRange(min_channel, max_channel, axis.size());
+
+        // Combine both trapezoids' contributions to each shared channel before propagating its RMS.
+        double previousHalfWidth = 0.0;
+        double sumSquaredWeights = 0.0;
+        for (int channel = min_channel; channel < max_channel; ++channel) {
+            const double halfWidth = std::abs(axis[channel] - axis[channel - 1]) / 2.0;
+            const double weight = previousHalfWidth + halfWidth;
+            sumSquaredWeights += weight * weight;
+            previousHalfWidth = halfWidth;
+        }
+        sumSquaredWeights += previousHalfWidth * previousHalfWidth;
+        errors[epoch] = rms[epoch] * std::sqrt(sumSquaredWeights);
     }
     return errors;
-}
-
-double spectral_container::integrateSingleEpoch(int min_channel, int max_channel, std::vector<double> veltab, std::vector<double> poltab)
-{
-    // zabezpieczenie
-    if (min_channel < 1)
-        min_channel = 1;
-    if (max_channel > (int) poltab.size())
-        max_channel = (int) poltab.size();
-
-    // tutaj będzie się dziać cała całkowa magia
-    double suma = 0.0; // suma całki
-    double h = abs(veltab[1] - veltab[0]);
-    // pętla, licząca całkę
-    for(int i = min_channel-1; i < max_channel; i++)
-    {
-        if(i == min_channel - 1 || i == max_channel-1)
-            suma = suma + poltab[i] / 2.0;
-        else
-            suma = suma + poltab[i];
-    }
-    suma = suma * h;
-    return suma;
-}
-
-double spectral_container::integrateSingleEpochErr(std::vector<double> veltab, double epochRms)
-{
-    double h = abs(veltab[1] - veltab[0]);
-    double error = epochRms * 5.0 * h;
-    return error;
 }
 
 void spectral_container::saveIntegrationToFile(int min_channel, int max_channel, std::vector<std::vector<double> > &integrationResults, std::vector<std::vector<double> > &integrationErrors, bool isotimeInclude)

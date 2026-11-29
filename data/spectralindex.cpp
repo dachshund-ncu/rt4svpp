@@ -1,206 +1,146 @@
 #include "spectral_container.h"
 #include "export_table.h"
-/* Zawiera metody do obliczania VI, FI i chi2red */
+#include <cmath>
+#include <numeric>
+#include <stdexcept>
+
+namespace {
+
+using Spectra = std::vector<std::vector<double>>;
+
+struct Variability
+{
+    double vi = 0.0;
+    double fi = 0.0;
+    double reducedChiSquared = 0.0;
+};
+
+Variability calculateVariability(std::size_t channel, int firstEpoch, int endEpoch,
+                                 const Spectra& fluxes, const std::vector<double>& rms,
+                                 double meanRms, double relativeError)
+{
+    const int count = endEpoch - firstEpoch;
+    if (count < 2)
+        return {};
+
+    double meanFlux = 0.0;
+    for (int epoch = firstEpoch; epoch < endEpoch; ++epoch)
+        meanFlux += fluxes[epoch][channel];
+    meanFlux /= count;
+
+    double minFlux = 0.0;
+    double maxFlux = 0.0;
+    double minError = 0.0;
+    double maxError = 0.0;
+    bool hasNonnegativeFlux = false;
+    bool hasValidWeights = true;
+    double chiSquared = 0.0;
+    double sumWeights = 0.0;
+    double weightedMoment = 0.0;
+    for (int epoch = firstEpoch; epoch < endEpoch; ++epoch) {
+        const double flux = fluxes[epoch][channel];
+        const double error = std::hypot(rms[epoch], relativeError * flux);
+        if (!std::isfinite(flux) || !std::isfinite(error))
+            return {};
+
+        // VI retains the emission-only extrema and significance cuts.
+        if (flux >= 0.0) {
+            if (!hasNonnegativeFlux || flux < minFlux) {
+                minFlux = flux;
+                minError = error;
+            }
+            if (!hasNonnegativeFlux || flux > maxFlux) {
+                maxFlux = flux;
+                maxError = error;
+            }
+            hasNonnegativeFlux = true;
+        }
+
+        if (error == 0.0) {
+            hasValidWeights = false;
+            continue;
+        }
+
+        const double normalizedResidual = (flux - meanFlux) / error;
+        chiSquared += normalizedResidual * normalizedResidual;
+        const double weight = 1.0 / (error * error);
+        sumWeights += weight;
+        weightedMoment += flux * (flux - meanFlux) * weight;
+    }
+
+    Variability result;
+    const double upper = maxFlux - maxError;
+    const double lower = minFlux + minError;
+    if (maxFlux > 3.0 * maxError && upper - lower > 0.1)
+        result.vi = (upper - lower) / (upper + lower);
+
+    if (hasValidWeights) {
+        result.reducedChiSquared = chiSquared / (count - 1);
+        // Durjasz et al. (2019), Eq. A2, with the arithmetic mean flux.
+        if (meanFlux > 0.0 && meanFlux >= 3.0 * meanRms && sumWeights > 0.0) {
+            const double excessVariance = (weightedMoment / (count - 1) - 1.0)
+                * count / sumWeights;
+            if (excessVariance > 0.0)
+                result.fi = std::sqrt(excessVariance) / meanFlux;
+        }
+    }
+    return result;
+}
+
+} // namespace
 
 void spectral_container::spectralIndex4Pol(int begin_epoch, int end_epoch, double relativeError)
 {
-    // wektory, przechowujące widma x 4:
-    std::vector < std::vector < double > > VIContainer, FIContainer, CHI2REDContainer;
-    // dodajemy do VI Container widma
-    VIContainer.push_back(viSpectralIndex1Pol(begin_epoch, end_epoch, spectraTableI, spectraTableIERR, relativeError));
-    VIContainer.push_back(viSpectralIndex1Pol(begin_epoch, end_epoch, spectraTableV, spectraTableVERR, relativeError));
-    VIContainer.push_back(viSpectralIndex1Pol(begin_epoch, end_epoch, spectraTableLHC, spectraTableLHCERR, relativeError));
-    VIContainer.push_back(viSpectralIndex1Pol(begin_epoch, end_epoch, spectraTableRHC, spectraTableRHCERR, relativeError));
+    if (begin_epoch < 1 || end_epoch < begin_epoch ||
+        static_cast<std::size_t>(end_epoch) > spectraTableI.size() ||
+        !std::isfinite(relativeError) || relativeError < 0.0)
+        throw std::invalid_argument("Invalid epoch range or relative calibration error.");
 
-    FIContainer.push_back(fiSpectralIndex1Pol(begin_epoch, end_epoch, spectraTableI, spectraTableIERR, relativeError));
-    FIContainer.push_back(fiSpectralIndex1Pol(begin_epoch, end_epoch, spectraTableV, spectraTableIERR, relativeError));
-    FIContainer.push_back(fiSpectralIndex1Pol(begin_epoch, end_epoch, spectraTableLHC, spectraTableIERR, relativeError));
-    FIContainer.push_back(fiSpectralIndex1Pol(begin_epoch, end_epoch, spectraTableRHC, spectraTableIERR, relativeError));
+    const int firstEpoch = begin_epoch - 1;
+    const std::size_t channelCount = spectraTableI[firstEpoch].size();
+    if (channelCount == 0 || velocityTable.size() <= static_cast<std::size_t>(firstEpoch) ||
+        channelTable.size() <= static_cast<std::size_t>(firstEpoch) ||
+        velocityTable[firstEpoch].size() != channelCount ||
+        channelTable[firstEpoch].size() != channelCount)
+        throw std::invalid_argument("Missing channel or velocity data for variability export.");
 
-    CHI2REDContainer.push_back(chi2SpectralIndex1Pol(begin_epoch, end_epoch, spectraTableI, spectraTableIERR, relativeError));
-    CHI2REDContainer.push_back(chi2SpectralIndex1Pol(begin_epoch, end_epoch, spectraTableV, spectraTableIERR, relativeError));
-    CHI2REDContainer.push_back(chi2SpectralIndex1Pol(begin_epoch, end_epoch, spectraTableLHC, spectraTableIERR, relativeError));
-    CHI2REDContainer.push_back(chi2SpectralIndex1Pol(begin_epoch, end_epoch, spectraTableRHC, spectraTableIERR, relativeError));
+    Spectra vi, fi, reducedChiSquared;
+    const Spectra* fluxes[] = {&spectraTableI, &spectraTableV, &spectraTableLHC, &spectraTableRHC};
+    const std::vector<double>* errors[] = {
+        &spectraTableIERR, &spectraTableVERR, &spectraTableLHCERR, &spectraTableRHCERR
+    };
+
+    for (std::size_t pol = 0; pol < 4; ++pol) {
+        const auto& spectra = *fluxes[pol];
+        const auto& rms = *errors[pol];
+        if (spectra.size() < static_cast<std::size_t>(end_epoch) ||
+            rms.size() < static_cast<std::size_t>(end_epoch))
+            throw std::invalid_argument("Missing spectra or RMS values in the selected epochs.");
+        for (int epoch = firstEpoch; epoch < end_epoch; ++epoch) {
+            if (spectra[epoch].size() != channelCount)
+                throw std::invalid_argument("Selected epochs have incompatible channel counts.");
+        }
+
+        const double meanRms = std::accumulate(rms.begin() + firstEpoch, rms.begin() + end_epoch, 0.0)
+            / (end_epoch - firstEpoch);
+        vi.emplace_back(channelCount);
+        fi.emplace_back(channelCount);
+        reducedChiSquared.emplace_back(channelCount);
+        for (std::size_t channel = 0; channel < channelCount; ++channel) {
+            const auto result = calculateVariability(channel, firstEpoch, end_epoch,
+                                                      spectra, rms, meanRms, relativeError);
+            vi.back()[channel] = result.vi;
+            fi.back()[channel] = result.fi;
+            reducedChiSquared.back()[channel] = result.reducedChiSquared;
+        }
+    }
 
     saveVariabilitySpectrum(getVIFileName(begin_epoch, end_epoch), "VI",
-                            begin_epoch, end_epoch, relativeError, VIContainer);
+                            begin_epoch, end_epoch, relativeError, vi);
     saveVariabilitySpectrum(getFIFileName(begin_epoch, end_epoch), "FI",
-                            begin_epoch, end_epoch, relativeError, FIContainer);
+                            begin_epoch, end_epoch, relativeError, fi);
     saveVariabilitySpectrum(getChi2RedFileName(begin_epoch, end_epoch), "Chi2Red",
-                            begin_epoch, end_epoch, relativeError, CHI2REDContainer);
-}
-
-std::vector < double > spectral_container::chi2SpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector<std::vector<double>> &poltab, std::vector<double> &errors, double relativeError)
-{
-    std::vector < double > spectrumOfChi2red ((int) poltab[begin_epoch-1].size());
-    for (unsigned long int i = 0; i < poltab[begin_epoch-1].size(); i++)
-    {
-        spectrumOfChi2red[i] = chi2redFromSingleChannel(i+1, begin_epoch, end_epoch, poltab, errors, relativeError);
-    }
-    return spectrumOfChi2red;
-}
-
-
-std::vector < double > spectral_container::fiSpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError)
-{
-    std::vector < double > spectrumOfFI( (int) poltab[begin_epoch-1].size());
-    for(unsigned long int i = 0; i < poltab[begin_epoch-1].size(); i++)
-    {
-        spectrumOfFI[i] = fiSpectralIndex1channel(i+1, begin_epoch, end_epoch, poltab, errors, relativeError);
-    }
-    return spectrumOfFI;
-}
-
-std::vector < double > spectral_container::viSpectralIndex1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError)
-{
-    std::vector < double > spectrumOfVI( (int) poltab[begin_epoch-1].size());
-    for(unsigned long int i = 0; i < poltab[begin_epoch-1].size(); i++)
-    {
-        spectrumOfVI[i] = viSpectralIndex1channel(i+1, begin_epoch, end_epoch, poltab, errors, relativeError);
-    }
-    return spectrumOfVI;
-
-}
-
-double spectral_container::chi2redFromSingleChannel(int channel, int begin_epoch, int end_epoch, std::vector<std::vector<double>> &poltab, std::vector<double> &errors, double relativeError)
-{
-    // wstępne wartości
-    double sumChi = 0.0; // suma do chi2red
-    double tmpFlux = 0.0; // tymczasowy strumień, żeby mniej pisać
-    double tmpError = 0.0; // tymczasowa niepewność, żeby mniej pisać
-    double meanFlux = meanOfChannel(channel, begin_epoch, end_epoch, poltab); // średni strumień
-    // pętla sumująca chi
-    for(int i = begin_epoch-1; i < end_epoch; i++)
-    {
-        tmpFlux = poltab[i][channel-1];
-        tmpError = errors[i] + relativeError * tmpFlux;
-        sumChi = sumChi + std::pow( (tmpFlux - meanFlux) / (tmpError), 2 );
-    }
-
-    // dodatkowe zabezpieczenia:
-    if (end_epoch - begin_epoch <= 1)
-        return 0.0;
-    else
-        return 1.0 / (end_epoch - begin_epoch - 1) * sumChi;
-
-}
-
-double spectral_container::fiSpectralIndex1channel(int channel, int begin_epoch, int end_epoch, std::vector<std::vector<double> > &poltab, std::vector<double> &errors, double relativeError)
-{
-    // TZW. STANDARDOWE UMIEJĘTNOŚCI MAGICZNE
-    double sum1 = 0.0;
-    double sum2 = 0.0;
-    double sum3 = 0.0;
-    double N = 0.0;
-
-    // właściwa pętla licząca
-    for(int i = begin_epoch-1; i < end_epoch; i++)
-    {
-        double flux = poltab[i][channel-1];
-        double err = errors[i] + relativeError * flux;
-        double weight = 1.0 / err;
-        sum1 = sum1 + flux*flux * weight;
-        sum2 = sum2 + flux * weight;
-        sum3 = sum3 + weight;
-        N = N + 1.0;
-
-    }
-
-    double sum_to_mean = meanOfChannel(channel, begin_epoch, end_epoch, poltab);
-    // -- zabezpieczenie przed słabymi średnimi --
-    if (3.0 * mean(errors) > sum_to_mean )
-        return 0.0;
-    // -------------------------------------------
-
-    // obliczamy FI
-    double FI; // zwracane FI
-    if ( (begin_epoch - end_epoch) == 0 || N <= 1.0 || sum1 == 0.0 || sum2 == 0.0) // kilka skrajnych warunków, które skutkują błędami
-        FI = 0.0;
-    else
-        FI = sqrt(abs((((sum1 - sum2)/(N-1.0)) - 1.0) * N / sum3)) * 1.0 / sum_to_mean; // właściwe obliczenia
-
-    if(FI < 0.0) // nie może być mniejsze od 0!
-        FI = 0.0;
-
-    return FI;
-}
-
-double spectral_container::viSpectralIndex1channel(int channel, int begin_epoch, int end_epoch, std::vector < std::vector < double > > & poltab, std::vector < double > & errors, double relativeError)
-{
-    double minFlux, maxFlux, minFluxError, maxFluxError;
-    std::vector < double > MinMaxErr = calculateMinAndMax(channel, begin_epoch, end_epoch, poltab, errors, relativeError);
-
-    minFlux = MinMaxErr[0];
-    minFluxError = MinMaxErr[1];
-    maxFlux = MinMaxErr[2];
-    maxFluxError = MinMaxErr[3];
-
-    // liczymy
-    double VI = 0.0;
-    if( (maxFlux > 3.0 * maxFluxError) && ( ((maxFlux - maxFluxError) - (minFlux + minFluxError)) > 0.1 ) )
-        VI = ((maxFlux - maxFluxError) - (minFlux + minFluxError)) / ((maxFlux - maxFluxError) + (minFlux + minFluxError));
-
-    return VI;
-}
-
-std::vector < double > spectral_container::calculateMinAndMax(int channel, int begin_epoch, int end_epoch, std::vector<std::vector<double> > &poltab, std::vector<double> &errors, double relativeError)
-{
-    // double
-    double minFlux = 0.0;
-    double maxFlux = 0.0;
-    double minFluxError = 0.0;
-    double maxFluxError = 0.0;
-    // zwracany kontener
-    std::vector < double > returned_container(4);
-    returned_container[0] = minFlux;
-    returned_container[1] = minFluxError;
-    returned_container[2] = maxFlux;
-    returned_container[3] = maxFluxError;
-
-    // ustalamy wstępny minFlux
-    for(int i = begin_epoch-1; i < end_epoch; i++)
-    {
-        if (poltab[i][channel-1] >= 0.0)
-        {
-            // min
-            minFlux = poltab[i][channel-1];
-            minFluxError = errors[i] + minFlux * relativeError;
-            // max też
-            maxFlux = minFlux;
-            maxFluxError = minFluxError;
-            // wychodzimy z pętli
-            break;
-        }
-    }
-
-    // sprawdzamy, czy cokolwiek się zapisał
-    if (minFlux == 0.0 && maxFlux == 0.0 && minFluxError == 0.0 && maxFluxError == 0.0)
-    {
-        return returned_container;
-    }
-
-    // właściwa pętla do liczenia minmax
-    // min
-    for(int i = begin_epoch-1; i < end_epoch; i++)
-    {
-        if (poltab[i][channel-1] < minFlux && poltab[i][channel-1] >= 0.0)
-        {
-            minFlux = poltab[i][channel-1];
-            minFluxError = errors[i] + minFlux * relativeError;
-        }
-
-        if (poltab[i][channel-1] > maxFlux && poltab[i][channel-1] >= 0.0)
-        {
-            maxFlux = poltab[i][channel-1];
-            maxFluxError = errors[i] + maxFlux * relativeError;
-        }
-    }
-    // ustalamy wartości w kontenerze
-    returned_container[0] = minFlux;
-    returned_container[1] = minFluxError;
-    returned_container[2] = maxFlux;
-    returned_container[3] = maxFluxError;
-    return returned_container;
+                            begin_epoch, end_epoch, relativeError, reducedChiSquared);
 }
 
 std::string spectral_container::getFIFileName(int begin_epoch, int end_epoch)
@@ -260,28 +200,4 @@ void spectral_container::saveVariabilitySpectrum(
             table.number(polarization[channel], 12);
         table.endRow();
     }
-}
-
-double spectral_container::meanOfChannel(int channel, int begin_epoch, int end_epoch, std::vector<std::vector<double>> &poltab)
-{
-    double mean = 0.0;
-    double counter = 0.0;
-    // liczymy średnią
-    for(int i = begin_epoch-1; i < end_epoch; i++)
-    {
-        mean = mean + poltab[i][channel-1];
-        counter = counter + 1.0;
-    }
-    mean = mean / counter;
-    return mean;
-}
-
-double spectral_container::mean(std::vector < double > tab)
-{
-    double suma = 0.0;
-    for(auto &i : tab)
-    {
-        suma += i;
-    }
-    return suma / tab.size();
 }

@@ -7,10 +7,8 @@
 #include <QMainWindow>
 #include <QLabel>
 #include <QtGui>
-#include <iostream>
 #include <fstream>
 #include <vector>
-#include <sstream>
 #include "libs/qcustomplot.h"
 #include <deque>
 #include <stdlib.h>

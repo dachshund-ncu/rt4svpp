@@ -849,7 +849,13 @@ void Rms_sec_widget::exportTintVsTimeSlot()
 {
     int min = getChannel(RmsIntStart);
     int max = getChannel(RmsIntEnd);
-    dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
+    try {
+        dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
+    } catch (const std::exception& error) {
+        CustomMessageBox message("Integration error", QString::fromUtf8(error.what()), this, darkMode);
+        message.exec();
+        return;
+    }
     // --- wiadomość końcowa ---
 string message = "";
     message = "Integrated over channels " + std::to_string(min) + " -> " + std::to_string(max) + "\n" + "Saved to " + dataTable->getIntegrationFileName(min, max);
@@ -883,7 +889,16 @@ exportTintVsTimeSlot();
 
 void Rms_sec_widget::recalculateIntegrationSlot()
 {
-    std::vector < std::vector < double > > calki = getIntegrateFromDataTable();
+    std::vector<std::vector<double>> calki;
+    try {
+        calki = getIntegrateFromDataTable();
+    } catch (const std::exception& error) {
+        for (int pol = 0; pol < 4; ++pol)
+            intVsTime->graph(pol)->data()->clear();
+        intVsTime->replot();
+        qWarning() << error.what();
+        return;
+    }
     unsigned long int size = dataTable->spectraTableIERR.size();
 QVector < double > mjdTab(size), sintI(size), sintV(size), sintLhc(size), sintRhc(size);
     // - zapełniamy wektory -

@@ -7,10 +7,10 @@
 #include <QtGui>
 #include <iostream>
 #include <fstream>
+#include <exception>
 #include <vector>
 #include <string>
 #include <CCfits/CCfits>
-
 #include <QProgressDialog>
 #include <QCheckBox>
 #include <QComboBox>
@@ -1034,11 +1034,18 @@ void body::hideNormalizationWindow()
 }
 void body::goWithNormalization()
 {
+    const auto channels = readMinMaxValuesFromChannels(*normalizationSelector->startingChannelInt,
+                                                        *normalizationSelector->endingChannelInt);
+    if (channels[0] == -1)
+        return;
+    try {
+        dataTable->setNormalizationCoeffs(channels[0], channels[1]);
+    } catch (const std::exception& error) {
+        popupMessage("Normalization error", error.what());
+        return;
+    }
     dynspecWidget->normalizationB = true;
     cancelNormalize->setEnabled(true);
-    // --
-    std::vector < int > chns = readMinMaxValuesFromChannels(*(normalizationSelector->startingChannelInt), *(normalizationSelector->endingChannelInt));
-    dataTable->setNormalizationCoeffs(chns[0], chns[1]);
     // --
     hideNormalizationWindow();
     // --
@@ -1223,7 +1230,12 @@ void body::integrate_time_series()
     if (min == -1 and max == -1)
         return;
     // --- całka właściwa ---
-    dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
+    try {
+        dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
+    } catch (const std::exception& error) {
+        popupMessage("Integration error", error.what());
+        return;
+    }
     // --- wiadomość końcowa ---
     string message = "";
     message = "Integrated over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable->getIntegrationFileName(min, max);
@@ -1459,7 +1471,12 @@ void body::calculate_aver_over_time()
         return;
 
     // wykonujemy właściwej transformacji
-    dataTable->averOverTime4Pols(min, max);
+    try {
+        dataTable->averOverTime4Pols(min, max);
+    } catch (const std::exception& error) {
+        popupMessage("Time averaging error", error.what());
+        return;
+    }
 
     // wiadomość dla usera
     string message;
@@ -1485,12 +1502,13 @@ void body::calculate_spectral_index()
     const int min = minmax[0];
     const int max = minmax[1];
 
-    // Read absolute calibration error
-    const double absoluteErr =
-        SpectralIndexWidget->absoluteErrorBox->value();
-
-    // Calculate VI, FI and reduced Chi-squared
-    dataTable->spectralIndex4Pol(min, max, absoluteErr);
+    const double relativeError = SpectralIndexWidget->relativeErrorBox->value();
+    try {
+        dataTable->spectralIndex4Pol(min, max, relativeError);
+    } catch (const std::exception& error) {
+        popupMessage("Variability calculation error", error.what());
+        return;
+    }
 
     // Build output message
     std::string message =

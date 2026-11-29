@@ -345,15 +345,15 @@ void varCoefsCalcWidget::setUpWidget(const char* name)
         spin->setMinimumSize(0, 0);
     }
 
-    // Absolute calibration error
-    absoluteErrorBox->setRange(
+    // Relative calibration error
+    relativeErrorBox->setRange(
         0.0, std::numeric_limits<double>::max()
     );
-    absoluteErrorBox->setDecimals(6);
-    absoluteErrorBox->setSingleStep(0.01);
-    absoluteErrorBox->setValue(0.1);
-    absoluteErrorBox->setMaximumSize(110, 30);
-    absoluteErrorBox->setMinimumSize(0, 0);
+    relativeErrorBox->setDecimals(6);
+    relativeErrorBox->setSingleStep(0.01);
+    relativeErrorBox->setValue(0.1);
+    relativeErrorBox->setMaximumSize(110, 30);
+    relativeErrorBox->setMinimumSize(0, 0);
 
     // Buttons
     make->setMinimumSize(0, 0);
@@ -365,7 +365,8 @@ void varCoefsCalcWidget::setUpWidget(const char* name)
     make->setText("Go");
     cancel->setText("Cancel");
     sectionLabel->setText(name ? name : "");
-    absoluteCalibrationLabel->setText("Cal. error:");
+    relativeCalibrationLabel->setText("Cal. error (fraction)");
+    relativeErrorBox->setToolTip("Relative calibration uncertainty. Enter 0.1 for 10%.");
 
     // Start channel
     startChannels->addWidget(startChannelLabel, Qt::AlignHCenter);
@@ -376,11 +377,11 @@ void varCoefsCalcWidget::setUpWidget(const char* name)
     endChannels->addWidget(endingChannelInt, Qt::AlignHCenter);
 
     // Calibration error
-    absCalLayout->addWidget(
-        absoluteCalibrationLabel, Qt::AlignHCenter
+    calibrationLayout->addWidget(
+        relativeCalibrationLabel, Qt::AlignHCenter
     );
-    absCalLayout->addWidget(
-        absoluteErrorBox, Qt::AlignHCenter
+    calibrationLayout->addWidget(
+        relativeErrorBox, Qt::AlignHCenter
     );
 
     // Buttons
@@ -391,7 +392,7 @@ void varCoefsCalcWidget::setUpWidget(const char* name)
     Layout->addWidget(sectionLabel, Qt::AlignHCenter);
     Layout->addLayout(startChannels, Qt::AlignHCenter);
     Layout->addLayout(endChannels, Qt::AlignHCenter);
-    Layout->addLayout(absCalLayout, Qt::AlignHCenter);
+    Layout->addLayout(calibrationLayout, Qt::AlignHCenter);
     Layout->addLayout(buttonsLayout, Qt::AlignHCenter);
 }
 

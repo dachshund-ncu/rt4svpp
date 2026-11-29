@@ -1,5 +1,8 @@
 #include "spectral_container.h"
 #include "export_table.h"
+
+#include <cmath>
+#include <stdexcept>
 /*
 Ten plik źródłowy przechowuje kod z metodami do liczenia
 średniej po czasie
@@ -7,6 +10,30 @@ Ten plik źródłowy przechowuje kod z metodami do liczenia
 
 void spectral_container::averOverTime4Pols(int begin_epoch, int end_epoch)
 {
+    if (begin_epoch < 1 || end_epoch < begin_epoch ||
+        static_cast<std::size_t>(end_epoch) > spectraTableI.size())
+        throw std::invalid_argument("Invalid epoch range for time averaging.");
+
+    const int firstEpoch = begin_epoch - 1;
+    const auto channelCount = spectraTableI[firstEpoch].size();
+    if (channelCount == 0 || channelTable.size() <= static_cast<std::size_t>(firstEpoch) ||
+        velocityTable.size() <= static_cast<std::size_t>(firstEpoch) ||
+        channelTable[firstEpoch].size() != channelCount || velocityTable[firstEpoch].size() != channelCount)
+        throw std::invalid_argument("Missing channel or velocity data for the averaged spectrum.");
+
+    for (const auto* spectra : {&spectraTableI, &spectraTableV, &spectraTableLHC, &spectraTableRHC}) {
+        if (spectra->size() < static_cast<std::size_t>(end_epoch))
+            throw std::invalid_argument("Missing spectra in the selected epochs.");
+        for (int epoch = firstEpoch; epoch < end_epoch; ++epoch) {
+            if ((*spectra)[epoch].size() != channelCount)
+                throw std::invalid_argument("Selected epochs have incompatible channel counts.");
+        }
+    }
+    for (const auto* rms : {&spectraTableIERR, &spectraTableVERR, &spectraTableLHCERR, &spectraTableRHCERR}) {
+        if (rms->size() < static_cast<std::size_t>(end_epoch))
+            throw std::invalid_argument("Missing RMS values in the selected epochs.");
+    }
+
     std::vector < std::vector < double > > results;
     std::vector < double > errors;
     results.push_back(averOverTime1Pol(begin_epoch, end_epoch, spectraTableI));
@@ -25,10 +52,10 @@ void spectral_container::averOverTime4Pols(int begin_epoch, int end_epoch)
 std::vector < double > spectral_container::averOverTime1Pol(int begin_epoch, int end_epoch, std::vector < std::vector < double > > & fluxes)
 {
     // zwracany kontener
-    std::vector < double > resultingAverage((int) fluxes[0].size());
+    std::vector < double > resultingAverage((int) fluxes[begin_epoch - 1].size());
 
     // pętla - i leci tutaj po kanałach
-    for(unsigned long int i = 0; i < fluxes[0].size(); i++)
+    for(unsigned long int i = 0; i < fluxes[begin_epoch - 1].size(); i++)
     {
         resultingAverage[i] = averagedOverChannel(i, begin_epoch, end_epoch, fluxes);
     }
@@ -55,17 +82,12 @@ double spectral_container::averagedOverChannel(int channelNumber, int begin_epoc
 
 double spectral_container::averOverTime1PolErr(int begin_epoch, int end_epoch, std::vector< double > & errors)
 {
-    double sum = 0.0; // suma średniej
-    double count = 0.0; // licznik pętli, ale w double by dzielenie było łatwe
+    double sumSquares = 0.0;
+    for (int epoch = begin_epoch - 1; epoch < end_epoch; ++epoch)
+        sumSquares += errors[epoch] * errors[epoch];
 
-    for(int i = begin_epoch - 1; i < end_epoch; i++)
-    {
-        sum = sum + errors[i];
-        count = count + 1.0;
-    }
-    sum = sum / count;
-
-    return sum;
+    // RMS of an equally weighted mean with independent epoch noise.
+    return std::sqrt(sumSquares) / (end_epoch - begin_epoch + 1);
 }
 
 std::string spectral_container::getAverOverTimeFileName(int begin_epoch, int end_epoch)

@@ -1,5 +1,8 @@
 #include "heat_map_widget.h"
 
+#include <cmath>
+#include <limits>
+
 // -- konstruktor widgetu --
 // -- od razu ustala wskaźnik na kontener z danymi --
 heat_map_widget::heat_map_widget(spectral_container* dataTable) : dataTable(dataTable)
@@ -422,13 +425,13 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
         return;
     // -----------------------------
 
-    resetHeatMap();
     gradient.loadPreset(QCPColorGradient::gpJet);
+    gradient.setNanHandling(QCPColorGradient::nhTransparent);
     heatMap->setGradient(gradient);
     heatMap->setDataScaleType(QCPAxis::stLinear);
     heatMap->setTightBoundary(false);
     firstPlotDone = true;
-    updateHeatMap();
+    resetHeatMap();
 }
 
 void heat_map_widget::connectForAxis()
@@ -695,11 +698,16 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
     std::ostringstream streamObj3;
     streamObj3 << std::fixed;
     streamObj3 << std::setprecision(3);
-    if (heatMap->data()->cell(x - minObsNumber,y-minRangeVelIndex) > 1e6 )
-        streamObj3 << std::scientific;
-    streamObj3 << heatMap->data()->cell(x - minObsNumber,y-minRangeVelIndex);//poltab[x][y];
-    cocochanel_txt.append(streamObj3.str());
-    cocochanel_txt.append(string("\n"));
+    const double value = heatMap->data()->cell(x - minObsNumber, y - minRangeVelIndex);
+    if (std::isfinite(value)) {
+        if (value > 1e6)
+            streamObj3 << std::scientific;
+        streamObj3 << value;
+        cocochanel_txt.append(streamObj3.str());
+    } else {
+        cocochanel_txt.append("Unavailable");
+    }
+    cocochanel_txt.append("\n");
     cocochanel_txt.append(string("Number: "));
     cocochanel_txt.append(std::to_string(x+1));
 
@@ -742,13 +750,14 @@ void heat_map_widget::updateHeatMap()
     // zapełniamy heat mapę
     for (unsigned long int indexWX = 0; indexWX < rozmiarX; indexWX++)
     {
-        double normCoeff = (*normtab)[minObsNumber + indexWX];
-        for (unsigned long int indexWY = 0; indexWY < rozmiarY; indexWY++)
-        {
-            if(!normalizationB)
-                heatMap->data()->setCell(indexWX, indexWY, (*poltab)[minObsNumber+indexWX][minRangeVelIndex + indexWY]);
-            else
-                heatMap->data()->setCell(indexWX, indexWY, (*poltab)[minObsNumber+indexWX][minRangeVelIndex + indexWY] / normCoeff);
+        const auto epoch = minObsNumber + indexWX;
+        const double normCoeff = normalizationB ? (*normtab)[epoch] : 1.0;
+        const bool canNormalize = normCoeff != 0.0 && std::isfinite(normCoeff);
+        for (unsigned long int indexWY = 0; indexWY < rozmiarY; indexWY++) {
+            const double flux = (*poltab)[epoch][minRangeVelIndex + indexWY];
+            const double value = canNormalize ? flux / normCoeff : std::numeric_limits<double>::quiet_NaN();
+            heatMap->data()->setCell(indexWX, indexWY,
+                                     std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN());
         }
     }
     // reskalujemy widmo dynamiczne
@@ -991,7 +1000,13 @@ void heat_map_widget::makeLCS()
 
 void heat_map_widget::makeSpectrum()
 {   
-    dataTable->averOverTime4Pols(xIndex+1, xIndex+1);
+    try {
+        dataTable->averOverTime4Pols(xIndex + 1, xIndex + 1);
+    } catch (const std::exception& error) {
+        CustomMessageBox message("Spectrum export error", QString::fromUtf8(error.what()), this, darkMode);
+        message.exec();
+        return;
+    }
     string message = "";
     message = "Exported spectrum for epoch no. " + std::to_string(xIndex+1) + "\n" + "Saved to " + dataTable->getAverOverTimeFileName(xIndex+1, xIndex+1);
     CustomMessageBox ee(
@@ -1004,37 +1019,19 @@ void heat_map_widget::makeSpectrum()
 
 void heat_map_widget::setLogScale_slot()
 {
-    if(setLogScale->isChecked())
-    {
-        // bierzemy średni RMS
-        double dno = average(*getErrtab());
-        // ustalamy color mapę
-        heatMap->data()->recalculateDataBounds();
-        QCPRange zasieg(dno, heatMap->data()->dataBounds().upper);
-        colorbar->setDataRange(zasieg);
-        // zmieniamy scale type
-        heatMap->setDataScaleType(QCPAxis::stLogarithmic);
-        colorbar->setDataScaleType(QCPAxis::stLogarithmic);
-        colorbar->axis()->setTicker(QSharedPointer<QCPAxisTickerLog>(new QCPAxisTickerLog));
-        colorbarWidget->replot();
-        heatMapPlot->replot();
-        setDownPolButtons();
-    }
+    const bool logarithmic = setLogScale->isChecked();
+    const auto scale = logarithmic ? QCPAxis::stLogarithmic : QCPAxis::stLinear;
+    heatMap->setDataScaleType(scale);
+    colorbar->setDataScaleType(scale);
+    if (logarithmic)
+        colorbar->axis()->setTicker(QSharedPointer<QCPAxisTickerLog>::create());
     else
-    {
-        // -- zmieniamy na skale liniowa --
-        heatMap->setDataScaleType(QCPAxis::stLinear);
-        heatMap->setDataScaleType(QCPAxis::stLinear);
-        // -- skalujemy od 0 do max --
-        heatMap->rescaleDataRange();
-        // -- replotujemy --
-        heatMapPlot->replot();
-        setDownPolButtons();
-        colorbar->setDataRange(heatMap->dataRange());
-        //colorbar->axis()->rescale();
-        colorbar->axis()->setTicker(QSharedPointer<QCPAxisTicker>(new QCPAxisTicker));
-        colorbarWidget->replot();
-    }
+        colorbar->axis()->setTicker(QSharedPointer<QCPAxisTicker>::create());
+
+    scaleHeatMap();
+    heatMapPlot->replot();
+    colorbarWidget->replot();
+    setDownPolButtons();
 }
 
 double heat_map_widget::average(std::vector<double> table)
@@ -1049,17 +1046,19 @@ void heat_map_widget::scaleHeatMap()
 {
     heatMap->rescaleKeyAxis();
     heatMap->rescaleValueAxis();
-    if(setLogScale->isChecked())
-    {
-        double dno = average(*getErrtab());
-        heatMap->data()->recalculateDataBounds();
-        QCPRange zasieg(dno, heatMap->data()->dataBounds().upper);
-        colorbar->setDataRange(zasieg);
+    heatMap->data()->recalculateDataBounds();
+    auto bounds = heatMap->data()->dataBounds();
+    if (bounds.lower > bounds.upper)
+        return; // Every displayed cell is missing.
+
+    if (setLogScale->isChecked() && !normalizationB) {
+        const double noiseFloor = average(*getErrtab());
+        if (noiseFloor > 0.0 && noiseFloor < bounds.upper)
+            bounds.lower = noiseFloor;
     }
-    else
-    {
-        heatMap->rescaleDataRange();
-        colorbar->setDataRange(heatMap->dataRange());
+    if (QCPRange::validRange(bounds)) {
+        heatMap->setDataRange(bounds);
+        colorbar->setDataRange(bounds);
     }
 }
 

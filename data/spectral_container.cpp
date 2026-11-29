@@ -1,6 +1,7 @@
 #include "spectral_container.h"
 #include <algorithm>
 #include <numeric>
+#include <stdexcept>
 
 
 // - metoda inicjująca klasę -
@@ -1426,10 +1427,16 @@ void spectral_container::fillNormalizationCoeffsWith1()
 
 void spectral_container::setNormalizationCoeffs(int startingChan, int endingChan)
 {
-    normalizationCoeffsI.clear();
-    normalizationCoeffsV.clear();
-    normalizationCoeffsLHC.clear();
-    normalizationCoeffsRHC.clear();
+    if (startingChan < 1 || endingChan < startingChan)
+        throw std::invalid_argument("Invalid normalization channel range.");
+
+    for (const auto* spectra : {&spectraTableI, &spectraTableV, &spectraTableLHC, &spectraTableRHC}) {
+        for (const auto& epoch : *spectra) {
+            if (static_cast<std::size_t>(endingChan) > epoch.size())
+                throw std::invalid_argument("Normalization range exceeds available channels in an epoch.");
+        }
+    }
+
     normalizationCoeffsI = averagePolOverVelocity(startingChan, endingChan, spectraTableI);
     normalizationCoeffsV = averagePolOverVelocity(startingChan, endingChan, spectraTableV);
     normalizationCoeffsLHC = averagePolOverVelocity(startingChan, endingChan, spectraTableLHC);
