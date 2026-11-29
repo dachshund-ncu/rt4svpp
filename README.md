@@ -45,39 +45,19 @@ Although its data handling is tailored to the NCU radio telescope, parts of the 
 
 ### Prebuilt packages
 
-Prebuilt releases, when available, can be downloaded from the [GitHub Releases](https://github.com/dachshund-ncu/rt4svpp/releases) page.
+Download a prebuilt package for your distribution and release when one is available. [GitHub Releases](https://github.com/dachshund-ncu/rt4svpp/releases)
 
-Available package formats and supported operating systems depend on the release.
-
-### Legacy APT repository
-
-An APT repository has historically been provided for Debian/Ubuntu-based systems.
-
-Install the repository signing key:
+Install the downloaded `.deb` on Ubuntu or `.rpm` on Fedora. Run the corresponding command from the directory containing the download, substituting the actual filename for `PACKAGE`.
 
 ```bash
-curl -fsSL \
-  https://dachshund-ncu.github.io/rt4svpp_ppa/dists/stable/KEY.gpg \
-  | sudo gpg --dearmor \
-  -o /etc/apt/trusted.gpg.d/rt4svpp-keyring.gpg
+sudo apt install ./PACKAGE.deb    # Ubuntu
+sudo dnf install ./PACKAGE.rpm    # Fedora
+rt4sv++ --version
 ```
 
-Add the repository:
+### Local builds
 
-```bash
-sudo curl -fsSL \
-  -o /etc/apt/sources.list.d/rt4svpp.list \
-  https://dachshund-ncu.github.io/rt4svpp_ppa/rt4svpp.list
-```
-
-Install RT4SV++:
-
-```bash
-sudo apt update
-sudo apt install rt4svpp
-```
-
-**Note:** The legacy repository may contain older builds. Compatibility with the current Qt6-based source code is not guaranteed.
+Use Podman to build native x86-64 packages for the Ubuntu and Fedora releases listed in the [packaging guide](README-PACKAGING.md), or [build the executable from source](#building-from-source).
 
 ## Usage
 
@@ -108,7 +88,9 @@ rt4sv++ --input observations/*.fits
 
 The graphical interface can also load observation lists containing paths to spectral files.
 
-Use **Advanced → Export settings…** to choose plain text (`.txt`) or CSV (`.csv`) for data exports. CSV supports comma and semicolon separators. Plain text uses the existing fixed-width layout. **Include ISO time** adds an ISO timestamp column to light curves, integrated flux, and dynamic spectrum exports. The application saves your choices in its configuration and restores them at startup. New GUI configurations default to plain text. Headless commands keep their `.dat` output.
+Use **Advanced → Export settings…** to choose fixed-width text (`.txt`) or CSV (`.csv`) with a comma or semicolon delimiter. **Include ISO time** adds a timestamp column to velocity averages, extracted light curves, integrated flux, and dynamic spectrum exports. The application saves these settings. New GUI configurations default to fixed-width text. Headless averaging writes fixed-width `.dat` files.
+
+Open **Advanced → Help…** for keyboard shortcuts or **Advanced → About…** for the application version.
 
 ### Command-line mode
 
@@ -137,9 +119,7 @@ rt4sv++ --input FILE [FILE ...] [OPTIONS]
 | `-h`, `--help` | Display command-line help |
 | `-v`, `--version` | Display the application version |
 
-Channel and epoch ranges use **1-based indexing**.
-
-Both endpoints of a range are included.
+Channel and epoch ranges are **1-based and inclusive**. Epochs are ordered by observation time after flagged files are excluded.
 
 ### Examples
 
@@ -271,12 +251,10 @@ To generate an average spectrum:
 rt4sv++ --input sample_data/*.fits --aot all
 ```
 
-Alternatively, create an observation list:
+The bundled observation list can also be passed directly:
 
 ```bash
-cd sample_data
-ls *.fits > list_of_files
-rt4sv++ list_of_files
+rt4sv++ sample_data/lista
 ```
 
 ## Building from source
@@ -286,7 +264,7 @@ rt4sv++ list_of_files
 RT4SV++ requires:
 
 - A C++17-compatible compiler (GCC or Clang)
-- Qt6 (Widgets and GUI components)
+- Qt 6 Core, GUI, Widgets, and Print Support, with SVG support
 - qmake6
 - CCfits
 - CFITSIO
@@ -306,9 +284,9 @@ sudo apt install \
   qt6-base-dev \
   qt6-base-dev-tools \
   qmake6 \
+  libqt6svg6-dev \
   libccfits-dev \
-  libcfitsio-dev \
-  gfortran
+  libcfitsio-dev
 ```
 
 Package availability may vary depending on the distribution version and enabled repositories.
@@ -322,9 +300,9 @@ sudo dnf install \
   gcc-c++ \
   make \
   qt6-qtbase-devel \
+  qt6-qtsvg-devel \
   CCfits-devel \
-  cfitsio-devel \
-  gcc-gfortran
+  cfitsio-devel
 ```
 
 ### Compilation
@@ -336,74 +314,47 @@ git clone https://github.com/dachshund-ncu/rt4svpp.git
 cd rt4svpp
 ```
 
-Generate the Makefile using Qt6:
+Build in a separate directory:
 
 ```bash
-qmake6
+mkdir -p build/local
+(cd build/local && qmake6 ../../ui_class.pro && make -j2)
+./build/local/rt4sv++
 ```
 
-Compile:
-
-```bash
-make -j$(nproc)
-```
-
-Run:
-
-```bash
-./rt4sv++
-```
-
-The generated executable is named `rt4sv++`.
-
-### Clean rebuild
-
-After changing the project configuration or build dependencies, a clean rebuild may be necessary.
-
-```bash
-make distclean
-qmake6
-make -j$(nproc)
-```
-
-This regenerates the build configuration and prevents stale object files from being reused.
+Use a fresh build directory when changing Qt installations or compiler flags. If QCustomPlot compilation or link-time optimization exhausts available memory, reduce the number of build jobs.
 
 ## Testing
 
-The project includes unit tests for command-line argument parsing.
-
-Compile the CLI parser tests:
+Run the standalone CLI parser and numerical regression tests from the repository root. The numerical suite checks integration, time averaging, variability, and rejection of incompatible input shapes.
 
 ```bash
-mkdir -p build
+mkdir -p build/numerical-results
 
 g++ -std=c++17 -Wall -Wextra \
   -Iinterface \
   tests/test_cli.cpp \
   interface/cli.cpp \
   -o build/test_cli
-```
-
-Run the tests:
-
-```bash
 ./build/test_cli
+
+g++ -std=c++17 tests/test_numerical.cpp data/*.cpp \
+  -lCCfits -lcfitsio -o build/test_numerical
+./build/test_numerical build/numerical-results
 ```
 
-The CLI parser can also be exercised manually:
+After building the application, check help and version and process two sample FITS files. The averaging commands write their output under `build/local`.
 
 ```bash
-./rt4sv++ --help
-./rt4sv++ --version
+./build/local/rt4sv++ --help
+./build/local/rt4sv++ --version
+(cd build/local && ./rt4sv++ \
+  --input ../../sample_data/cepa_55006716_AVR.fits \
+          ../../sample_data/cepa_55008703_AVR.fits \
+  --aov 100 110 --aot all)
 ```
 
-For data-processing tests, the included sample observations can be used:
-
-```bash
-./rt4sv++ --input sample_data/*.fits --aot all
-```
-
-Automated integration tests and numerical validation of processing results are planned for future development.
+The velocity average should contain two data rows and the time average should contain 2,048.
 
 ## Project structure
 
@@ -422,12 +373,15 @@ rt4svpp/
 │   └── cli_runner.h
 ├── libs/                 # Bundled plotting library
 ├── images/               # Icons and UI resources
+├── styles/               # Qt stylesheets
+├── packaging/            # Native package build scripts
 ├── sample_data/          # Example FITS observations
 ├── tests/                # Tests
 ├── body.cpp              # Main GUI implementation
 ├── body.h
 ├── main.cpp              # Application entry point
-└── resources.qrc
+├── resources.qrc
+└── ui_class.pro          # qmake project
 ```
 
 The application separates its graphical interface from the spectral processing layer.
@@ -441,7 +395,7 @@ The `spectral_container` class provides common data-loading and processing funct
 If compilation succeeds but the executable cannot locate CCfits or CFITSIO, inspect its shared-library dependencies:
 
 ```bash
-ldd ./rt4sv++
+ldd ./build/local/rt4sv++
 ```
 
 Libraries installed manually under `/usr/local/lib` or `/usr/local/lib64` may require additional dynamic linker configuration.
@@ -472,21 +426,6 @@ Paths inside observation lists are resolved relative to the list file directory.
 
 Make sure RT4SV++ has permission to read the input observations and write results into the current working directory.
 
-## Development and releases
-
-The project is under active development.
-
-Planned improvements include:
-
-- Continuous integration using GitHub Actions
-- Automated builds and GitHub Releases
-- Linux distribution packages (`.deb` and `.rpm`)
-- Additional cross-platform builds
-- Expanded unit and integration tests
-- Improved packaging and dependency handling
-
-For existing published versions, see [GitHub Releases](https://github.com/dachshund-ncu/rt4svpp/releases).
-
 ## License
 
 See [LICENSE.md](LICENSE.md) for licensing information.
@@ -501,5 +440,3 @@ The application uses the following external libraries:
 - [QCustomPlot](https://www.qcustomplot.com/)
 - [CCfits](https://heasarc.gsfc.nasa.gov/fitsio/CCfits/)
 - [CFITSIO](https://heasarc.gsfc.nasa.gov/docs/software/fitsio/fitsio.html)
-
-Earlier releases (before version 1.35) used [linuxdeployqt](https://github.com/probonopd/linuxdeployqt) for deployment.

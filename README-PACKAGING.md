@@ -1,6 +1,6 @@
 # Native RT4SV++ packages with Podman
 
-Place `packaging/` at the root of your RT4SV++ repository, alongside `ui_class.pro`.
+Run the commands in this guide from the RT4SV++ repository root on an x86-64 host with Podman installed.
 
 ## Prerequisites (on Fedora)
 
@@ -13,7 +13,6 @@ No local Qt, CCfits, CFITSIO or compiler installation is needed for these builds
 ## Build
 
 ```bash
-chmod +x packaging/*.sh
 ./packaging/build.sh ubuntu 22.04
 ./packaging/build.sh ubuntu 24.04
 ./packaging/build.sh ubuntu 26.04
@@ -27,52 +26,48 @@ To build all targets sequentially:
 ./packaging/build.sh all
 ```
 
-To set the application version:
+The package version defaults to `1.49`. Set `RT4SVPP_VERSION` to override it with a numeric, dot-separated version. The executable gets its version from `main.cpp`, so update it there when preparing a release.
 
 ```bash
-RT4SVPP_VERSION=1.48 ./packaging/build.sh ubuntu 24.04
+RT4SVPP_VERSION=1.49.1 ./packaging/build.sh ubuntu 24.04
 ```
 
-Builds take a snapshot of the current working tree (including uncommitted changes) into the container; they never edit the host source tree. Finished files are in `dist/`.
+Builds copy the current working tree, including uncommitted changes, from a read-only mount into the container. Packages are written to `dist/`.
 
 ## Install and test
 
-Ubuntu, matching .deb:
+Install the package built for the target distribution and release. This example uses Ubuntu 24.04.
 
 ```bash
-sudo apt install ./dist/rt4svpp_1.48-1_ubuntu24.04_amd64.deb
+sudo apt install ./dist/rt4svpp_1.49-1_ubuntu24.04_amd64.deb
 rt4sv++ --version
 ```
 
-Fedora, matching .rpm (actual filename includes `.fc44` or `.fc45`):
+For Fedora 44, use the corresponding RPM. Fedora 45 builds use the `.fc45` suffix.
 
 ```bash
-sudo dnf install ./dist/rt4svpp-1.48-1.fc44.x86_64.rpm
+sudo dnf install ./dist/rt4svpp-1.49-1.fc44.x86_64.rpm
 rt4sv++ --version
 ```
 
-For both, also run an actual FITS processing smoke test and verify GUI on the target OS:
+On the target OS, open RT4SV++ from the desktop launcher and run a FITS smoke test from the repository root. This command puts the output in `build/package-smoke`.
 
 ```bash
-rt4sv++ --input sample_data/*.fits --aot all
+mkdir -p build/package-smoke
+(cd build/package-smoke && rt4sv++ \
+  --input ../../sample_data/cepa_55006716_AVR.fits \
+          ../../sample_data/cepa_55008703_AVR.fits \
+  --aot all)
 ```
 
 ## What the packages contain
 
 - `/usr/bin/rt4sv++`
 - `/usr/share/applications/rt4svpp.desktop`
+- The Deathstaradder application icon under `/usr/share/icons/hicolor/`
 
-The `.deb` declares dependencies calculated by `dpkg-shlibdeps`; the `.rpm` relies on automatic ELF dependency extraction. System Qt6, CCfits and CFITSIO are installed by APT/DNF. These are **not** static/self-contained binaries.
+The build selects a Deathstaradder SVG or PNG from the source tree. Set `RT4SVPP_ICON` to a path relative to the repository root to select a specific asset.
 
-The `--version` and `--help` smoke checks are run in the build container. Package installation and GUI tests on a clean VM are **still required** before release.
+The DEB uses `dpkg-shlibdeps` to calculate shared-library dependencies. The RPM uses automatic ELF dependency extraction. APT and DNF install the system libraries, including Qt 6, CCfits, and CFITSIO, as needed.
 
-## Important caveats
-
-- First version targets `x86_64` only.
-- `RT4SVPP_VERSION` must use an RPM-compatible numeric version (e.g. `1.48`, `1.48.1`).
-- Separate packages should be installed on their corresponding distribution release. The packaging scripts do not publish to GitHub.
-- RPM `License` is GPL-3.0-or-later, reflecting the binary distribution terms in `LICENSE.md` (the QCustomPlot components are GPL).
-- `Exec=rt4sv++ %F` GUI desktop entry supports passing paths; replace generic icon with the actual project icon later.
-- Ubuntu 22.04 uses Qt 6.2; building against it is a useful compatibility test, not a guarantee the current code supports it.
-
-Add `/dist/` to `.gitignore`.
+The build container checks `--version` and `--help`. Before a release, verify installation and GUI startup on a clean system for each target.
