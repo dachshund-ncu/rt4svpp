@@ -37,6 +37,31 @@ constexpr auto exportFormatKey = "Export/format";
 constexpr auto csvSeparatorKey = "Export/csvSeparator";
 constexpr auto includeIsoTimeKey = "Export/includeIsoTime";
 
+void showInformationDialog(QDialog& dialog, QFormLayout& layout, bool darkMode,
+                           int verticalSpacing = 10)
+{
+    const auto& popupStyle = darkMode ? customPopupWidget::defaultDarkStyleSheet
+                                    : customPopupWidget::defaultLightStyleSheet;
+    dialog.setStyleSheet(popupStyle + QStringLiteral(
+        "QLabel { color: %1; }"
+        "QPushButton { min-width: 72px; text-align: center; }"
+        "QPushButton:focus { border: 1px solid #C2185B; }"
+    ).arg(darkMode ? "#FFFFFF" : "#000000"));
+
+    QPalette palette = dialog.palette();
+    palette.setColor(QPalette::Link, QColor(darkMode ? "#8CC9FF" : "#005A9C"));
+    dialog.setPalette(palette);
+
+    layout.setContentsMargins(20, 20, 20, 20);
+    layout.setHorizontalSpacing(16);
+    layout.setVerticalSpacing(verticalSpacing);
+    layout.setLabelAlignment(Qt::AlignLeft);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout.addRow(buttons);
+    dialog.exec();
+}
+
 void saveBooleanPreference(const QString& key, bool value)
 {
     QSettings settings("NCU", "RT4SV++");
@@ -524,6 +549,9 @@ void body::makeActions()
     connect(exportSettingsAction, &QAction::triggered, this, &body::showExportSettings);
     advancedM->addSeparator();
     advancedM->addAction(setRmsChannelsA);
+    advancedM->addSeparator();
+    advancedM->addAction(tr("Help…"), this, &body::showShortcutHelp);
+    advancedM->addAction(tr("About…"), this, &body::showAbout);
     // -----------------------
     showIonDS->setText("Show I on dynamic spectrum");
     showVonDS->setText("Show V on dynamic spectrum");
@@ -743,6 +771,72 @@ void body::connectSomeButtons()
 
     QObject::connect(dynspecWidget->setLogScale, SIGNAL(clicked()), this, SLOT(setLogScaleSlot()));
     QObject::connect(dynspecWidget->rotateAllPols, SIGNAL(clicked()), this, SLOT(setIVLRAction()));
+}
+
+void body::showShortcutHelp()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Help — Keyboard shortcuts"));
+    QFormLayout layout(&dialog);
+
+    const auto addHeading = [&](const QString& title) {
+        auto* label = new QLabel(title, &dialog);
+        QFont font = label->font();
+        font.setBold(true);
+        label->setFont(font);
+        layout.addRow(label);
+    };
+    const auto addShortcut = [&](const QKeySequence& key, const QString& description) {
+        layout.addRow(key.toString(QKeySequence::NativeText), new QLabel(description, &dialog));
+    };
+
+    addHeading(tr("Dynamic spectrum"));
+    addShortcut(dynspecWidget->prevEpochKey->key(), tr("Select the previous epoch"));
+    addShortcut(dynspecWidget->nextEpochKey->key(), tr("Select the next epoch"));
+    addShortcut(dynspecWidget->prevChanKey->key(), tr("Select the previous channel"));
+    addShortcut(dynspecWidget->nextChanKey->key(), tr("Select the next channel"));
+    addShortcut(dynspecWidget->xDownBorder_shrt->key(), tr("Set the first epoch to the selection"));
+    addShortcut(dynspecWidget->xUpBorder_shrt->key(), tr("Set the last epoch to the selection"));
+    addShortcut(dynspecWidget->yDownBorder_shrt->key(), tr("Set the lower velocity limit to the selection"));
+    addShortcut(dynspecWidget->yUpBorder_shrt->key(), tr("Set the upper velocity limit to the selection"));
+    addShortcut(dynspecWidget->heatMapReset->key(), tr("Reset the heat map range"));
+
+    addHeading(tr("Observation properties"));
+    addShortcut(QKeySequence::Copy, tr("Copy selected cells"));
+
+    showInformationDialog(dialog, layout, dark_mode_enabled);
+}
+
+void body::showAbout()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("About RT4SV++"));
+    QFormLayout layout(&dialog);
+
+    auto* description = new QLabel(tr(
+        "RT4SV++ (Radio Telescope Spectra Visualizer) visualizes and analyzes "
+        "radio spectra from the 32 m radio telescope operated by the Institute of Astronomy "
+        "at Nicolaus Copernicus University in Toruń, Poland."), &dialog);
+    description->setWordWrap(true);
+    layout.addRow(description);
+
+    layout.addRow(tr("Version"), new QLabel(QCoreApplication::applicationVersion(), &dialog));
+    layout.addRow(tr("Author"), new QLabel(QStringLiteral("Michał Durjasz"), &dialog));
+
+    const auto addLink = [&](const QString& title, const QString& address, const QString& text) {
+        auto* link = new QLabel(&dialog);
+        link->setTextFormat(Qt::RichText);
+        link->setText(QStringLiteral("<a href=\"%1\">%2</a>").arg(address, text));
+        link->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+        link->setOpenExternalLinks(true);
+        layout.addRow(title, link);
+    };
+    const auto email = QStringLiteral("michaldurjasz@gmail.com");
+    addLink(tr("Contact"), QStringLiteral("mailto:") + email, email);
+    addLink(tr("Project"), QStringLiteral("https://github.com/dachshund-ncu/rt4svpp"),
+            QStringLiteral("github.com/dachshund-ncu/rt4svpp"));
+
+    showInformationDialog(dialog, layout, dark_mode_enabled, 16);
 }
 
 void body::showExportSettings()

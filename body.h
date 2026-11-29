@@ -241,6 +241,8 @@ public:
 
 private:
     void showExportSettings();
+    void showShortcutHelp();
+    void showAbout();
     bool checkIfFits(const char * filename);
     void setCheckedProperButtons();
     void customizeApperance();

@@ -1,6 +1,7 @@
 
 #include <QApplication>
 #include <QIcon>
+#include <QLocale>
 
 #include <CCfits/CCfits>
 
@@ -12,7 +13,7 @@
 #include "interface/cli.h"
 #include "interface/cli_runner.h"
 
-#define RT4SV_VERSION "1.48"
+#define RT4SV_VERSION "1.49"
 
 int main(int argc, char* argv[])
 {
@@ -60,7 +61,13 @@ int main(int argc, char* argv[])
     Q_INIT_RESOURCE(resources);
     CCfits::FITS::setVerboseMode(false);
 
+    // Desktop theme plugins can translate standard buttons using LANGUAGE.
+    qputenv("LANGUAGE", "en");
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+
     QApplication app(argc, argv);
+    app.setApplicationVersion(QStringLiteral(RT4SV_VERSION));
 
     app.setWindowIcon(
         QIcon(":/images/deathstaradder.svg")
