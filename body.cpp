@@ -28,6 +28,16 @@
 #include <QDebug>
 
 namespace {
+void saveBooleanPreference(const QString& key, bool value)
+{
+    QSettings settings("NCU", "RT4SV++");
+    settings.setValue(key, value);
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        qWarning() << "Cannot save preference:" << key
+                   << settings.fileName() << "status:" << settings.status();
+}
+
 class WindowGeometrySaver final : public QObject
 {
 public:
@@ -219,7 +229,13 @@ body::body(
         }
     }
 
-    set_dark_mode(true);
+    QSettings settings("NCU", "RT4SV++");
+    const bool includeIsoTime = settings.value(
+        "Export/includeIsoTime", left_hand_list->IsotimeInclude->isChecked()
+    ).toBool();
+    left_hand_list->IsotimeInclude->setChecked(includeIsoTime);
+    isoTimeA->setChecked(includeIsoTime);
+    set_dark_mode(settings.value("Appearance/darkMode", true).toBool());
     window.setVisible(true);
 
     // -- Adaptive window geometry (logical pixels) --
@@ -236,7 +252,6 @@ body::body(
 
     setMinimumSize(qMin(1024, usableWidth), qMin(600, usableHeight));
 
-    QSettings settings("NCU", "RT4SV++");
     const QByteArray savedGeometry =
         settings.value("MainWindow/geometry").toByteArray();
 
@@ -731,11 +746,15 @@ void body::connectSomeButtons()
 */
 void body::isoTimeWrapper()
 {
-    isoTimeA->setChecked(left_hand_list->IsotimeInclude->isChecked());
+    const bool enabled = left_hand_list->IsotimeInclude->isChecked();
+    isoTimeA->setChecked(enabled);
+    saveBooleanPreference("Export/includeIsoTime", enabled);
 }
 void body::isoTimeWrapperAction()
 {
-    left_hand_list->IsotimeInclude->setChecked(isoTimeA->isChecked());
+    const bool enabled = isoTimeA->isChecked();
+    left_hand_list->IsotimeInclude->setChecked(enabled);
+    saveBooleanPreference("Export/includeIsoTime", enabled);
 }
 
 
@@ -1635,19 +1654,20 @@ void body::close_rms_section_slot()
 
 void body::darkModeSlot()
 {
-    dark_mode_enabled = !dark_mode_enabled;
-    set_dark_mode(dark_mode_enabled);
-    darthModeA->setChecked(dark_mode_enabled);
+    set_dark_mode(left_hand_list->DarthMode->isChecked());
+    saveBooleanPreference("Appearance/darkMode", dark_mode_enabled);
 }
 void body::darkModeAction()
 {
-    dark_mode_enabled = !dark_mode_enabled;
-    set_dark_mode(dark_mode_enabled);
-    left_hand_list->DarthMode->setChecked(dark_mode_enabled);
+    set_dark_mode(darthModeA->isChecked());
+    saveBooleanPreference("Appearance/darkMode", dark_mode_enabled);
 }
 
 void body::set_dark_mode(bool mode)
 {
+    dark_mode_enabled = mode;
+    darthModeA->setChecked(mode);
+    left_hand_list->DarthMode->setChecked(mode);
     this->darthMode(mode);
     dynspecWidget->darthMode(mode);
     ssWidget->darthMode(mode);
