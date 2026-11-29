@@ -65,7 +65,9 @@ RESOURCES += \
     resources.qrc
 
 unix:!macx {
-    LIBS += -lCCfits -lcfitsio
+    CONFIG += link_pkgconfig
+    PKGCONFIG += cfitsio
+    LIBS += -lCCfits
 
     target.path = /usr/bin
     INSTALLS += target

@@ -1,4 +1,4 @@
-// Build with: g++ -std=c++17 tests/test_observations.cpp data/*.cpp -lCCfits -lcfitsio -o build/test_observations
+// Build with: g++ -std=c++17 tests/test_observations.cpp data/*.cpp -lCCfits $(pkg-config --cflags --libs cfitsio) -o build/test_observations
 #include "../data/export_table.h"
 #include "../data/spectral_container.h"
 

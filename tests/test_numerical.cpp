@@ -1,4 +1,4 @@
-// Build with: g++ -std=c++17 tests/test_numerical.cpp data/*.cpp -lCCfits -lcfitsio -o build/test_numerical
+// Build with: g++ -std=c++17 tests/test_numerical.cpp data/*.cpp -lCCfits $(pkg-config --cflags --libs cfitsio) -o build/test_numerical
 #include "../data/spectral_container.h"
 
 #include <cmath>

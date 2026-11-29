@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/dist"
-VERSION="${RT4SVPP_VERSION:-1.49}"
+VERSION="${RT4SVPP_VERSION:-1.51}"
 
 usage() {
   cat <<'HELP'
@@ -15,7 +15,7 @@ Usage:
   ./packaging/build.sh fedora 45
   ./packaging/build.sh all
 
-Optional: RT4SVPP_VERSION=1.48 ./packaging/build.sh ubuntu 24.04
+Optional: RT4SVPP_VERSION=1.51 ./packaging/build.sh ubuntu 24.04
 Outputs: dist/*.deb and dist/*.rpm
 HELP
 }

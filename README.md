@@ -281,6 +281,7 @@ Install development dependencies:
 sudo apt update
 sudo apt install \
   build-essential \
+  pkg-config \
   qt6-base-dev \
   qt6-base-dev-tools \
   qmake6 \
@@ -299,6 +300,7 @@ Install the required development tools and libraries:
 sudo dnf install \
   gcc-c++ \
   make \
+  pkgconf-pkg-config \
   qt6-qtbase-devel \
   qt6-qtsvg-devel \
   CCfits-devel \
@@ -339,7 +341,7 @@ g++ -std=c++17 -Wall -Wextra \
 ./build/test_cli
 
 g++ -std=c++17 tests/test_numerical.cpp data/*.cpp \
-  -lCCfits -lcfitsio -o build/test_numerical
+  -lCCfits $(pkg-config --cflags --libs cfitsio) -o build/test_numerical
 ./build/test_numerical build/numerical-results
 ```
 

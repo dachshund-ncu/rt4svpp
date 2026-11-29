@@ -9,12 +9,12 @@ if [[ "$RT4SVPP_DISTRO" == ubuntu ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
   apt-get install -y --no-install-recommends \
-    build-essential gfortran make tar file \
+    build-essential gfortran make tar file pkg-config \
     qt6-base-dev qt6-base-dev-tools qmake6 libqt6svg6-dev \
     libccfits-dev libcfitsio-dev dpkg-dev libgl-dev
 elif [[ "$RT4SVPP_DISTRO" == fedora ]]; then
   dnf install -y \
-    gcc-c++ gcc-gfortran make tar gzip file findutils \
+    gcc-c++ gcc-gfortran make tar gzip file findutils pkgconf-pkg-config \
     qt6-qtbase-devel qt6-qtsvg-devel \
     CCfits-devel cfitsio-devel rpm-build
 else

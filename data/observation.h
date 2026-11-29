@@ -7,7 +7,8 @@
 #include <vector>
 
 enum class ObservationFormat { Fits, Avr };
-enum Polarization : std::size_t { StokesI, StokesV, Lhc, Rhc };
+// Qt 6.2 streams this signal argument through its unsigned int overload.
+enum Polarization : unsigned int { StokesI, StokesV, Lhc, Rhc };
 inline constexpr std::size_t polarizationCount = 4;
 inline constexpr std::size_t maskedEdgeChannels = 24;
 

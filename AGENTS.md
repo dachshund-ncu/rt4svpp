@@ -80,9 +80,9 @@ Run the standalone tests from the repository root. The parser test uses only the
 mkdir -p build/numerical-results
 g++ -std=c++17 -Wall -Wextra -Iinterface tests/test_cli.cpp interface/cli.cpp -o build/test_cli
 ./build/test_cli
-g++ -std=c++17 tests/test_numerical.cpp data/*.cpp -lCCfits -lcfitsio -o build/test_numerical
+g++ -std=c++17 tests/test_numerical.cpp data/*.cpp -lCCfits $(pkg-config --cflags --libs cfitsio) -o build/test_numerical
 ./build/test_numerical build/numerical-results
-g++ -std=c++17 -Wall -Wextra tests/test_observations.cpp data/*.cpp -lCCfits -lcfitsio -o build/test_observations
+g++ -std=c++17 -Wall -Wextra tests/test_observations.cpp data/*.cpp -lCCfits $(pkg-config --cflags --libs cfitsio) -o build/test_observations
 ./build/test_observations sample_data build/observation-results
 ```
 
