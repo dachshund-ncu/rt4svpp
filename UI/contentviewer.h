@@ -1,24 +1,26 @@
 #ifndef CONTENTVIEWER_H
 #define CONTENTVIEWER_H
 
-#include <QWidget>
+#include <QTableWidget>
 #include <QVBoxLayout>
-#include <QLabel>
 #include <string>
 #include <UI/custom_ui_elements.h>
 
 class contentViewer : public customPopupWidget
 {
 public:
-    contentViewer(customWidget * parent = nullptr);
-    // methods
-    void setContent( std::string text );
+    contentViewer(customWidget* parent = nullptr);
+    void setContent(std::string text, const std::string& fileName = {});
     void show();
+    void setDarkModeW();
+    void setLightModeW();
+
 private:
-    // methods
     void initializeLayout();
-    QVBoxLayout * layout = new QVBoxLayout(this);
-    QLabel * label = new QLabel(this);
+    void copySelection();
+    void applyTableTheme(bool dark);
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    QTableWidget* table = new QTableWidget(this);
 };
 
 #endif // CONTENTVIEWER_H

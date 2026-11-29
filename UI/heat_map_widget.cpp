@@ -533,7 +533,10 @@ void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
     // setujemy do zmiennych globalnych co jest kliknięte
     xIndex = x;
     yIndex = y;
-    cv->setContent(dataTable->obsProtperties[xIndex]);
+    cv->setContent(
+        dataTable->obsProtperties[xIndex],
+        dataTable->fileNamesTab[xIndex]
+    );
 }
 
 // metody pomocnicze do klikałke

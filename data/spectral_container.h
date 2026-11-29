@@ -186,7 +186,8 @@ private:
             std::string isotime,
             std::string ra,
             std::string dec,
-            std::string molecule
+            std::string molecule,
+            std::string filename
             );
     std::string constructRASTR(double rah, double ram, double ras);
     std::string constructDECSTR(double decd, double decm, double decs);
@@ -197,8 +198,17 @@ private:
         const ProgressCallback& progress
     );
     void loadSingleSpectrumFromFile(std::string spectrumFileName);     // wielokrotnie wzywana metoda, w argumencie ma absolutną ścieżkę do pojedynczego pliku
-    void loadSingleSpectrum(std::ifstream & file, int index_of_file);    // metoda wczytywania pliku AVR
-    void loadSingleSpectrum(CCfits::FITS & file, int index_of_file);    // metoda wczytywania pliku FITS
+    void loadSingleSpectrum(
+        std::ifstream& file,
+        int index_of_file,
+        const std::string& filename
+    );
+
+    void loadSingleSpectrum(
+        CCfits::FITS& file,
+        int index_of_file,
+        const std::string& filename
+    );
     int lengthOfTheListFile(std::ifstream & lstfile);
     void bubbleSortEpochs();    // sortowanie bąbelkowe epokami
     void sortEpochs();    // sortowanie po prostu

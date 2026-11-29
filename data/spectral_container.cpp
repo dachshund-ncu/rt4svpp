@@ -148,34 +148,39 @@ void spectral_container::loadFiles(
 
 
 // - metoda czytająca pojedynczy plik z listy -
-void spectral_container::loadSingleSpectrumFromFile(std::string spectrumFileName)
+void spectral_container::loadSingleSpectrumFromFile(
+    std::string spectrumFileName)
 {
-    // failsafe na pustą linię
-    if (spectrumFileName == "")
+    if (spectrumFileName.empty())
         return;
 
-    // tutaj rozpoczyna się czytanie pojedynczego pliku
-    // pies to plik AVR, brak psa - FITS
+    const std::string fullPath =
+        std::filesystem::absolute(spectrumFileName)
+            .lexically_normal()
+            .string();
+
     int index = fileNamesTab.size() + 1;
-    if (isPies(spectrumFileName))
+
+    if (isPies(fullPath))
     {
         std::ifstream pies;
-        pies.open(spectrumFileName.c_str());
-        loadSingleSpectrum(pies, index);
+        pies.open(fullPath.c_str());
+        loadSingleSpectrum(pies, index, fullPath);
         pies.close();
     }
     else
     {
-        CCfits::FITS niePies(spectrumFileName, CCfits::Read);
-        loadSingleSpectrum(niePies, index);
+        CCfits::FITS niePies(fullPath, CCfits::Read);
+        loadSingleSpectrum(niePies, index, fullPath);
     }
 
-    // dodatkowo dodajemy do listy plików nazwę
-    fileNamesTab.push_back(spectrumFileName);
-
+    fileNamesTab.push_back(fullPath);
 }
 
-void spectral_container::loadSingleSpectrum(std::ifstream &file, int index_of_file)
+void spectral_container::loadSingleSpectrum(
+    std::ifstream& file,
+    int index_of_file,
+    const std::string& filename)
 {
     // tworzymy tablicę stringów
     // każdy jej element będzie przechowywał jedną linię w pliku
@@ -345,7 +350,29 @@ void spectral_container::loadSingleSpectrum(std::ifstream &file, int index_of_fi
     tsysTable.push_back(tsystmp);
     fileTypesTab.push_back(false);
     AVRHeaders.push_back(getHeaderFromAVRFile(linesInFile));
-    obsProtperties.push_back(getAllHeaderInformation(vlsr, freq - wst / 2.0, freq + wst / 2.0, wst, 2000, n_chans, freq, az, z, tsystmp, 0.0, 0.0, 0.0, srcname, isotime, raStr, decStr, "--------"));
+    obsProtperties.push_back(
+        getAllHeaderInformation(
+            vlsr,
+            freq - wst / 2.0,
+            freq + wst / 2.0,
+            wst,
+            2000,
+            n_chans,
+            freq,
+            az,
+            z,
+            tsystmp,
+            0.0,
+            0.0,
+            0.0,
+            srcname,
+            isotime,
+            raStr,
+            decStr,
+            "--------",
+            filename
+        )
+    );
     // srcname
     nameOfSource = srcname;
 
@@ -354,7 +381,10 @@ void spectral_container::loadSingleSpectrum(std::ifstream &file, int index_of_fi
 
 }
 
-void spectral_container::loadSingleSpectrum(CCfits::FITS & file, int index_of_file)
+void spectral_container::loadSingleSpectrum(
+    CCfits::FITS& file,
+    int index_of_file,
+    const std::string& filename)
 {
     // deklarujemy tymczasowe zmienne w stacku
     // zostaną zniszczone po wykonaniu funkcji, więc nie musimy się o nie martwić
@@ -649,7 +679,29 @@ void spectral_container::loadSingleSpectrum(CCfits::FITS & file, int index_of_fi
     tsysTable.push_back(tsys);
     fileTypesTab.push_back(true);
     AVRHeaders.push_back("");
-    obsProtperties.push_back(getAllHeaderInformation(vlsr, freq_beg, freq_end, freq_rang, equinox, nchans, restfreq, az, z, tsys, dopp_vsu, dopp_vob, dopp_vto, sourcename, isotime, ra, dec, molecule));
+    obsProtperties.push_back(
+        getAllHeaderInformation(
+            vlsr,
+            freq_beg,
+            freq_end,
+            freq_rang,
+            equinox,
+            nchans,
+            restfreq,
+            az,
+            z,
+            tsys,
+            dopp_vsu,
+            dopp_vob,
+            dopp_vto,
+            sourcename,
+            isotime,
+            ra,
+            dec,
+            molecule,
+            filename
+        )
+    );
     // nazwa źródła
     nameOfSource = sourcename;
 
@@ -822,6 +874,7 @@ void spectral_container::clearAllTables()
     normalizationCoeffsV.clear();
     normalizationCoeffsLHC.clear();
     normalizationCoeffsRHC.clear();
+    obsProtperties.clear();
 }
 
 // - sprawdza, czy wybrano psa -
@@ -1383,12 +1436,31 @@ void spectral_container::setNormalizationCoeffs(int startingChan, int endingChan
     normalizationCoeffsRHC = averagePolOverVelocity(startingChan, endingChan, spectraTableRHC);
 }
 
-std::string spectral_container::getAllHeaderInformation(double vlsr, double freq_beg, double freq_end, double freq_rang, double equinox, double nchans, double restfreq, double az, double z, double tsys, double dopp_vsu, double dopp_vob, double dopp_vto, std::string sourcename, std::string isotime, std::string ra, std::string dec, std::string molecule)
-{
+std::string spectral_container::getAllHeaderInformation(
+    double vlsr, 
+    double freq_beg, 
+    double freq_end, 
+    double freq_rang, 
+    double equinox, 
+    double nchans, 
+    double restfreq, 
+    double az, 
+    double z, 
+    double tsys, 
+    double dopp_vsu, 
+    double dopp_vob, 
+    double dopp_vto, 
+    std::string sourcename, 
+    std::string isotime, 
+    std::string ra, 
+    std::string dec, 
+    std::string molecule,
+    std::string filename) {
     /*
      * Returns a string, that represents a header of the FITS file
      */
     std::string returnedStr = "";
+    returnedStr += "FILE NAME = " + std::filesystem::path(filename).filename().string() + "\n";
     returnedStr += "OBJECT = " + sourcename + "\n";
     returnedStr += "EQUINOX = " + std::to_string(equinox) + "\n";
     returnedStr += "SRC_RA = " + ra + "\n";
