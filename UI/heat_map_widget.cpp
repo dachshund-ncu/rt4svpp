@@ -1,11 +1,13 @@
 #include "heat_map_widget.h"
 #include <iomanip>
 #include <sstream>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QStyle>
 #include <QToolButton>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -94,6 +96,65 @@ private:
 
     QList<QLayoutItem*> groups;
 };
+
+QCPRange visibleColorRange(QCPColorMapData& data, const QCPRange& keys,
+                           const QCPRange& values, const spectral_container& dataset,
+                           std::size_t firstEpoch, Polarization polarization, bool normalized,
+                           bool logarithmic)
+{
+    const auto fallback = logarithmic ? QCPRange(0.1, 1.0) : QCPRange(0.0, 1.0);
+    const auto keyRange = data.keyRange();
+    const auto valueRange = data.valueRange();
+    const double halfKey = data.keySize() > 1 ? keyRange.size() / (2.0 * (data.keySize() - 1)) : 0.0;
+    const double halfValue = data.valueSize() > 1 ? valueRange.size() / (2.0 * (data.valueSize() - 1)) : 0.0;
+    if (keys.upper < keyRange.lower - halfKey || keys.lower > keyRange.upper + halfKey ||
+        values.upper < valueRange.lower - halfValue || values.lower > valueRange.upper + halfValue)
+        return fallback;
+
+    int firstKey, lastKey, firstValue, lastValue;
+    data.coordToCell(std::clamp(keys.lower, keyRange.lower, keyRange.upper),
+                     std::clamp(values.lower, valueRange.lower, valueRange.upper), &firstKey, &firstValue);
+    data.coordToCell(std::clamp(keys.upper, keyRange.lower, keyRange.upper),
+                     std::clamp(values.upper, valueRange.lower, valueRange.upper), &lastKey, &lastValue);
+    long double sumRms = 0.0;
+    std::size_t rmsCount = 0;
+    for (int column = firstKey; column <= lastKey; ++column) {
+        const auto& epoch = dataset.observation(firstEpoch + column);
+        const double divisor = normalized ? std::abs(epoch.normalization[polarization]) : 1.0;
+        if (divisor > 0.0 && std::isfinite(divisor)) {
+            sumRms += static_cast<long double>(epoch.rms[polarization]) / divisor;
+            ++rmsCount;
+        }
+    }
+    double lower = rmsCount ? static_cast<double>(3.0L * sumRms / rmsCount) : 0.0;
+
+    std::vector<double> samples;
+    samples.reserve(static_cast<std::size_t>(lastKey - firstKey + 1) * (lastValue - firstValue + 1));
+    for (int row = firstValue; row <= lastValue; ++row) {
+        for (int column = firstKey; column <= lastKey; ++column) {
+            const double flux = data.cell(column, row);
+            if (std::isfinite(flux))
+                samples.push_back(flux);
+        }
+    }
+    if (samples.empty())
+        return fallback;
+
+    // Nearest-rank 99.9th percentile: ceil(0.999 * N) - 1.
+    const auto percentile = samples.end() - 1 - samples.size() / 1000;
+    std::nth_element(samples.begin(), percentile, samples.end());
+    double upper = *percentile;
+
+    // A log axis requires a positive floor, even for observations with zero RMS.
+    if (logarithmic && lower == 0.0)
+        lower = upper > 0.0 ? std::max(upper * 1e-3, QCPRange::minRange) : fallback.lower;
+
+    // Keep the noise floor when the upper percentile is at or below it.
+    if (upper <= lower)
+        upper = lower + std::max(lower * 0.1, 1e-12);
+
+    return QCPRange::validRange(lower, upper) ? QCPRange(lower, upper) : fallback;
+}
 
 QIcon spectrumIcon(const QString& path, const QColor& color)
 {
@@ -284,27 +345,24 @@ void heat_map_widget::managePlottables()
     colorbarWidget->setInteractions(QCP::iRangeDrag|QCP::iRangeZoom);
     heatMap->setColorScale(colorbar);
     // ---------------
-    heatMapPlot->addLayer("linex");
-    heatMapPlot->addLayer("liney");
-    heatMapPlot->addLayer("pixmap");
-    heatMapPlot->addLayer("prectangle");
-    heatMapPlot->addLayer("flags");
-    // --
-    heatMap->setLayer("pixmap");
-    x_axis_line->setLayer("linex");
-    y_axis_line->setLayer("liney");
-    rectangle->setLayer("prectangle");
-    heatMapPlot->moveLayer(x_axis_line->layer(), heatMap->layer(), QCustomPlot::limAbove );
-    heatMapPlot->moveLayer(y_axis_line->layer(), heatMap->layer(), QCustomPlot::limAbove );
-    heatMapPlot->moveLayer(rectangle ->layer(), heatMap->layer(), QCustomPlot::limAbove );
-    // ----------------
-    // nudne rzeczy w plotach
-    heatMapPlot->axisRect()->setupFullAxesBox(false);
+    heatMapPlot->addLayer("spectrumMap");
+    heatMapPlot->addLayer("crosshair");
+    heatMapPlot->layer("crosshair")->setMode(QCPLayer::lmBuffered);
+    heatMap->setLayer("spectrumMap");
+    x_axis_line->setLayer("crosshair");
+    y_axis_line->setLayer("crosshair");
+    rectangle->setLayer("crosshair");
+
+    heatMapPlot->axisRect()->setupFullAxesBox(true);
+    heatMapPlot->setInteractions(QCP::iRangeZoom);
+    heatMapPlot->axisRect()->setRangeZoom(Qt::Horizontal | Qt::Vertical);
+    heatMapPlot->setContextMenuPolicy(Qt::CustomContextMenu);
     heatMapPlot->xAxis->setLabel("Observation number");
     heatMapPlot->yAxis->setLabel("Vel");
     heatMap->setInterpolate(false);
-    heatMap->setTightBoundary(true);
+    heatMap->setTightBoundary(false);
     heatMapPlot->setCursor(QCursor(Qt::CrossCursor));
+    setColorGradient(QCPColorGradient::gpJet);
     // ----------------
 
     // dane
@@ -399,11 +457,6 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
         return;
     // -----------------------------
 
-    gradient.loadPreset(QCPColorGradient::gpJet);
-    gradient.setNanHandling(QCPColorGradient::nhTransparent);
-    heatMap->setGradient(gradient);
-    heatMap->setDataScaleType(QCPAxis::stLinear);
-    heatMap->setTightBoundary(false);
     firstPlotDone = true;
     resetHeatMap();
 }
@@ -416,13 +469,16 @@ void heat_map_widget::connectForAxis()
     // lcs
     connect(lcsPlot->xAxis, SIGNAL(rangeChanged(QCPRange)), lcsPlot->xAxis2, SLOT(setRange(QCPRange)));
     connect(lcsPlot->yAxis, SIGNAL(rangeChanged(QCPRange)), lcsPlot->yAxis2, SLOT(setRange(QCPRange)));
-    // colorbar
-    connect(colorbar, SIGNAL(dataRangeChanged(QCPRange)), heatMap, SLOT(setDataRange(QCPRange)));
-    //connect(colorbar, SIGNAL(dataRangeChanged(QCPRange)), heatMapPlot, SLOT(replot()));
-    //heatMapPlot->layer(QString::fromStdString("pixmap"))->replot()
-    connect(colorbar, SIGNAL(dataRangeChanged(QCPRange)), this, SLOT(replotPixLayer()));
-    // klikałke
-    QObject::connect(heatMapPlot, SIGNAL(mousePress(QMouseEvent*)), this, SLOT(pressMap(QMouseEvent*)) );
+    auto markColorRangeDirty = [this](const QCPRange&) { colorRangeDirty = true; };
+    connect(heatMapPlot->xAxis, qOverload<const QCPRange&>(&QCPAxis::rangeChanged), this, markColorRangeDirty);
+    connect(heatMapPlot->yAxis, qOverload<const QCPRange&>(&QCPAxis::rangeChanged), this, markColorRangeDirty);
+    connect(heatMapPlot, &QCustomPlot::beforeReplot, this, &heat_map_widget::updateVisibleColorRange);
+    connect(colorbar, &QCPColorScale::dataRangeChanged, this, [this] {
+        if (!colorRangeDirty)
+            heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
+    });
+    connect(heatMapPlot, &QCustomPlot::mousePress, this, &heat_map_widget::pressMap);
+    connect(heatMapPlot, &QWidget::customContextMenuRequested, this, &heat_map_widget::showSpectrumMenu);
 
     // -- zasięgi --
     // skróty
@@ -466,71 +522,63 @@ void heat_map_widget::connectForAxis()
     QObject::connect(prevChanKey, SIGNAL(activated()), this, SLOT(prevChan()));
 }
 
-void heat_map_widget::tmp_plot()
+void heat_map_widget::pressMap(QMouseEvent* event)
 {
-    firstPlotOnDynamicSpectrum();
-    heatMapPlot->replot();
-    colorbarWidget->replot();
-}
-
-void heat_map_widget::pressMap(QMouseEvent *event)
-{
-    if (dataTable->empty())
+    if (event->button() != Qt::LeftButton || dataTable->empty() ||
+        !heatMapPlot->axisRect()->rect().contains(event->position().toPoint()))
         return;
 
-    // przechwytujemy pozycję kliknięcia
-    double x,y;
-    x = heatMapPlot->xAxis->pixelToCoord(event->pos().x());
-    y = heatMapPlot->yAxis->pixelToCoord(event->pos().y());
-    // określamy jaki to indeks
-    unsigned long int xind = searchForClickedX(x);
-    unsigned long int yind = searchForClickedY(y);
-    // wywołujemy metodę
-    setMapPressed(xind, yind);
-    setDownPolButtons();
+    setMapPressed(searchForClickedX(heatMapPlot->xAxis->pixelToCoord(event->position().x())),
+                  searchForClickedY(heatMapPlot->yAxis->pixelToCoord(event->position().y())));
+}
+
+void heat_map_widget::showSpectrumMenu(const QPoint& position)
+{
+    if (dataTable->empty() || !heatMapPlot->axisRect()->rect().contains(position))
+        return;
+
+    const auto epoch = xIndex;
+    const auto polarization = selectedPolarization();
+    QMenu menu(this);
+    auto* addSpectrum = menu.addAction(tr("Add to Single Spectrum View"));
+    if (menu.exec(heatMapPlot->mapToGlobal(position)) == addSpectrum)
+        emit addSpectrumRequested(static_cast<int>(epoch), polarization);
 }
 
 void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
 {
-    if (dataTable->empty())
+    if (!dataTable->empty()) {
+        refreshSelection(std::clamp(x, minObsNumber, maxObsNumber),
+                         std::clamp(y, minRangeVelIndex, maxRangeVelIndex), false);
+        heatMapPlot->layer("crosshair")->replot();
+    }
+}
+
+void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData)
+{
+    const bool epochChanged = refreshData || x != xIndex;
+    const bool channelChanged = refreshData || y != yIndex;
+    if (!epochChanged && !channelChanged)
         return;
-    x = std::clamp(x, minObsNumber, maxObsNumber);
-    y = std::clamp(y, minRangeVelIndex, maxRangeVelIndex);
-    // ustawiamy crosshair
-    setCrosshair(x,y);
-    // ustawiamy widmo
-    plotSingleSpectrum(x,y);
-    // ustawiamy LCS
-    plotLCS(x,y);
-    // ustalamy labele
-    setLabelClicked(x,y);
-    // updatujemy graphy
-    heatMapPlot->layer(QString::fromStdString("linex"))->replot();
-    heatMapPlot->layer(QString::fromStdString("liney"))->replot();
-    heatMapPlot->layer(QString::fromStdString("prectangle"))->replot();
-    spectrumPlot->replot();
-    lcsPlot->replot();
-    // setujemy do zmiennych globalnych co jest kliknięte
+
+    setCrosshair(x, y);
+    plotSingleSpectrum(x, y, epochChanged);
+    plotLCS(x, y, channelChanged);
+    setLabelClicked(x, y);
     xIndex = x;
     yIndex = y;
-    cv->setContent(
-        dataTable->observation(xIndex).properties(),
-        dataTable->observation(xIndex).absolutePath
-    );
+    if (epochChanged) {
+        const auto& observation = dataTable->observation(x);
+        cv->setContent(observation.properties(), observation.absolutePath);
+    }
+    spectrumPlot->replot(QCustomPlot::rpQueuedReplot);
+    lcsPlot->replot(QCustomPlot::rpQueuedReplot);
 }
 
 // metody pomocnicze do klikałke
 unsigned long int  heat_map_widget::searchForClickedX(double x)
 {
-    if (x < 0.0)
-        x = 0.0;
-    unsigned long int tmpx = (unsigned long int) round(x);
-    if( tmpx < minObsNumber)
-        tmpx = minObsNumber;
-    else if (tmpx > maxObsNumber)
-        tmpx = maxObsNumber;
-
-    return tmpx;
+    return static_cast<unsigned long>(std::round(std::clamp(x, double(minObsNumber), double(maxObsNumber))));
 }
 
 unsigned long heat_map_widget::searchForClickedY(double velocity)
@@ -538,12 +586,20 @@ unsigned long heat_map_widget::searchForClickedY(double velocity)
     const auto& axis = dataTable->observation(minObsNumber).velocityKmPerSecond;
     const auto first = axis.begin() + minRangeVelIndex;
     const auto last = axis.begin() + maxRangeVelIndex + 1;
-    const auto nearest = std::lower_bound(first, last, velocity);
+    const auto nearest = std::lower_bound(first, last, velocity, [this](double channel, double target) {
+        return velocityAscending ? channel < target : channel > target;
+    });
     if (nearest == first)
         return minRangeVelIndex;
     if (nearest == last)
         return maxRangeVelIndex;
-    return (velocity - *std::prev(nearest) < *nearest - velocity ? std::prev(nearest) : nearest) - axis.begin();
+    return (std::abs(velocity - *std::prev(nearest)) < std::abs(*nearest - velocity)
+            ? std::prev(nearest) : nearest) - axis.begin();
+}
+
+std::size_t heat_map_widget::mapRow(unsigned long channel) const
+{
+    return velocityAscending ? channel - minRangeVelIndex : maxRangeVelIndex - channel;
 }
 
 void heat_map_widget::addGraphs()
@@ -554,6 +610,7 @@ void heat_map_widget::addGraphs()
     // --- LCS ---
     lcsPlot->addGraph(); // krzywa blasku
     lcsPlot->addGraph(); // kropka
+    errorBars->setDataPlottable(lcsPlot->graph(0));
 }
 
 void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
@@ -563,60 +620,56 @@ void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
     x_axis_line->end->setCoords(x, QCPRange::maxRange);
     const auto& axis = dataTable->observation(minObsNumber).velocityKmPerSecond;
     const double velocity = axis[y];
-    const double halfChannel = (axis[1] - axis[0]) / 2.;
+    const double halfChannel = std::abs(axis[1] - axis[0]) / 2.;
     y_axis_line->start->setCoords(-QCPRange::maxRange, velocity);
     y_axis_line->end->setCoords(QCPRange::maxRange, velocity);
     rectangle->topLeft->setCoords(double(x) - 0.5, velocity + halfChannel);
     rectangle->bottomRight->setCoords(double(x) + 0.5, velocity - halfChannel);
 }
 
-void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y)
+void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool refreshData)
 {
-    // skrowidz: x - epoka y - kanał
-    // tutaj idziemy po kanałach, stała prędkość
-    // -- będziemy na piechotkę przypisywać wartości do kontenerów --
-    // widmo
-    QVector <double> vels(rozmiarY), fluxes(rozmiarY);
-    for(unsigned long int i = 0; i < rozmiarY; i++)
-    {
-        vels[i] = dataTable->observation(x).velocityKmPerSecond[minRangeVelIndex + i];
-        fluxes[i] = heatMap->data()->cell(x - minObsNumber,i);// poltab[x][minRangeVelIndex + i];
+    const auto& velocity = dataTable->observation(x).velocityKmPerSecond;
+    auto* cells = heatMap->data();
+    const auto column = x - minObsNumber;
+    if (refreshData) {
+        QVector<double> velocities(rozmiarY), fluxes(rozmiarY);
+        for (unsigned long i = 0; i < rozmiarY; ++i) {
+            velocities[i] = velocity[minRangeVelIndex + i];
+            fluxes[i] = cells->cell(column, mapRow(minRangeVelIndex + i));
+        }
+        spectrumPlot->graph(0)->setData(velocities, fluxes, velocity.front() < velocity.back());
     }
-    QVector < double > flux(1) ,vel(1);
-    flux[0] = heatMap->data()->cell(x - minObsNumber,y-minRangeVelIndex); //poltab[x][y];
-    vel[0] = dataTable->observation(x).velocityKmPerSecond[y];
-    // setujemy
-    spectrumPlot->graph(0)->setData(vels, fluxes); // całe dane
-    spectrumPlot->graph(1)->setData(vel, flux); // kropka
-    spectrumVline->start->setCoords(dataTable->observation(x).velocityKmPerSecond[y], -QCPRange::maxRange);
-    spectrumVline->end->setCoords(dataTable->observation(x).velocityKmPerSecond[y], QCPRange::maxRange);
-    rescaleGraph(spectrumPlot);
+    spectrumPlot->graph(1)->setData({velocity[y]}, {cells->cell(column, mapRow(y))}, true);
+    spectrumVline->start->setCoords(velocity[y], -QCPRange::maxRange);
+    spectrumVline->end->setCoords(velocity[y], QCPRange::maxRange);
+    if (refreshData)
+        rescaleGraph(spectrumPlot);
 }
 
-void heat_map_widget::plotLCS(unsigned long x, unsigned long y)
+void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData)
 {
-    // skrowidz: x - epoka y - kanał
-    // tutaj idziemy po epokach, kanał stały
-    // -- będziemy na piechotkę przypisywać wartości do kontenerów --
-    QVector <double> epochs(rozmiarX), fluxes(rozmiarX), errors(rozmiarX);
-    for(unsigned long int i = 0; i < rozmiarX; i++)
-    {
-        epochs[i] = dataTable->observation(i + minObsNumber).mjd;
-        fluxes[i] = heatMap->data()->cell(i, y-minRangeVelIndex);//poltab[i + minObsNumber][y];
-        errors[i] = dataTable->observation(i + minObsNumber).rms[selectedPolarization()];
+    auto* cells = heatMap->data();
+    const auto row = mapRow(y);
+    if (refreshData) {
+        QVector<double> epochs(rozmiarX), fluxes(rozmiarX), errors(rozmiarX);
+        const auto polarization = selectedPolarization();
+        for (unsigned long i = 0; i < rozmiarX; ++i) {
+            const auto& epoch = dataTable->observation(minObsNumber + i);
+            epochs[i] = epoch.mjd;
+            fluxes[i] = cells->cell(i, row);
+            errors[i] = epoch.rms[polarization];
+        }
+        lcsPlot->graph(0)->setData(epochs, fluxes, true);
+        errorBars->setData(errors);
+        errorBars->setVisible(!normalizationB);
     }
-    QVector < double > flux(1) ,epoch(1);
-    flux[0] = heatMap->data()->cell(x - minObsNumber,y-minRangeVelIndex);//poltab[x][y];
-    epoch[0] = dataTable->observation(x).mjd;
-    // setujemy
-    lcsPlot->graph(0)->setData(epochs, fluxes); // całe dane
-    lcsPlot->graph(1)->setData(epoch, flux); // kropka
-    errorBars->setDataPlottable(lcsPlot->graph(0));// errory
-    errorBars->setData(errors); // errory
-    errorBars->setVisible(!normalizationB);
-    lcsVline->start->setCoords(dataTable->observation(x).mjd, -QCPRange::maxRange);
-    lcsVline->end->setCoords(dataTable->observation(x).mjd, QCPRange::maxRange);
-    rescaleGraph(lcsPlot);
+    const double mjd = dataTable->observation(x).mjd;
+    lcsPlot->graph(1)->setData({mjd}, {cells->cell(x - minObsNumber, row)}, true);
+    lcsVline->start->setCoords(mjd, -QCPRange::maxRange);
+    lcsVline->end->setCoords(mjd, QCPRange::maxRange);
+    if (refreshData)
+        rescaleGraph(lcsPlot);
 }
 
 void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
@@ -664,7 +717,7 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
     std::ostringstream streamObj3;
     streamObj3 << std::fixed;
     streamObj3 << std::setprecision(3);
-    const double value = heatMap->data()->cell(x - minObsNumber, y - minRangeVelIndex);
+    const double value = heatMap->data()->cell(x - minObsNumber, mapRow(y));
     if (std::isfinite(value)) {
         if (value > 1e6)
             streamObj3 << std::scientific;
@@ -697,50 +750,71 @@ void heat_map_widget::rescaleGraph(QCustomPlot * plot)
 
 void heat_map_widget::updateHeatMap()
 {
-    if (dataTable->empty())
+    if (firstPlotDone)
+        rebuildHeatMap(false);
+}
+
+void heat_map_widget::rebuildHeatMap(bool resetAxes)
+{
+    if (!firstPlotDone)
         return;
-    // sekcja ustawiania informacji na kolor mapie
-    heatMap->data()->clear();
-    // rozmiar
-    heatMap->data()->setSize(rozmiarX, rozmiarY);
+
+    auto* cells = heatMap->data();
+    cells->setSize(rozmiarX, rozmiarY);
     const auto& axis = dataTable->observation(minObsNumber).velocityKmPerSecond;
-    QCPRange velocityRange(axis[minRangeVelIndex], axis[maxRangeVelIndex]);
-    if (rozmiarY == 1) {
-        const double halfChannel = (axis[1] - axis[0]) / 2.;
-        velocityRange.lower -= halfChannel;
-        velocityRange.upper += halfChannel;
+    velocityAscending = axis.front() < axis.back();
+    const double halfChannel = std::abs(axis[1] - axis[0]) / 2.0;
+    const QCPRange velocityRange = rozmiarY == 1
+        ? QCPRange(axis[minRangeVelIndex] - halfChannel, axis[maxRangeVelIndex] + halfChannel)
+        : QCPRange(axis[minRangeVelIndex], axis[maxRangeVelIndex]);
+    const QCPRange epochRange = rozmiarX == 1 ? QCPRange(minObsNumber - 0.5, minObsNumber + 0.5)
+                                            : QCPRange(minObsNumber, maxObsNumber);
+    cells->setRange(epochRange, velocityRange);
+    fillHeatMapCells(0, rozmiarX);
+
+    if (resetAxes) {
+        heatMap->rescaleKeyAxis();
+        heatMap->rescaleValueAxis();
     }
-    const auto epochRange = rozmiarX == 1 ? QCPRange(minObsNumber - 0.5, minObsNumber + 0.5)
-                                          : QCPRange(minObsNumber, maxObsNumber);
-    heatMap->data()->setRange(epochRange, velocityRange);
+    refreshSelection(xIndex, yIndex, true);
+    setDownPolButtons();
+    colorRangeDirty = true;
+    heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
+}
+
+void heat_map_widget::fillHeatMapCells(std::size_t firstEpoch, std::size_t endEpoch)
+{
     const auto polarization = selectedPolarization();
-    // zapełniamy heat mapę
-    for (unsigned long int indexWX = 0; indexWX < rozmiarX; indexWX++)
-    {
-        const auto& epoch = dataTable->observation(minObsNumber + indexWX);
-        const double normCoeff = normalizationB ? epoch.normalization[polarization] : 1.0;
-        const bool canNormalize = normCoeff != 0.0 && std::isfinite(normCoeff);
-        for (unsigned long int indexWY = 0; indexWY < rozmiarY; indexWY++) {
-            const double flux = epoch.flux[polarization][minRangeVelIndex + indexWY];
-            const double value = canNormalize ? flux / normCoeff : std::numeric_limits<double>::quiet_NaN();
-            heatMap->data()->setCell(indexWX, indexWY,
-                                     std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN());
+    auto* cells = heatMap->data();
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    struct EpochSamples {
+        const double* flux;
+        double divisor;
+    };
+    std::vector<EpochSamples> epochs;
+    epochs.reserve(endEpoch - firstEpoch);
+    for (auto column = firstEpoch; column < endEpoch; ++column) {
+        const auto& epoch = dataTable->observation(minObsNumber + column);
+        const double divisor = normalizationB ? epoch.normalization[polarization] : 1.0;
+        epochs.push_back({epoch.flux[polarization].data() + minRangeVelIndex,
+                          divisor != 0.0 && std::isfinite(divisor) ? divisor : missing});
+    }
+
+    // Read consecutive channels from each observation while the corresponding map rows are in cache.
+    constexpr std::size_t rowsPerBlock = 32;
+    for (std::size_t start = 0; start < rozmiarY; start += rowsPerBlock) {
+        const auto end = std::min<std::size_t>(start + rowsPerBlock, rozmiarY);
+        for (std::size_t column = 0; column < epochs.size(); ++column) {
+            const auto& epoch = epochs[column];
+            for (auto channel = start; channel < end; ++channel) {
+                double value = epoch.flux[channel];
+                if (normalizationB)
+                    value /= epoch.divisor;
+                cells->setCell(firstEpoch + column, mapRow(minRangeVelIndex + channel),
+                               std::isfinite(value) ? value : missing);
+            }
         }
     }
-    // reskalujemy widmo dynamiczne
-    scaleHeatMap();
-    // robimy również update widm
-    setCrosshair(xIndex, yIndex);
-    plotSingleSpectrum(xIndex, yIndex);
-    plotLCS(xIndex, yIndex);
-    setLabelClicked(xIndex, yIndex);
-    // robimy na koniec replot
-    heatMapPlot->replot();
-    colorbarWidget->replot();
-    spectrumPlot->replot();
-    lcsPlot->replot();
-    // sprawiamy, że wybrana polaryzacja nie znika
-    setDownPolButtons();
 }
 
 Polarization heat_map_widget::selectedPolarization() const
@@ -758,28 +832,28 @@ void heat_map_widget::setMinVelOnHeatMap()
 {
     minRangeVelIndex = yIndex;
     rozmiarY = maxRangeVelIndex - minRangeVelIndex + 1;
-    updateHeatMap();
+    rebuildHeatMap(true);
 }
 
 void heat_map_widget::setMaxVelOnHeatMap()
 {
     maxRangeVelIndex = yIndex;
     rozmiarY = maxRangeVelIndex - minRangeVelIndex + 1;
-    updateHeatMap();
+    rebuildHeatMap(true);
 }
 
 void heat_map_widget::setMinEpochOnHeatMap()
 {
     minObsNumber = xIndex;
     rozmiarX = maxObsNumber - minObsNumber + 1;
-    updateHeatMap();
+    rebuildHeatMap(true);
 }
 
 void heat_map_widget::setMaxEpochOnHeatMap()
 {
     maxObsNumber = xIndex;
     rozmiarX = maxObsNumber - minObsNumber + 1;
-    updateHeatMap();
+    rebuildHeatMap(true);
 }
 
 void heat_map_widget::resetHeatMap()
@@ -799,8 +873,7 @@ void heat_map_widget::resetHeatMap()
     rozmiarY = dataTable->commonChannelCount();
     xIndex = std::min(xIndex, maxObsNumber);
     yIndex = std::min<unsigned long>(yIndex, maxRangeVelIndex);
-    updateHeatMap();
-    setMapPressed(xIndex, yIndex);
+    rebuildHeatMap(true);
 }
 
 void heat_map_widget::choosePolI()
@@ -873,7 +946,11 @@ void heat_map_widget::rotateSpectrum(bool direction)
         );
     }
 
-    updateHeatMap();
+    const auto column = xIndex - minObsNumber;
+    fillHeatMapCells(column, column + 1);
+    refreshSelection(xIndex, yIndex, true);
+    colorRangeDirty = true;
+    heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
 }
 
 void heat_map_widget::rotatePlus()
@@ -947,45 +1024,40 @@ void heat_map_widget::makeSpectrum()
     ee.exec();
 }
 
+void heat_map_widget::setColorGradient(QCPColorGradient::GradientPreset preset)
+{
+    QCPColorGradient gradient(preset);
+    gradient.setNanHandling(QCPColorGradient::nhTransparent);
+    colorbar->setGradient(gradient);
+    heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
+    colorbarWidget->replot(QCustomPlot::rpQueuedReplot);
+}
+
 void heat_map_widget::setLogScale_slot()
 {
     const bool logarithmic = setLogScale->isChecked();
-    const auto scale = logarithmic ? QCPAxis::stLogarithmic : QCPAxis::stLinear;
-    heatMap->setDataScaleType(scale);
-    colorbar->setDataScaleType(scale);
+    colorRangeDirty = true;
+    colorbar->setDataScaleType(logarithmic ? QCPAxis::stLogarithmic : QCPAxis::stLinear);
     if (logarithmic)
         colorbar->axis()->setTicker(QSharedPointer<QCPAxisTickerLog>::create());
     else
         colorbar->axis()->setTicker(QSharedPointer<QCPAxisTicker>::create());
 
-    scaleHeatMap();
-    heatMapPlot->replot();
-    colorbarWidget->replot();
-    setDownPolButtons();
+    heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
+    colorbarWidget->replot(QCustomPlot::rpQueuedReplot);
 }
 
-void heat_map_widget::scaleHeatMap()
+void heat_map_widget::updateVisibleColorRange()
 {
-    heatMap->rescaleKeyAxis();
-    heatMap->rescaleValueAxis();
-    heatMap->data()->recalculateDataBounds();
-    auto bounds = heatMap->data()->dataBounds();
-    if (bounds.lower > bounds.upper)
-        return; // Every displayed cell is missing.
+    if (!colorRangeDirty || !firstPlotDone)
+        return;
 
-    if (setLogScale->isChecked() && !normalizationB) {
-        const auto polarization = selectedPolarization();
-        double sum = 0.;
-        for (const auto& epoch : dataTable->observations())
-            sum += epoch.rms[polarization];
-        const double noiseFloor = sum / dataTable->size();
-        if (noiseFloor > 0.0 && noiseFloor < bounds.upper)
-            bounds.lower = noiseFloor;
-    }
-    if (QCPRange::validRange(bounds)) {
-        heatMap->setDataRange(bounds);
-        colorbar->setDataRange(bounds);
-    }
+    const auto range = visibleColorRange(*heatMap->data(), heatMapPlot->xAxis->range(),
+                                         heatMapPlot->yAxis->range(), *dataTable, minObsNumber,
+                                         selectedPolarization(), normalizationB, setLogScale->isChecked());
+    colorbar->setDataRange(range);
+    colorRangeDirty = false;
+    colorbarWidget->replot(QCustomPlot::rpQueuedReplot);
 }
 
 void heat_map_widget::colorGraphs(QPen dataPen, QPen errorPen, QPen dotPen)
@@ -1109,60 +1181,20 @@ void heat_map_widget::flagActualEpoch()
 
 void heat_map_widget::nextEpoch()
 {
-    if(xIndex < maxObsNumber)
-    {
-        xIndex++;
-    }
-    else
-    {
-        xIndex = minObsNumber;
-    }
-    setMapPressed(xIndex, yIndex);
+    setMapPressed(xIndex < maxObsNumber ? xIndex + 1 : minObsNumber, yIndex);
 }
 
 void heat_map_widget::prevEpoch()
 {
-    if(xIndex == minObsNumber)
-    {
-        xIndex = maxObsNumber;
-    }
-    else
-    {
-        xIndex--;
-    }
-    setMapPressed(xIndex, yIndex);
+    setMapPressed(xIndex > minObsNumber ? xIndex - 1 : maxObsNumber, yIndex);
 }
 
 void heat_map_widget::nextChan()
 {
-    if(yIndex < maxRangeVelIndex)
-    {
-        yIndex++;
-    }
-    else
-    {
-        yIndex = minRangeVelIndex;
-    }
-    setMapPressed(xIndex, yIndex);
+    setMapPressed(xIndex, yIndex < maxRangeVelIndex ? yIndex + 1 : minRangeVelIndex);
 }
 
 void heat_map_widget::prevChan()
 {
-    if(yIndex == minRangeVelIndex)
-    {
-        yIndex = maxRangeVelIndex;
-    }
-    else
-    {
-        yIndex--;
-    }
-    setMapPressed(xIndex, yIndex);
-}
-
-void heat_map_widget::replotPixLayer()
-{
-    /*
-     * Simply replots the pixmap layer of the heat map widget
-     */
-    heatMapPlot->layer(QString::fromStdString("pixmap"))->replot();
+    setMapPressed(xIndex, yIndex > minRangeVelIndex ? yIndex - 1 : maxRangeVelIndex);
 }

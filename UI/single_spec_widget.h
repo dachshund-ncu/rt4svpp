@@ -12,6 +12,7 @@
 #include <QGridLayout>
 #include "data/spectral_container.h"
 #include "libs/qcustomplot.h"
+#include <QCheckBox>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <vector>
@@ -39,30 +40,27 @@ public:
     customWidget * singleSpectrumWidget_w = new customWidget(this);
     QVBoxLayout * singleSpectrumWidget__layout = new QVBoxLayout(singleSpectrumWidget_w);
     QCustomPlot * SingleSpectrumWidget = new QCustomPlot(this);
-    // -- kontenery --
-    std::vector < int > epochsPlotted;
-    // -- boole --
-    bool listOfObservationsFIlled = 0;
 private:
     void setUpButtons();
     void placeEverythingTogether();
-    void setUpPlots();
     void connectEv();
     void setUpGraphs();
     void rescaleGraph(QCustomPlot * plot);
-    void addSpectrumToPlot(int epochNo);
-    void setDarkMode();
-    void setLightMode();
-    void colorCanvas(QPen background, QPen spines);
+    void fillListWithObservations();
+    void updateObservationHighlight(int epoch);
+    void updateLegendVisibility();
+    void styleSpectrum(QCPGraph* graph, std::size_t index) const;
+
+    QCheckBox* showLegend = new QCheckBox(tr("Show legend"), this);
+    std::vector<int> epochsPlotted;
+    bool darkMode = true;
     void colorSpines(QCustomPlot * plot, QPen pendulum);
 public:
     void darthMode(bool enabled = false);
     void reset();
-
-signals:
+    void addSpectrumToPlot(int epochNo, Polarization polarization = StokesI);
 
 public slots:
-     void fillListWithObservations();
      void add();
      void pop();
      void setDefaultRangeSlot();

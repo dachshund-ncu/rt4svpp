@@ -1,4 +1,15 @@
 #include "single_spec_widget.h"
+
+#include <algorithm>
+#include <array>
+
+namespace {
+QString observationLabel(int epoch, const Observation& observation)
+{
+    return QStringLiteral("[%1] %2").arg(epoch).arg(QString::fromStdString(observation.isoTime));
+}
+}
+
 single_spec_widget::single_spec_widget(spectral_container * dataTable) : dataTable(dataTable)
 {
     setAttribute(Qt::WA_StyledBackground);
@@ -30,6 +41,8 @@ void single_spec_widget::setUpButtons()
     setDefaultRangeButton->setText("Set default range");
     eraseLastGraph->setText("Erase last graph");
     saveAllSpectraToGnuplot->setText(tr("Export all spectra"));
+    showLegend->setChecked(true);
+    showLegend->setEnabled(false);
 }
 
 void single_spec_widget::placeEverythingTogether()
@@ -45,6 +58,7 @@ void single_spec_widget::placeEverythingTogether()
     controlsLayout->addWidget(setDefaultRangeButton);
     controlsLayout->addWidget(eraseLastGraph);
     controlsLayout->addWidget(saveAllSpectraToGnuplot);
+    controlsLayout->addWidget(showLegend);
     controlsLayout->addWidget(listOfObservations, 1);
     grid->addWidget(controls, 0, 4, 18, 1);
     // -- usztywniamy szerokość kolumny --
@@ -57,21 +71,50 @@ void single_spec_widget::placeEverythingTogether()
 
 void single_spec_widget::fillListWithObservations()
 {
-    if(dataTable->empty())
+    listOfObservations->clear();
+    for (std::size_t epoch = 0; epoch < dataTable->size(); ++epoch)
+        listOfObservations->addItem(observationLabel(epoch, dataTable->observation(epoch)));
+}
+
+void single_spec_widget::updateObservationHighlight(int epoch)
+{
+    auto* item = listOfObservations->item(epoch);
+    if (!item)
         return;
 
-    if(listOfObservationsFIlled)
-    {
-        listOfObservations->clear();
-    }
+    const bool plotted = std::find(epochsPlotted.begin(), epochsPlotted.end(), epoch) != epochsPlotted.end();
+    QFont font = listOfObservations->font();
+    font.setBold(plotted);
+    item->setFont(font);
+    const QColor highlight = darkMode ? QColor("#243953") : QColor("#DCEBFC");
+    item->setBackground(plotted ? QBrush(highlight) : QBrush());
+}
 
-    for(unsigned long int i = 0; i < dataTable->size(); i++)
-    {
-         new QListWidgetItem( (std::string("[") + std::to_string(i) + std::string("]   ") + dataTable->observation(i).isoTime ).c_str(), listOfObservations );
-    }
+void single_spec_widget::updateLegendVisibility()
+{
+    showLegend->setEnabled(!epochsPlotted.empty());
+    SingleSpectrumWidget->legend->setVisible(showLegend->isChecked() && !epochsPlotted.empty());
+    SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
+}
 
-    if (!listOfObservationsFIlled)
-        listOfObservationsFIlled = 1;
+void single_spec_widget::styleSpectrum(QCPGraph* graph, std::size_t index) const
+{
+    // Each pair keeps the same hue across themes and contrasts with the plot background.
+    static constexpr std::array<QRgb, 8> light = {
+        0xFF1764B7, 0xFFBC4B00, 0xFF137B65, 0xFF9B378B,
+        0xFF967000, 0xFF306D86, 0xFFB23548, 0xFF5849AC
+    };
+    static constexpr std::array<QRgb, 8> dark = {
+        0xFF68AFFF, 0xFFFFAD65, 0xFF55D4AE, 0xFFE292CF,
+        0xFFE4C453, 0xFF72C7E6, 0xFFFF8294, 0xFFAA9AF8
+    };
+    static constexpr std::array styles = {Qt::SolidLine, Qt::DashLine, Qt::DashDotLine};
+    QPen pen(QColor::fromRgb((darkMode ? dark : light)[index % light.size()]));
+    pen.setWidthF(1.5);
+    pen.setStyle(styles[(index / light.size()) % styles.size()]);
+    graph->setPen(pen);
+    pen.setWidthF(2.5);
+    graph->selectionDecorator()->setPen(pen);
 }
 
 void single_spec_widget::connectEv()
@@ -84,6 +127,7 @@ void single_spec_widget::connectEv()
     connect(setDefaultRangeButton, SIGNAL(clicked()), this, SLOT(setDefaultRangeSlot() ));
     connect(eraseLastGraph, SIGNAL(clicked()), this, SLOT(pop() ));
     connect(saveAllSpectraToGnuplot, SIGNAL(clicked()), this, SLOT(saveAllSpectraToGnuplotSlot() ));
+    connect(showLegend, &QCheckBox::toggled, this, &single_spec_widget::updateLegendVisibility);
 
     // -- akcje na widmie single spectrum --
     connect(SingleSpectrumWidget->xAxis, SIGNAL(rangeChanged(QCPRange)), SingleSpectrumWidget->xAxis2, SLOT(setRange(QCPRange)));
@@ -106,6 +150,8 @@ void single_spec_widget::setUpGraphs()
     SingleSpectrumWidget->setSelectionRectMode(QCP::srmZoom);
     // -- krzyżyk --
     SingleSpectrumWidget->setCursor(QCursor(Qt::CrossCursor));
+    SingleSpectrumWidget->legend->setMargins(QMargins(8, 4, 8, 4));
+    SingleSpectrumWidget->legend->setIconBorderPen(Qt::NoPen);
 }
 
 void single_spec_widget::rescaleGraph(QCustomPlot * plot)
@@ -122,31 +168,25 @@ void single_spec_widget::rescaleGraph(QCustomPlot * plot)
     plot->yAxis->setRange(min_y - (0.05 * diffrence_y), max_y + (0.05 * diffrence_y));
 }
 
-void single_spec_widget::addSpectrumToPlot(int epochNo)
+void single_spec_widget::addSpectrumToPlot(int epochNo, Polarization polarization)
 {
     if (epochNo < 0 || static_cast<std::size_t>(epochNo) >= dataTable->size())
         return;
-    // -- zapełniamy kontenery --
-    QVector < double > x(dataTable->observation(epochNo).velocityKmPerSecond.size()), y(dataTable->observation(epochNo).flux[StokesI].size());
-    for (unsigned long int i = 0; i < dataTable->observation(epochNo).velocityKmPerSecond.size(); i++)
-    {
-        x[i] = dataTable->observation(epochNo).velocityKmPerSecond[i];
-        y[i] = dataTable->observation(epochNo).flux[StokesI][i];
-    }
-    // -- wrzucamy je na wykres --
-    SingleSpectrumWidget->addGraph();
-    SingleSpectrumWidget->graph(epochsPlotted.size())->setData(x,y);
-    // -- kolor (losowy xD) --
-    QPen pen;
-    pen.setColor(QColor(rand()%245+10, rand()%245+10, rand()%245+10));
-    pen.setWidth(1);
-    SingleSpectrumWidget->graph(epochsPlotted.size())->setPen(pen);
-    // -- reskalujemy --
-    if (epochsPlotted.size() == 0)
-        rescaleGraph(SingleSpectrumWidget);
-    SingleSpectrumWidget->replot();
-    // -- dodajemy do listy z epokami --
+    const auto& observation = dataTable->observation(epochNo);
+    const auto& velocity = observation.velocityKmPerSecond;
+    const auto& flux = observation.flux[polarization];
+    auto* graph = SingleSpectrumWidget->addGraph();
+    graph->setData(QVector<double>(velocity.begin(), velocity.end()),
+                   QVector<double>(flux.begin(), flux.end()), velocity.front() < velocity.back());
+    static constexpr std::array polarizationNames = {"I", "V", "LHC", "RHC"};
+    graph->setName(QStringLiteral("%1 · %2").arg(observationLabel(epochNo, observation),
+                                                QLatin1String(polarizationNames[polarization])));
+    styleSpectrum(graph, epochsPlotted.size());
     epochsPlotted.push_back(epochNo);
+    if (epochsPlotted.size() == 1)
+        rescaleGraph(SingleSpectrumWidget);
+    updateObservationHighlight(epochNo);
+    updateLegendVisibility();
 }
 
 void single_spec_widget::add()
@@ -158,20 +198,18 @@ void single_spec_widget::add()
 
 void single_spec_widget::pop()
 {
-    if (epochsPlotted.size() == 0)
+    if (epochsPlotted.empty())
         return;
-    // -- usuwamy z kontenera --
+    const int epoch = epochsPlotted.back();
     epochsPlotted.pop_back();
-    // -- usuwamy z grafiki --
     SingleSpectrumWidget->removeGraph(epochsPlotted.size());
-    // -- reskalujemy wykres --
-    //rescaleGraph(SingleSpectrumWidget);
-    SingleSpectrumWidget->replot();
+    updateObservationHighlight(epoch);
+    updateLegendVisibility();
 }
 void single_spec_widget::setDefaultRangeSlot()
 {
     rescaleGraph(SingleSpectrumWidget);
-    SingleSpectrumWidget->replot();
+    SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
 }
 void single_spec_widget::savePlotsOnSingleSpectrumSlot()
 {
@@ -204,37 +242,22 @@ void single_spec_widget::saveAllSpectraToGnuplotSlot()
 
 void single_spec_widget::darthMode(bool enabled)
 {
-    if(enabled)
-        setDarkMode();
-    else
-        setLightMode();
-    SingleSpectrumWidget->replot();
+    darkMode = enabled;
+    const QColor foreground = enabled ? Qt::white : Qt::black;
+    SingleSpectrumWidget->setBackground(Qt::transparent);
+    SingleSpectrumWidget->axisRect()->setBackground(Qt::transparent);
+    colorSpines(SingleSpectrumWidget, QPen(foreground));
+    auto* legend = SingleSpectrumWidget->legend;
+    legend->setTextColor(foreground);
+    legend->setBrush(enabled ? QColor("#E6222222") : QColor("#F2FFFFFF"));
+    legend->setBorderPen(QPen(enabled ? QColor("#505050") : QColor("#C7CDD5")));
+    for (std::size_t index = 0; index < epochsPlotted.size(); ++index) {
+        styleSpectrum(SingleSpectrumWidget->graph(index), index);
+        updateObservationHighlight(epochsPlotted[index]);
+    }
+    SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
 }
 
-void single_spec_widget::setDarkMode()
-{
-    QPen spinesPen(Qt::white);
-    QPen background(Qt::transparent);
-    colorCanvas(background, spinesPen);
-}
-
-void single_spec_widget::setLightMode()
-{
-    QPen spinesPen(Qt::black);
-    QPen background(Qt::transparent);
-    colorCanvas(background, spinesPen);
-}
-
-void single_spec_widget::colorCanvas(QPen background, QPen spines)
-{
-    // -- tło --
-    SingleSpectrumWidget->setBackground(background.color());
-    SingleSpectrumWidget->axisRect()->setBackground(background.color());
-    // -- spines --
-    colorSpines(SingleSpectrumWidget, spines);
-    // -- replot --
-    SingleSpectrumWidget->replot();
-}
 void single_spec_widget::colorSpines(QCustomPlot *plot, QPen pendulum)
 {
     plot->axisRect()->axis(QCPAxis::atTop)->setBasePen(pendulum);
@@ -266,10 +289,8 @@ void single_spec_widget::colorSpines(QCustomPlot *plot, QPen pendulum)
 
 void single_spec_widget::reset()
 {
-    unsigned long int limit = epochsPlotted.size();
-    for(unsigned long int i = 0; i < limit; i++)
-    {
-        pop();
-    }
+    SingleSpectrumWidget->clearGraphs();
+    epochsPlotted.clear();
     fillListWithObservations();
+    updateLegendVisibility();
 }

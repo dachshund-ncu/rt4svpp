@@ -16688,6 +16688,31 @@ void QCPColorGradient::setPeriodic(bool enabled)
   mPeriodic = enabled;
 }
 
+namespace {
+int gradientIndex(double value, const QCPRange& range, double factor,
+                  int levelCount, bool logarithmic, bool periodic)
+{
+  // Color values outside a nonperiodic range with its endpoint colors,
+  // including nonpositive samples on a positive logarithmic scale.
+  if (!periodic && logarithmic)
+    value = qBound(range.lower, value, range.upper);
+  const double distance = logarithmic ? qLn(value/range.lower) : value-range.lower;
+  const double index = distance*factor;
+  if (!periodic)
+  {
+    if (!(index > 0))
+      return 0;
+    if (index >= levelCount-1)
+      return levelCount-1;
+    return int(index);
+  }
+  if (!std::isfinite(index))
+    return 0;
+  const int wrapped = int(std::fmod(index, levelCount));
+  return wrapped < 0 ? wrapped+levelCount : wrapped;
+}
+}
+
 /*! \overload
   
   This method is used to quickly convert a \a data array to colors. The colors will be output in
@@ -16729,16 +16754,7 @@ void QCPColorGradient::colorize(const double *data, const QCPRange &range, QRgb 
     const double value = data[dataIndexFactor*i];
     if (skipNanCheck || !std::isnan(value))
     {
-      qint64 index = qint64((!logarithmic ? value-range.lower : qLn(value/range.lower)) * posToIndexFactor);
-      if (!mPeriodic)
-      {
-        index = qBound(qint64(0), index, qint64(mLevelCount-1));
-      } else
-      {
-        index %= mLevelCount;
-        if (index < 0)
-          index += mLevelCount;
-      }
+      const int index = gradientIndex(value, range, posToIndexFactor, mLevelCount, logarithmic, mPeriodic);
       scanLine[i] = mColorBuffer.at(index);
     } else
     {
@@ -16790,16 +16806,7 @@ void QCPColorGradient::colorize(const double *data, const unsigned char *alpha, 
     const double value = data[dataIndexFactor*i];
     if (skipNanCheck || !std::isnan(value))
     {
-      qint64 index = qint64((!logarithmic ? value-range.lower : qLn(value/range.lower)) * posToIndexFactor);
-      if (!mPeriodic)
-      {
-        index = qBound(qint64(0), index, qint64(mLevelCount-1));
-      } else
-      {
-        index %= mLevelCount;
-        if (index < 0)
-          index += mLevelCount;
-      }
+      const int index = gradientIndex(value, range, posToIndexFactor, mLevelCount, logarithmic, mPeriodic);
       if (alpha[dataIndexFactor*i] == 255)
       {
         scanLine[i] = mColorBuffer.at(index);
@@ -16855,16 +16862,7 @@ QRgb QCPColorGradient::color(double position, const QCPRange &range, bool logari
   }
   
   const double posToIndexFactor = !logarithmic ? (mLevelCount-1)/range.size() : (mLevelCount-1)/qLn(range.upper/range.lower);
-  int index = int((!logarithmic ? position-range.lower : qLn(position/range.lower)) * posToIndexFactor);
-  if (!mPeriodic)
-  {
-    index = qBound(0, index, mLevelCount-1);
-  } else
-  {
-    index %= mLevelCount;
-    if (index < 0)
-      index += mLevelCount;
-  }
+  const int index = gradientIndex(position, range, posToIndexFactor, mLevelCount, logarithmic, mPeriodic);
   return mColorBuffer.at(index);
 }
 

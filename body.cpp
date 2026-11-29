@@ -37,6 +37,8 @@ namespace {
 constexpr auto exportFormatKey = "Export/format";
 constexpr auto csvSeparatorKey = "Export/csvSeparator";
 constexpr auto includeIsoTimeKey = "Export/includeIsoTime";
+constexpr auto dynamicLogScaleKey = "DynamicSpectrum/logScale";
+constexpr auto dynamicColorGradientKey = "DynamicSpectrum/colorGradient";
 
 QString readStyleSheet(const QString& path)
 {
@@ -66,7 +68,7 @@ void showInformationDialog(QDialog& dialog, QFormLayout& layout, bool darkMode,
     dialog.exec();
 }
 
-void saveBooleanPreference(const QString& key, bool value)
+void savePreference(const QString& key, const QVariant& value)
 {
     QSettings settings("NCU", "RT4SV++");
     settings.setValue(key, value);
@@ -172,6 +174,14 @@ body::body(
     updateBar();
     connectActionsInSuperBar();
     connectSomeButtons();
+    logScale->setChecked(settings.value(dynamicLogScaleKey, false).toBool());
+    dynspecWidget->setLogScale->setChecked(logScale->isChecked());
+    dynspecWidget->setLogScale_slot();
+    connect(dynspecWidget, &heat_map_widget::addSpectrumRequested, this,
+            [this](int epoch, Polarization polarization) {
+        ssWidget->addSpectrumToPlot(epoch, polarization);
+        ssWidget->setDefaultRangeSlot();
+    });
     // -- RMS SELECTION --
     connectButtonsOnRmsSelection();
     // --
@@ -333,6 +343,40 @@ void body::makeActions()
     //advancedM->addAction(openCalibrateSectionA);
     advancedM->addSeparator();
     advancedM->addAction(darthModeA);
+    auto* colors = advancedM->addMenu(tr("Dynamic Spectrum Color Scale"));
+    auto* colorChoices = new QActionGroup(colors);
+    const auto savedColor = QSettings("NCU", "RT4SV++").value(dynamicColorGradientKey).toString();
+    QAction* selectedColor = nullptr;
+    QAction* defaultColor = nullptr;
+    const struct {
+        const char* name;
+        QCPColorGradient::GradientPreset preset;
+    } presets[] = {
+        {"Jet", QCPColorGradient::gpJet},
+        {"Grayscale", QCPColorGradient::gpGrayscale},
+        {"Thermal", QCPColorGradient::gpThermal},
+        {"Polar", QCPColorGradient::gpPolar},
+        {"Hot", QCPColorGradient::gpHot},
+        {"Cold", QCPColorGradient::gpCold}
+    };
+    for (const auto& choice : presets) {
+        auto* action = colors->addAction(tr(choice.name));
+        action->setCheckable(true);
+        action->setData(choice.preset);
+        colorChoices->addAction(action);
+        if (choice.preset == QCPColorGradient::gpJet)
+            defaultColor = action;
+        if (savedColor == QLatin1String(choice.name))
+            selectedColor = action;
+        connect(action, &QAction::triggered, this, [this, choice] {
+            dynspecWidget->setColorGradient(choice.preset);
+            savePreference(dynamicColorGradientKey, QString::fromLatin1(choice.name));
+        });
+    }
+    if (!selectedColor)
+        selectedColor = defaultColor;
+    selectedColor->setChecked(true);
+    dynspecWidget->setColorGradient(selectedColor->data().value<QCPColorGradient::GradientPreset>());
     auto* exportSettingsAction = advancedM->addAction(tr("Export settings…"));
     connect(exportSettingsAction, &QAction::triggered, this, &body::showExportSettings);
     advancedM->addSeparator();
@@ -698,12 +742,13 @@ void body::setIVLRAction()
 void body::setLogScaleSlot()
 {
     logScale->setChecked(dynspecWidget->setLogScale->isChecked());
-    dynspecWidget->setLogScale_slot();
+    setLogScaleForAction();
 }
 void body::setLogScaleForAction()
 {
     dynspecWidget->setLogScale->setChecked(logScale->isChecked());
     dynspecWidget->setLogScale_slot();
+    savePreference(dynamicLogScaleKey, logScale->isChecked());
 }
 
 /*
@@ -910,7 +955,6 @@ void body::display_single_spectrum()
     if (displayedView == ssWidget)
         return;
 
-    ssWidget->fillListWithObservations();
     showView(ssWidget);
 }
 
@@ -1329,12 +1373,12 @@ void body::close_rms_section_slot()
 void body::darkModeSlot()
 {
     set_dark_mode(left_hand_list->DarthMode->isChecked());
-    saveBooleanPreference("Appearance/darkMode", dark_mode_enabled);
+    savePreference("Appearance/darkMode", dark_mode_enabled);
 }
 void body::darkModeAction()
 {
     set_dark_mode(darthModeA->isChecked());
-    saveBooleanPreference("Appearance/darkMode", dark_mode_enabled);
+    savePreference("Appearance/darkMode", dark_mode_enabled);
 }
 
 void body::set_dark_mode(bool mode)

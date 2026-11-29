@@ -78,7 +78,6 @@ public:
     QCPItemLine * x_axis_line = new QCPItemLine(heatMapPlot);
     QCPItemLine * y_axis_line = new QCPItemLine(heatMapPlot);
     QCPItemRect * rectangle = new QCPItemRect(heatMapPlot);
-    QCPColorGradient gradient;
     // - colorbar -
     customWidget * colorbarWidget_w = new customWidget(this);
     QVBoxLayout * colorbarLayout = new QVBoxLayout(colorbarWidget_w);
@@ -121,12 +120,13 @@ public:
     void darthMode(bool enabled = false);
     void firstPlotOnDynamicSpectrum();
     void setMapPressed(unsigned long int x, unsigned long int y);
+    void setColorGradient(QCPColorGradient::GradientPreset preset);
+
+signals:
+    void addSpectrumRequested(int epochIndex, Polarization polarization);
 
 public slots:
     void resetHeatMap();
-    void replotPixLayer();
-
-public slots:
     void updateHeatMap();
         void setMinVelOnHeatMap();
         void setMaxVelOnHeatMap();
@@ -143,7 +143,6 @@ public slots:
     void makeLCS();
     void makeSpectrum();
     void setLogScale_slot();
-    void tmp_plot();
     void pressMap(QMouseEvent * event);
     void flagActualEpoch();
     void nextEpoch();
@@ -169,8 +168,8 @@ private:
     unsigned long int searchForClickedY(double velocity);
     //void setMapPressed(unsigned long int x, unsigned long int y);
         void setCrosshair(unsigned long int x, unsigned long int y);
-        void plotSingleSpectrum(unsigned long int x, unsigned long int y);
-        void plotLCS(unsigned long x, unsigned long y);
+        void plotSingleSpectrum(unsigned long int x, unsigned long int y, bool refreshData);
+        void plotLCS(unsigned long x, unsigned long y, bool refreshData);
         void setLabelClicked(unsigned long int x, unsigned long int y);
     // ogólne do skalowania wykresu etc.
     void rescaleGraph(QCustomPlot * plot);
@@ -178,7 +177,14 @@ private:
     void setDownPolButtons();
     // rotacja widma
     void rotateSpectrum(bool direction);
-    void scaleHeatMap();
+    void rebuildHeatMap(bool resetAxes);
+    void fillHeatMapCells(std::size_t firstEpoch, std::size_t endEpoch);
+    void refreshSelection(unsigned long x, unsigned long y, bool refreshData);
+    void updateVisibleColorRange();
+    void showSpectrumMenu(const QPoint& position);
+    std::size_t mapRow(unsigned long channel) const;
+    bool velocityAscending = true;
+    bool colorRangeDirty = true;
     void setDarkMode();
     void setLightMode();
     void colorGraphs(QPen dataPen, QPen errorPen, QPen dotPen);
