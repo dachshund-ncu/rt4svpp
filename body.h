@@ -427,7 +427,6 @@ public slots:
     void setIVLRAction();
     // -- dark mode --
     void darkModeAction();
-    void darkModeSlot();
     // -- RMS SECTION --
     //void setIonRMSAction();
     //void setVonRMSAction();

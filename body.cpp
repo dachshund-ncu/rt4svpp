@@ -27,6 +27,7 @@
 #include <QPixmap>
 #include <QScreen>
 #include <QSettings>
+#include <QStyle>
 #include <QByteArray>
 #include <QTimer>
 #include <QEvent>
@@ -50,11 +51,21 @@ QString readStyleSheet(const QString& path)
     return QString::fromUtf8(file.readAll());
 }
 
+void setDialogButtonRole(QPushButton* button, const char* role, bool darkMode)
+{
+    button->setProperty("buttonRole", role);
+    if (!darkMode) {
+        // QDialogButtonBox can resolve the style while laying out its standard buttons.
+        button->style()->unpolish(button);
+        button->style()->polish(button);
+    }
+}
+
 void showInformationDialog(QDialog& dialog, QFormLayout& layout, bool darkMode,
                            int verticalSpacing = 10)
 {
     QPalette palette = dialog.palette();
-    palette.setColor(QPalette::Link, QColor(darkMode ? "#8CC9FF" : "#005A9C"));
+    palette.setColor(QPalette::Link, QColor(darkMode ? "#8CC9FF" : "#8E3D61"));
     dialog.setPalette(palette);
 
     layout.setContentsMargins(20, 20, 20, 20);
@@ -62,7 +73,7 @@ void showInformationDialog(QDialog& dialog, QFormLayout& layout, bool darkMode,
     layout.setVerticalSpacing(verticalSpacing);
     layout.setLabelAlignment(Qt::AlignLeft);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
-    buttons->button(QDialogButtonBox::Close)->setProperty("buttonRole", "secondary");
+    setDialogButtonRole(buttons->button(QDialogButtonBox::Close), "secondary", darkMode);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout.addRow(buttons);
     dialog.exec();
@@ -216,7 +227,25 @@ body::body(
     // --
 
     window.layout()->setMenuBar(superMegaMenuBar);
-    grid->addWidget(left_hand_list, 0, 0, 9, 1, Qt::AlignLeft);
+    grid->setHorizontalSpacing(0);
+    grid->addWidget(left_hand_list, 0, 0, 9, 1);
+    connect(left_hand_list, &vbox_mainw::viewRequested, this, [this](vbox_mainw::View view) {
+        if (dataTable.empty())
+            left_hand_list->setActiveView(vbox_mainw::NoView);
+        switch (view) {
+        case vbox_mainw::DynamicSpectrum:
+            display_dynamic_spectrum();
+            break;
+        case vbox_mainw::SingleSpectrum:
+            display_single_spectrum();
+            break;
+        case vbox_mainw::RmsSection:
+            open_rms_section_slot();
+            break;
+        case vbox_mainw::NoView:
+            break;
+        }
+    });
     grid->setColumnStretch(0, 0);
     grid->setColumnStretch(1, 1);
     for (int column = 2; column <= 5; ++column)
@@ -281,9 +310,14 @@ void body::showView(QWidget* view)
         displayedView->show();
     }
 
-    left_hand_list->DynamicSpectrum->setChecked(displayedView == dynspecWidget);
-    left_hand_list->SingleSpectrum->setChecked(displayedView == ssWidget);
-    left_hand_list->RMSSection->setChecked(displayedView == rms_sec_w);
+    auto tab = vbox_mainw::NoView;
+    if (displayedView == dynspecWidget)
+        tab = vbox_mainw::DynamicSpectrum;
+    else if (displayedView == ssWidget)
+        tab = vbox_mainw::SingleSpectrum;
+    else if (displayedView == rms_sec_w)
+        tab = vbox_mainw::RmsSection;
+    left_hand_list->setActiveView(tab);
     updateBar();
 }
 
@@ -692,9 +726,9 @@ void body::showExportSettings()
     isoTime->setChecked(dataTable.includesIsoTime());
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Save)->setProperty("buttonRole", "primary");
+    setDialogButtonRole(buttons->button(QDialogButtonBox::Save), "primary", dark_mode_enabled);
     buttons->button(QDialogButtonBox::Save)->setDefault(true);
-    buttons->button(QDialogButtonBox::Cancel)->setProperty("buttonRole", "secondary");
+    setDialogButtonRole(buttons->button(QDialogButtonBox::Cancel), "secondary", dark_mode_enabled);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
@@ -1370,11 +1404,6 @@ void body::close_rms_section_slot()
 //}
 
 
-void body::darkModeSlot()
-{
-    set_dark_mode(left_hand_list->DarthMode->isChecked());
-    savePreference("Appearance/darkMode", dark_mode_enabled);
-}
 void body::darkModeAction()
 {
     set_dark_mode(darthModeA->isChecked());
@@ -1385,7 +1414,6 @@ void body::set_dark_mode(bool mode)
 {
     dark_mode_enabled = mode;
     darthModeA->setChecked(mode);
-    left_hand_list->DarthMode->setChecked(mode);
     static const QString commonStyle = readStyleSheet(":/styles/material.qss");
     static const QString lightStyle = readStyleSheet(":/styles/light.qss");
     static const QString darkStyle = readStyleSheet(":/styles/dark.qss");

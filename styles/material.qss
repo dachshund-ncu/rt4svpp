@@ -1,11 +1,25 @@
 /* Shared component geometry and accent states. Load light.qss or dark.qss after this file. */
 
-QWidget[appSurface="view"],
 QWidget[appSurface="panel"],
 QWidget[appSurface="dialog"],
 QTabWidget#rmsTools::pane {
     border: 1px solid transparent;
     border-radius: 12px;
+}
+
+QWidget[appSurface="view"] {
+    border: 1px solid transparent;
+    border-left: none;
+    border-top-right-radius: 12px;
+    border-bottom-right-radius: 12px;
+}
+
+QTabBar#viewTabs::tab {
+    margin-bottom: 3px;
+    border: 1px solid transparent;
+    border-right: none;
+    border-top-left-radius: 12px;
+    border-bottom-left-radius: 12px;
 }
 
 QLabel[textRole="title"] {
@@ -54,11 +68,6 @@ QToolBar {
     spacing: 3px;
 }
 
-QToolBar#viewNavigation {
-    padding: 6px 4px;
-    spacing: 8px;
-}
-
 QToolBar::separator:horizontal {
     width: 1px;
     margin: 6px 4px;
@@ -86,20 +95,6 @@ QToolButton {
     padding: 4px;
     min-width: 20px;
     min-height: 20px;
-}
-
-QToolBar#viewNavigation QToolButton {
-    border-radius: 20px;
-    padding: 8px;
-}
-
-QToolBar#viewNavigation QToolButton:checked {
-    border-color: #C2185B;
-}
-
-QToolBar#viewNavigation QToolButton:focus:enabled:!checked {
-    border-color: transparent;
-    outline: none;
 }
 
 QWidget#spectrumTools QToolButton:checked {

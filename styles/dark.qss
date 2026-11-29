@@ -14,9 +14,19 @@ QDialog {
     background-color: #121212;
 }
 
-QWidget[appSurface="view"] {
-    background-color: #1A1A1A;
+QWidget[appSurface="view"],
+QTabBar#viewTabs::tab:selected {
+    background-color: rgba(42, 42, 42, 85);
     border-color: #303030;
+}
+
+QTabBar#viewTabs::tab:!selected {
+    background-color: rgba(57, 57, 57, 145);
+    border-color: #303030;
+}
+
+QTabBar#viewTabs::tab:hover:!selected {
+    background-color: rgba(77, 77, 77, 145);
 }
 
 QWidget[appSurface="panel"],
@@ -55,7 +65,6 @@ QPushButton:hover:enabled {
 
 QToolButton:pressed:enabled,
 QPushButton:pressed:enabled,
-QToolBar#viewNavigation QToolButton:checked,
 QToolButton:checked,
 QPushButton:checked {
     background-color: #393939;

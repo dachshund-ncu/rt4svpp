@@ -1,30 +1,29 @@
 #ifndef VBOX_MAIN_H
 #define VBOX_MAIN_H
 
-#include <QAction>
-#include <QCheckBox>
-#include <QToolBar>
-#include <QToolButton>
+#include <QWidget>
 
-class body;
+class QToolButton;
+class ViewTabBar;
 
-class vbox_mainw : public QToolBar
+class vbox_mainw : public QWidget
 {
+    Q_OBJECT
+
 public:
-    explicit vbox_mainw(body* parent);
+    enum View { DynamicSpectrum, SingleSpectrum, RmsSection, NoView };
 
-    QToolButton* DynamicSpectrum;
-    QToolButton* SingleSpectrum;
-    QToolButton* RMSSection;
-    QCheckBox* DarthMode = new QCheckBox("Darth Mode", this);
+    explicit vbox_mainw(QWidget* parent);
 
+    void setActiveView(View view);
     void darthMode(bool enabled);
 
-private:
-    QAction* Quit = new QAction(this);
+signals:
+    void viewRequested(View view);
 
-    void setLightMode();
-    void setDarkMode();
+private:
+    ViewTabBar* tabs;
+    QToolButton* quitButton;
 };
 
 #endif // VBOX_MAIN_H

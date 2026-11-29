@@ -49,6 +49,7 @@
         <file>images/spectrum/save-edits.svg</file>
         <file>images/spectrum/export-light-curve.svg</file>
         <file>images/spectrum/export-spectrum.svg</file>
+        <file>images/spectrum/range-limit.svg</file>
         <file>images/logo-umk-en.png</file>
     </qresource>
 </RCC>

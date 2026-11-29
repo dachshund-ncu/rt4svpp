@@ -126,7 +126,7 @@ QCPRange visibleColorRange(QCPColorMapData& data, const QCPRange& keys,
             ++rmsCount;
         }
     }
-    double lower = rmsCount ? static_cast<double>(3.0L * sumRms / rmsCount) : 0.0;
+    double lower = rmsCount ? static_cast<double>(2.0L * sumRms / rmsCount) : 0.0;
 
     std::vector<double> samples;
     samples.reserve(static_cast<std::size_t>(lastKey - firstKey + 1) * (lastValue - firstValue + 1));
@@ -186,7 +186,7 @@ heat_map_widget::heat_map_widget(spectral_container* dataTable) : dataTable(data
 
 void heat_map_widget::setToolbarIcons(bool darkMode)
 {
-    const QColor foreground = darkMode ? Qt::white : Qt::black;
+    const QColor foreground = darkMode ? QColor(Qt::white) : QColor("#21191D");
     Ibut->setIcon(spectrumIcon(":/images/spectrum/stokes-i.svg", foreground));
     Vbut->setIcon(spectrumIcon(":/images/spectrum/stokes-v.svg", foreground));
     LHCbut->setIcon(spectrumIcon(":/images/spectrum/lhc.svg", foreground));
@@ -196,10 +196,18 @@ void heat_map_widget::setToolbarIcons(bool darkMode)
     makeLcsButton->setIcon(spectrumIcon(":/images/spectrum/export-light-curve.svg", foreground));
     makeSpectrumButton->setIcon(spectrumIcon(":/images/spectrum/export-spectrum.svg", foreground));
 
-    yDownBorder->setIcon(QIcon(":/images/DOWNicon.svg"));
-    yUpBorder->setIcon(QIcon(":/images/UPicon.svg"));
-    xDownBorder->setIcon(QIcon(":/images/LEFTicon.svg"));
-    xUpBorder->setIcon(QIcon(":/images/RIGHTicon.svg"));
+    if (darkMode) {
+        yDownBorder->setIcon(QIcon(":/images/DOWNicon.svg"));
+        yUpBorder->setIcon(QIcon(":/images/UPicon.svg"));
+        xDownBorder->setIcon(QIcon(":/images/LEFTicon.svg"));
+        xUpBorder->setIcon(QIcon(":/images/RIGHTicon.svg"));
+    } else {
+        const QPixmap arrow(":/images/spectrum/range-limit.svg");
+        yDownBorder->setIcon(QIcon(arrow));
+        yUpBorder->setIcon(QIcon(arrow.transformed(QTransform().rotate(180))));
+        xDownBorder->setIcon(QIcon(arrow.transformed(QTransform().rotate(90))));
+        xUpBorder->setIcon(QIcon(arrow.transformed(QTransform().rotate(-90))));
+    }
     flag->setIcon(QIcon(darkMode ? ":/images/flag-regular.svg" : ":/images/flag-regular_black.svg"));
     rotate->setIcon(QIcon(darkMode ? ":/images/rotate-left-solid.svg" : ":/images/rotate-left-solid_black.svg"));
     rotate_minus->setIcon(QIcon(darkMode ? ":/images/rotate-right-solid.svg" : ":/images/rotate-right-solid_black.svg"));
@@ -1148,17 +1156,8 @@ void heat_map_widget::setDarkMode()
 
 void heat_map_widget::setLightMode()
 {
-    // -- odpowiednie długopisy --
-    QPen dataPen(QColor(0,0,255)); // graph
-    dataPen.setWidth(1);
-    QPen errorPen(QColor(105,105,105)); // errorbary
-    QPen dotPen(QColor(182,26,26));
-    // -- kolorujemy wykresy --
-    colorGraphs(dataPen, errorPen, dotPen);
-    // ------------------------
-    QPen spinesPen(Qt::black);
-    QPen background(Qt::transparent);
-    colorCanvas(background, spinesPen);
+    colorGraphs(QPen(QColor("#355E9B")), QPen(QColor("#82737A")), QPen(QColor("#8E3D61")));
+    colorCanvas(QPen(Qt::transparent), QPen(QColor("#514349")));
     setToolbarIcons(false);
 }
 

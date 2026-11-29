@@ -126,7 +126,7 @@ void single_spec_widget::updateObservationHighlight(int epoch)
     QFont font = listOfObservations->font();
     font.setBold(plotted);
     item->setFont(font);
-    const QColor highlight = darkMode ? QColor("#243953") : QColor("#DCEBFC");
+    const QColor highlight = darkMode ? QColor("#243953") : QColor("#F3DFE7");
     item->setBackground(plotted ? QBrush(highlight) : QBrush());
 }
 
@@ -309,14 +309,14 @@ void single_spec_widget::saveAllSpectraToGnuplotSlot()
 void single_spec_widget::darthMode(bool enabled)
 {
     darkMode = enabled;
-    const QColor foreground = enabled ? Qt::white : Qt::black;
+    const QColor foreground = enabled ? QColor(Qt::white) : QColor("#514349");
     SingleSpectrumWidget->setBackground(Qt::transparent);
     SingleSpectrumWidget->axisRect()->setBackground(Qt::transparent);
     colorSpines(SingleSpectrumWidget, QPen(foreground));
     auto* legend = SingleSpectrumWidget->legend;
     legend->setTextColor(foreground);
-    legend->setBrush(enabled ? QColor("#E6222222") : QColor("#F2FFFFFF"));
-    legend->setBorderPen(QPen(enabled ? QColor("#505050") : QColor("#C7CDD5")));
+    legend->setBrush(enabled ? QColor("#E6222222") : QColor("#FBF0F3"));
+    legend->setBorderPen(QPen(enabled ? QColor("#505050") : QColor("#D6C4CC")));
     for (std::size_t index = 0; index < epochsPlotted.size(); ++index) {
         styleSpectrum(SingleSpectrumWidget->graph(index), index);
         updateObservationHighlight(epochsPlotted[index]);

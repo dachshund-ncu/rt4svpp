@@ -588,6 +588,10 @@ QPen dataPen(QColor(135,206,250));
     tsysVsTime->graph(0)->setPen(dataPen);
     spectrumOnPopupWindow->graph(0)->setPen(dataPen);
     spectrumOnPopupWindow->graph(1)->setPen(QPen(Qt::white));
+    for (auto* plot : {RmsVsTime, intVsTime, spectrumOnPopupWindow}) {
+        plot->graph(2)->setPen(QPen(Qt::red));
+        plot->graph(3)->setPen(QPen(Qt::green));
+    }
     // -- crosshair --
 QPen crossPen(Qt::white);
     crossPen.setStyle(Qt::DashLine);
@@ -604,29 +608,26 @@ replotGraphs();
 
 void Rms_sec_widget::setLightMode()
 {
-QPen spinesPen(Qt::black);
-QPen background(Qt::transparent);
-colorCanvas(background, spinesPen);
-QPen dataPen(QColor(0,0,255));
-    RmsVsTime->graph(0)->setPen(dataPen);
-    RmsVsTime->graph(1)->setPen(QPen(Qt::black));
-    intVsTime->graph(0)->setPen(dataPen);
-    intVsTime->graph(1)->setPen(QPen(Qt::black));
-    tsysVsTime->graph(0)->setPen(dataPen);
-    spectrumOnPopupWindow->graph(0)->setPen(dataPen);
-    spectrumOnPopupWindow->graph(1)->setPen(QPen(Qt::black));
-    // -- crosshair --
-QPen crossPen(Qt::black);
+    const QColor foreground("#514349");
+    colorCanvas(QPen(Qt::transparent), QPen(foreground));
+
+    const QPen polarizationPens[] = {QPen(QColor("#355E9B")), QPen(QColor("#21191D")),
+                                     QPen(QColor("#9C3D53")), QPen(QColor("#286B55"))};
+    for (auto* plot : {RmsVsTime, intVsTime, spectrumOnPopupWindow}) {
+        for (int index = 0; index < 4; ++index)
+            plot->graph(index)->setPen(polarizationPens[index]);
+    }
+    tsysVsTime->graph(0)->setPen(polarizationPens[0]);
+
+    QPen crossPen(foreground);
     crossPen.setStyle(Qt::DashLine);
-setCrosshairPen(crossPen);
-    rmsCshLabel->setColor(Qt::black);
-    tsysCshLabel->setColor(Qt::black);
-    tintCshLabel->setColor(Qt::black);
-    // --------------
-    RmsVsTime->legend->setBrush(QColor(0, 0, 0, 50));
-    intVsTime->legend->setBrush(QColor(0, 0, 0, 50));
-    // replotujemy
-replotGraphs();
+    setCrosshairPen(crossPen);
+    rmsCshLabel->setColor(foreground);
+    tsysCshLabel->setColor(foreground);
+    tintCshLabel->setColor(foreground);
+    RmsVsTime->legend->setBrush(QColor("#FBF0F3"));
+    intVsTime->legend->setBrush(QColor("#FBF0F3"));
+    replotGraphs();
 }
 
 void Rms_sec_widget::colorCanvas(QPen background, QPen spines)
