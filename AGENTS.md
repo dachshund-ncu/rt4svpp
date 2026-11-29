@@ -6,24 +6,27 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 
 | Location | Responsibility |
 | --- | --- |
-| `main.cpp` | Checks `-v`/`--version`, parses arguments, handles help, and selects GUI or headless mode. Only the GUI branch creates a `QApplication`. |
+| `main.cpp` | Checks `-v`/`--version`, parses arguments, handles help, and selects GUI or headless mode. The GUI branch creates the `QApplication`, selects English and US formatting, requests Qt dialogs, and sets the application version used by About. |
 | `interface/cli.{h,cpp}` | Standard C++ argument parser and `CliOptions`. Positional paths and repeatable `--input` supply inputs. The shell expands globs. `--flagged_files` selects a flag list. |
-| `interface/cli_runner.cpp` | Loads a dataset once, resolves `all`, validates all requested bounds before writing, runs `--aov` before `--aot`, and reports paths and status. Ranges are inclusive and 1-based. Repeated operations are supported. |
-| `body.{h,cpp}` | `QMainWindow` controller. Builds menus and the central layout, manages view switching, loads and reloads observations, and calls processing methods from slots. `QSettings` under `NCU` / `RT4SV++` stores geometry, dark mode, export format, CSV delimiter, and optional ISO timestamps. |
+| `interface/cli_runner.cpp` | Loads a dataset once and resolves `all` against the first Stokes I row's channel count for AOV and the loaded epoch count for AOT. Validates the requested bounds before writing, runs all `--aov` operations before `--aot`, and reports paths and status. Ranges are inclusive and 1-based. |
+| `body.{h,cpp}` | `QMainWindow` controller. Builds menus and the central layout, manages view switching and theming, loads and reloads observations, and calls processing methods from slots. `QSettings` under `NCU` / `RT4SV++` stores geometry, dark mode, export format, CSV delimiter, and optional ISO timestamps. |
 | `data/spectral_container.{h,cpp}` | Shared Qt-independent model for both entry points. Owns observations, metadata, flag resolution, time and velocity conversion, RMS values, and normalization coefficients. |
 | `data/*.cpp` | Additional `spectral_container` methods. `averovervelocity.cpp` and `averovertime.cpp` implement CLI and GUI averaging. `integrate.cpp`, `extractlcs.cpp`, and `spectralindex.cpp` implement integration, peak-based light curves, and VI/FI/reduced χ². `calibration.cpp` manages LHC/RHC calibration. `rotation.cpp` edits spectra and writes changes to the input files. `wd.cpp`, `exportvaroiusdata.cpp`, and `savespectrumtoascii.cpp` write dynamic spectra, RMS/Tsys series, and ASCII spectra. |
 | `data/export_table.h` | Shared row writer for fixed-width text and CSV. CSV uses the classic locale and quotes fields that contain the delimiter, quotes, or line breaks. |
 | `libs/qcustomplot.{h,cpp}` | Vendored QCustomPlot 2.1.1, compiled with the application. `LICENSE.md` describes the application source, vendored code, and binary distribution terms. |
-| `resources.qrc`, `images/` | Compiled GUI icons and logos addressed by `:/images/...`. |
+| `resources.qrc`, `styles/`, `images/` | Compiled application stylesheets at `:/styles/...` and icons and logos at `:/images/...`. |
 | `sample_data/`, `tests/` | Cepheus A FITS observations, a list (`lista`), two flag files, and standalone parser and numerical regression tests. The `_AVR.fits` files contain FITS binary tables. |
 
 ### GUI entry points
 
-- `UI/vbox_main.*` builds the left toolbar. `body.cpp` wires the menus and view actions and changes the widgets shown in the central grid.
-- `UI/heat_map_widget.*` displays the dynamic spectrum by sorted epoch and velocity. Selection drives the crosshair, spectrum at the selected epoch, light curve at the selected channel, and access to observation properties in `UI/contentviewer.*`. This view also handles normalization display, polarization, rotation, flagging, and saving edits.
+- `UI/vbox_main.*` builds the vertical navigation toolbar for the Dynamic Spectrum, Single Spectrum, and RMS views. `body::showView` swaps the active view in the central grid and synchronizes the selected toolbar button and the visible view-specific menu.
+- `UI/heat_map_widget.*` displays the dynamic spectrum by sorted epoch and velocity. Selection drives the crosshair, spectrum at the selected epoch, light curve at the selected channel, and the observation details. The view has a wrapping toolbar for polarization, range controls, rotation, flagging, saving edits, and exporting the selected spectrum or light curve. It also handles heat-map normalization and the logarithmic color scale.
+- `UI/contentviewer.*` shows the selected observation's filename, absolute path, and metadata in a read-only two-column table. The Copy shortcut and context menu copy selected cells as tab-separated text.
 - `UI/single_spec_widget.*` overlays selected epoch spectra and exports them. `UI/rms_sec_widget.*` displays RMS, Tsys, and integrated flux versus MJD, with synchronized selections and a spectrum popup. `UI/rms_selector.*` configures the two RMS windows.
 - `UI/integrate_widget.*` supplies the reused two-bound form for integration, averaging, normalization, and light-curve extraction. `UI/varcoefscalcwidget.*` supplies the epoch bounds and fractional calibration uncertainty for variability coefficients. `UI/export_dynamic_spectrum_widget.*` supplies export bounds. `UI/calsection.*` implements legacy calibration controls whose menu entry is currently disabled.
-- `UI/custom_ui_elements.h` defines the active shared widget and message-box styles. The separate `UI/custom_widget.*` and `UI/custom_message_box.*` pairs are outside the qmake target.
+- The Advanced menu contains **Darth Mode**, **Export settings…**, **Help…**, and **About…**. `body::showShortcutHelp` reads the dynamic-spectrum key sequences from the view and lists the observation table's Copy shortcut. `body::showAbout` uses the version set by `main.cpp`.
+- `body::set_dark_mode` applies `styles/material.qss` followed by either `styles/dark.qss` or `styles/light.qss` to the application. Dark mode is the default for a fresh configuration. Each plot view updates its QCustomPlot colors in C++, and the navigation and spectrum controls update theme-dependent icons where needed.
+- `UI/custom_ui_elements.h` provides the shared panel, popup, spacer, and message dialog widgets. The stylesheets use object names and dynamic properties such as `appSurface`, `textRole`, and `buttonRole`. The separate `UI/custom_widget.*` and `UI/custom_message_box.*` pairs are outside the qmake target.
 
 ## Data flow and contracts
 
@@ -53,7 +56,7 @@ mkdir -p build/local
 ./build/local/rt4sv++ --help
 ```
 
-Run both standalone tests from the repository root. The parser test uses only the standard library. The numerical test links CCfits and CFITSIO, drives the shared model, and checks the generated CSV against reference values.
+Run both standalone tests from the repository root. The parser test uses only the standard library. The numerical test links CCfits and CFITSIO and checks integration, time averaging, and variability against reference values using a synthetic dataset and CSV exports. It also checks rejection of incompatible row shapes in integration, time averaging, variability, and normalization.
 
 ```sh
 mkdir -p build/numerical-results
@@ -63,15 +66,17 @@ g++ -std=c++17 tests/test_numerical.cpp data/*.cpp -lCCfits -lcfitsio -o build/t
 ./build/test_numerical build/numerical-results
 ```
 
-Run a headless smoke test from the build directory to keep outputs away from the sample inputs. The command should produce an AOV file with two data rows and an AOT file with one row per channel. Check an invalid range for a nonzero exit status and no newly written files. Launch `./build/local/rt4sv++` with the same two inputs on a desktop to exercise view switching, reload, and plot selection.
+Run a headless smoke test from the build directory to keep outputs away from the sample inputs. The command should produce an AOV file with two data rows and an AOT file with 2,048 data rows. In a clean output directory, repeat the test with `--aot 1 3` in place of `--aot all` and check that the exit status is nonzero and no export appears. Launch `./build/local/rt4sv++` with the same two inputs on a desktop to exercise view switching, reload, plot selection, Help, About, and both themes.
 
 ```sh
 (cd build/local && ./rt4sv++ --input ../../sample_data/cepa_55006716_AVR.fits ../../sample_data/cepa_55008703_AVR.fits --aov 100 110 --aot all)
 ```
 
-The native package workflow uses Podman on x86_64. Run `./packaging/build.sh ubuntu 24.04`, `./packaging/build.sh fedora 44`, or `./packaging/build.sh all`. The wrapper mounts the working tree read-only and the container snapshots it, builds the binary, runs help/version checks, and stages a desktop entry and icon. `.deb` and `.rpm` artifacts go to `dist/`. `RT4SVPP_VERSION` sets the package version and the executable version is defined separately in `main.cpp`. See `README-PACKAGING.md` for target releases and installation checks.
+The native package workflow uses Podman on x86_64. `packaging/build.sh` accepts Ubuntu `22.04`, `24.04`, and `26.04`, Fedora `44` and `45`, or `all` to build those targets sequentially. For example, run `./packaging/build.sh ubuntu 24.04`. The wrapper mounts the working tree read-only. `packaging/container-build.sh` snapshots the source, including uncommitted changes, builds the binary, runs help/version checks, and stages the desktop entry and Deathstaradder icon. Set `RT4SVPP_ICON` to override the icon. `.deb` and `.rpm` artifacts go to `dist/`. `RT4SVPP_VERSION` overrides the default package version in `packaging/build.sh`. Update the executable version in `main.cpp` separately when preparing a release. See `README-PACKAGING.md` for installation checks.
 
-The November 2026 review used Fedora 44, Qt 6.11.2, and GCC 16.2.1. The release build, help/version commands, all 19 parser tests, and the numerical regression suite passed. With two FITS inputs supplied in reverse order, AOT matched the arithmetic flux average and the propagated RMS from the two singleton exports. Excluding one input via a custom flag file reproduced the remaining singleton. An invalid AOT bound prevented a preceding AOV export. The full fixture list yielded 990 of 992 epochs and 2,048 channels after default flagging. GUI verification covered offscreen startup. Desktop interaction, raw AVR ingest, write-back, and container packaging still need integration coverage.
+RT4SV++ 1.49 was verified on Fedora 44 with Qt 6.11.2 and GCC 16.2.1. The release build, help/version commands, all 19 parser tests, and the numerical regression suite passed. With two FITS inputs supplied in reverse order, AOT matched the arithmetic flux average and the propagated RMS from the two singleton exports. Excluding one input via a custom flag file reproduced the remaining singleton. An invalid AOT bound prevented a preceding AOV export. The full fixture list yielded 990 of 992 epochs and 2,048 channels after default flagging.
+
+Offscreen GUI checks covered startup with FITS inputs in both themes, navigation and view-specific menus, reload, theme switching, Help, About, and the observation properties table. Desktop interaction, raw AVR ingest, write-back, and container package builds still need integration coverage.
 
 ## Coding conventions
 
@@ -80,7 +85,8 @@ The November 2026 review used Fedora 44, Qt 6.11.2, and GCC 16.2.1. The release 
 - Apply Qt parent ownership to child widgets and QCustomPlot ownership to registered items and plottables. Use values or RAII for other ownership. Treat view pointers to the dataset as borrows and ensure the dataset outlives the views.
 - Keep observation metadata, axes, fluxes, uncertainties, and edit state aligned through loading, sorting, and reload. Validate every row an operation reads, and convert 1-based bounds at the computation boundary. Preserve polarization order, units, filenames, and text and CSV column order unless the change explicitly updates the contract.
 - Verify science changes against known numerical results, including singleton and full ranges, flagged epochs, polarization-specific errors, and short or incompatible inputs. Exercise the GUI and CLI when touching shared behavior.
-- Register new source files and Qt meta-object headers in `ui_class.pro` and new assets in `resources.qrc`. Keep generated files, local packaging outputs, and edits to sample observations out of source changes.
+- Keep common widget styling in `styles/material.qss` and theme-specific styling in `styles/light.qss` and `styles/dark.qss`. Check both themes when changing plot colors, icons, or stylesheet selectors.
+- Register new source files and Qt meta-object headers in `ui_class.pro` and new assets and stylesheets in `resources.qrc`. Keep generated files, local packaging outputs, and edits to sample observations out of source changes.
 
 ## Technical debt and review findings
 
@@ -96,8 +102,8 @@ The November 2026 review used Fedora 44, Qt 6.11.2, and GCC 16.2.1. The release 
 ### Architecture and ownership
 
 - **Shared mutable model.** `spectral_container` combines readers, data storage, editing, numerical routines, flag I/O, formatting, and exports in one public mutable object. Loads, sorting, clears, and callers independently maintain parallel vectors. The current numerical tests read exported CSV. Encapsulating dataset invariants and separating calculations from writing would let more tests exercise calculations directly and reduce GUI/CLI drift.
-- **Large GUI controller.** `body` combines file dialogs, loading, navigation, plotting state, themes, settings, and processing actions. Refresh logic is repeated across startup, file selection, reload, and view switching. Old flagging code, the unused `bubbleSortEpochs`, and parallel widget/style implementations obscure the active paths. Consolidate shared behavior incrementally around the existing entry points.
-- **Leaked allocations and unclear widget lifetimes.** `body.h` heap-allocates the shared dataset without a corresponding owner cleanup. The heat-map constructor borrows that dataset. The parentless RMS selector and RMS spectrum popup, and `contentViewer` which ignores its parent, lack explicit owners. Some widgets become owned only after being added to a layout, so an unopened view can remain unowned. `vbox_main.cpp` also heap-allocates a `QSize` for a value argument. Audit QObject and QCustomPlot ownership before changing deletion paths.
+- **Large GUI controller.** `body` combines file dialogs, loading, navigation, plotting state, themes, settings, and processing actions. `showView` centralizes view placement and menu visibility. Dataset refresh still has separate startup, file selection, and reload paths, and reload fills the RMS view twice. Old flagging code and the unused `bubbleSortEpochs` remain.
+- **Leaked allocations and unclear widget lifetimes.** `body.h` heap-allocates the shared dataset without a corresponding owner cleanup. The view constructors borrow that dataset. The RMS selector, RMS spectrum popup, and observation properties window are created without parents. Some views acquire a parent when first added to the layout, so an unopened view can remain unowned. Audit QObject and QCustomPlot ownership before changing deletion paths.
 - **Build and verification gaps.** The standalone parser and numerical tests are outside qmake, packaging, and CI. Release optimization and LTO are forced in the project file, and `.clangd` includes a placeholder Qt include directory. The package scripts cover several Linux releases but only smoke-test help and version in the container. The CLI help omits `all` and the version flags already implemented by the application.
 
 ### Performance candidates
