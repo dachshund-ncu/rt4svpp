@@ -29,11 +29,11 @@ mkdir -p "$notices"
 cp LICENSE.md "$notices/RT4SVPP.txt"
 cp packaging/GPL-3.0.txt "$notices/"
 # Include notices and record the exact Homebrew kegs for third-party source lookup.
-{
-  for formula in qtbase qtsvg $(brew deps --installed qtbase qtsvg ccfits cfitsio) ccfits cfitsio; do
-    brew list --versions "$formula"
-  done
-} | sort -u > "$notices/Homebrew-formulas.txt"
+dependencies=$(brew deps --installed --union qtbase qtsvg ccfits cfitsio)
+printf '%s\n' qtbase qtsvg ccfits cfitsio "$dependencies" | sort -u |
+  while read -r formula; do
+    [[ -z "$formula" ]] || brew list --versions "$formula"
+  done > "$notices/Homebrew-formulas.txt"
 while read -r formula _; do
   keg=$(brew --prefix "$formula")
   mkdir -p "$notices/$formula"
@@ -43,6 +43,21 @@ while read -r formula _; do
     cp -R "$keg/share/licenses/." "$notices/$formula/"
   fi
 done < "$notices/Homebrew-formulas.txt"
+
+# Some bottles omit the upstream license files. Fetch the source archives
+# through the installed formulas so Homebrew verifies their checksums.
+for formula in qtbase qtsvg; do
+  brew fetch --build-from-source "$formula"
+  source_archive=$(brew --cache --build-from-source "$formula")
+  tar -xf "$source_archive" -C "$notices/$formula" --strip-components 1 --include '*/LICENSES/*'
+  test -f "$notices/$formula/LICENSES/LGPL-3.0-only.txt"
+done
+if [[ ! -f "$notices/cfitsio/License.txt" ]]; then
+  brew fetch --build-from-source cfitsio
+  source_archive=$(brew --cache --build-from-source cfitsio)
+  tar -xf "$source_archive" -C "$notices/cfitsio" --strip-components 1 --include '*/License.txt'
+  test -f "$notices/cfitsio/License.txt"
+fi
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
