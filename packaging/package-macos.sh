@@ -55,8 +55,12 @@ done
 if [[ ! -f "$notices/cfitsio/License.txt" ]]; then
   brew fetch --build-from-source cfitsio
   source_archive=$(brew --cache --build-from-source cfitsio)
-  tar -xf "$source_archive" -C "$notices/cfitsio" --strip-components 1 --include '*/License.txt'
-  test -f "$notices/cfitsio/License.txt"
+  license_member=$(tar -tf "$source_archive" | awk '/(^|\/)License\.txt$/ && !found { print; found = 1 }')
+  if [[ -z "$license_member" ]]; then
+    echo "CFITSIO license is missing from $source_archive" >&2
+    exit 1
+  fi
+  tar -xOf "$source_archive" "$license_member" > "$notices/cfitsio/License.txt"
 fi
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
