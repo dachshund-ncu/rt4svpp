@@ -39,7 +39,7 @@ std::string readFile(const fs::path& path)
 {
     std::ifstream file(path, std::ios::binary);
     if (!file)
-        throw std::runtime_error("Cannot open test file " + path.string());
+        throw std::runtime_error("Cannot open test file " + path.u8string());
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
@@ -91,7 +91,7 @@ void alterFits(const fs::path& path, long rows, double velocity, const char* dat
 {
     fitsfile* fits = nullptr;
     int status = 0;
-    fits_open_diskfile(&fits, path.c_str(), READWRITE, &status);
+    fits_open_diskfile(&fits, path.u8string().c_str(), READWRITE, &status);
     checkFitsStatus(status);
     fits_movabs_hdu(fits, 2, nullptr, &status);
     fits_update_key(fits, TDOUBLE, "VSYS", &velocity, nullptr, &status);
@@ -108,7 +108,7 @@ void makeMissingFitsSample(const fs::path& path)
 {
     fitsfile* fits = nullptr;
     int status = 0;
-    fits_open_diskfile(&fits, path.c_str(), READWRITE, &status);
+    fits_open_diskfile(&fits, path.u8string().c_str(), READWRITE, &status);
     checkFitsStatus(status);
     fits_movabs_hdu(fits, 2, nullptr, &status);
     fits_write_col_null(fits, 1, 100, 1, 1, &status);
@@ -121,7 +121,7 @@ std::array<double, 2> rawFitsEdges(const fs::path& path)
 {
     fitsfile* fits = nullptr;
     int status = 0;
-    fits_open_diskfile(&fits, path.c_str(), READONLY, &status);
+    fits_open_diskfile(&fits, path.u8string().c_str(), READONLY, &status);
     checkFitsStatus(status);
     fits_movabs_hdu(fits, 2, nullptr, &status);
     std::array<double, 2> edges{};
@@ -147,14 +147,14 @@ void testLoading(const fs::path& root, const fs::path& early, const fs::path& la
     const auto tied = root / "tied.fits";
     fs::copy_file(late, tied);
     const auto list = root / "list.txt";
-    writeFile(list, late.filename().string() + "\r\n\r\n" + early.filename().string() +
-                    "\n" + tied.filename().string() + "\n");
+    writeFile(list, late.filename().u8string() + "\r\n\r\n" + early.filename().u8string() +
+                    "\n" + tied.filename().u8string() + "\n");
 
     spectral_container data;
     require(data.empty() && !data.canReload(), "A default dataset has observations or a reload selection");
     expectError([&] { data.reload(); }, "No observation inputs");
     std::vector<std::size_t> progress;
-    data.load({list.string()}, [&](std::size_t current, std::size_t total) {
+    data.load({list.u8string()}, [&](std::size_t current, std::size_t total) {
         require(total == 3, "Progress must count all selected files");
         if (current == 3)
             require(data.empty(), "Progress saw a partially published load");
@@ -164,11 +164,11 @@ void testLoading(const fs::path& root, const fs::path& early, const fs::path& la
     require(data.size() == 3 && data.commonChannelCount() == 2048 && data.canReload(),
             "The observation list did not load");
     const auto& first = data.observation(0);
-    require(first.filename == early.filename() && first.absolutePath == early &&
+    require(first.filename == early.filename().u8string() && fs::u8path(first.absolutePath) == early &&
             first.isoTime == "2009-06-24T17:11:29" && first.mjd < data.observation(1).mjd,
             "Chronological sort detached the filename, path or time");
-    require(data.observation(1).filename == late.filename() &&
-            data.observation(2).filename == tied.filename(), "Sorting did not preserve equal-MJD input order");
+    require(data.observation(1).filename == late.filename().u8string() &&
+            data.observation(2).filename == tied.filename().u8string(), "Sorting did not preserve equal-MJD input order");
     require(first.properties().find(first.isoTime) != std::string::npos &&
             first.properties().find(first.filename) != std::string::npos &&
             std::abs(first.restFrequencyMHz - 6668.51807) < 1e-7 && first.bandwidthMHz == 2. &&
@@ -196,12 +196,12 @@ void testLoading(const fs::path& root, const fs::path& early, const fs::path& la
     writeFile(broken, "SIMPLE  =");
     writeFile(brokenAvr, "???\n");
     expectError([&] { data.load({}); }, "No observation inputs");
-    expectError([&] { data.load({empty.string()}); }, empty.string());
-    expectError([&] { data.load({broken.string()}); }, broken.string());
-    expectError([&] { data.load({brokenAvr.string()}); }, "Truncated AVR");
-    expectError([&] { data.load({early.string(), missing.string()}); }, missing.string());
+    expectError([&] { data.load({empty.u8string()}); }, empty.u8string());
+    expectError([&] { data.load({broken.u8string()}); }, broken.u8string());
+    expectError([&] { data.load({brokenAvr.u8string()}); }, "Truncated AVR");
+    expectError([&] { data.load({early.u8string(), missing.u8string()}); }, missing.u8string());
     expectError([&] {
-        data.load({late.string()}, [](std::size_t current, std::size_t) {
+        data.load({late.u8string()}, [](std::size_t current, std::size_t) {
             if (current != 0)
                 throw std::runtime_error("interrupted");
         });
@@ -211,37 +211,37 @@ void testLoading(const fs::path& root, const fs::path& early, const fs::path& la
             "A failed load changed the current observations, normalization or edit state");
 
     spectral_container invalidFlags;
-    invalidFlags.setFlaggedFile(early.string());
-    expectError([&] { invalidFlags.load({early.string()}); }, "Flag file refers to an input observation");
+    invalidFlags.setFlaggedFile(early.u8string());
+    expectError([&] { invalidFlags.load({early.u8string()}); }, "Flag file refers to an input observation");
     const auto flags = root / "flagged_obs.dat";
-    writeFile(flags, late.filename().string()); // The flag action must add a newline first.
+    writeFile(flags, late.filename().u8string()); // The flag action must add a newline first.
     data.flag(1);
-    require(readFile(flags) == late.filename().string() + "\n" + early.filename().string() + "\n",
+    require(readFile(flags) == late.filename().u8string() + "\n" + early.filename().u8string() + "\n",
             "Flagging attached the basename to another entry");
-    writeFile(flags, readFile(flags) + tied.filename().string() + "\n");
+    writeFile(flags, readFile(flags) + tied.filename().u8string() + "\n");
     expectError([&] { data.reload(); }, "All selected observations are flagged");
     require(data.size() == 3 && data.hasEdits(), "An all-flagged reload changed the current dataset");
     spectral_container allFlagged;
-    expectError([&] { allFlagged.load({list.string()}); }, "All selected observations are flagged");
+    expectError([&] { allFlagged.load({list.u8string()}); }, "All selected observations are flagged");
     require(allFlagged.empty(), "An all-flagged first load published a dataset");
 
-    writeFile(flags, early.filename().string() + "\n");
+    writeFile(flags, early.filename().u8string() + "\n");
     progress.clear();
     data.reload([&](std::size_t current, std::size_t total) {
         require(total == 3, "Progress skipped a flagged epoch");
         progress.push_back(current);
     });
-    require(data.size() == 2 && !data.hasEdits() && data.observation(0).filename == late.filename() &&
+    require(data.size() == 2 && !data.hasEdits() && data.observation(0).filename == late.filename().u8string() &&
             data.observation(1).normalization[StokesI] == 1. &&
             progress == std::vector<std::size_t>{0, 1, 2, 3}, "Flagged reload or derived state reset failed");
     writeFile(flags, "");
     data.reload();
-    require(data.size() == 3 && data.observation(0).filename == early.filename(),
+    require(data.size() == 3 && data.observation(0).filename == early.filename().u8string(),
             "Reload failed to recover a previously flagged observation");
 
-    writeFile(list, late.filename().string() + "\n");
+    writeFile(list, late.filename().u8string() + "\n");
     data.reload();
-    require(data.size() == 1 && data.observation(0).filename == late.filename(),
+    require(data.size() == 1 && data.observation(0).filename == late.filename().u8string(),
             "Reload failed to re-read the original observation list");
 }
 
@@ -261,23 +261,23 @@ void testGrids(const fs::path& root, const fs::path& early, const fs::path& late
     alterFits(invalidDate, 2048, -3., "2009-02-30T17:11:29");
 
     spectral_container data;
-    data.load({early.string(), shifted.string()});
+    data.load({early.u8string(), shifted.u8string()});
     expectError([&] { data.averOverTime4Pols(1, 2); }, "shifted.fits");
     expectError([&] { data.spectralIndex4Pol(1, 2); }, "shifted.fits");
-    expectError([&] { data.load({invalidDate.string()}); }, "Invalid observation date");
-    expectError([&] { data.load({missingSample.string()}); }, "Invalid polarization samples");
-    require(data.size() == 2 && data.observation(1).filename == shifted.filename(),
+    expectError([&] { data.load({invalidDate.u8string()}); }, "Invalid observation date");
+    expectError([&] { data.load({missingSample.u8string()}); }, "Invalid polarization samples");
+    require(data.size() == 2 && data.observation(1).filename == shifted.filename().u8string(),
             "A malformed date replaced the active dataset");
 
     expectError([&] { data.setRmsWindows({0, 100, 300, 500}); }, "Channel range");
     expectError([&] { data.setRmsWindows({1, 5, 5, 8}); }, "disjoint");
     data.setRmsWindows({100, 200, 300, 400});
-    expectError([&] { data.load({shorter.string()}); }, "short.fits");
+    expectError([&] { data.load({shorter.u8string()}); }, "short.fits");
     require(data.commonChannelCount() == 2048 && data.rmsWindows()[0] == 100,
             "Invalid RMS configuration changed the active dataset");
 
     spectral_container mixed;
-    mixed.load({early.string(), shorter.string()});
+    mixed.load({early.u8string(), shorter.u8string()});
     require(mixed.commonChannelCount() == 64 && mixed.observation(0).channels.size() == 2048 &&
             mixed.observation(1).channels.size() == 64 && mixed.rmsWindows().back() <= 64,
             "Mixed widths or short default RMS windows are invalid");
@@ -289,10 +289,10 @@ void testGrids(const fs::path& root, const fs::path& early, const fs::path& late
 
 void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& late)
 {
-    const auto avr = root / "generated.AVR.DAT";
+    const auto avr = root / fs::u8path(u8"generated-\u0141.AVR.DAT");
     makeAvr(avr);
     spectral_container avrData;
-    avrData.load({avr.string()});
+    avrData.load({avr.u8string()});
     const auto& original = avrData.observation(0);
     require(original.format == ObservationFormat::Avr && original.isoTime == "2009-06-24T17:11:29" &&
             original.dateTime[5] == 29.25 && original.flux[StokesV][24] == 2. &&
@@ -301,7 +301,7 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
     avrData.rotate(1, 1, true, true, false, false, false);
     require(avrData.observation(0).flux[StokesI][24] == 1.001 &&
             avrData.observation(0).flux[StokesV][24] == 2., "AVR Stokes I edit changed another polarization");
-    require(avrData.saveModifiedEpochs() == std::vector<std::string>{avr.string()}, "AVR save reported wrong paths");
+    require(avrData.saveModifiedEpochs() == std::vector<std::string>{avr.u8string()}, "AVR save reported wrong paths");
     const auto savedAvr = avrData.observation(0);
     avrData.reload();
     checkEditedReload(savedAvr, avrData.observation(0));
@@ -309,7 +309,7 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
             "AVR write-back discarded unrelated records");
 
     spectral_container fitsData;
-    fitsData.load({late.string(), early.string()});
+    fitsData.load({late.u8string(), early.u8string()});
     const auto earlyBytes = readFile(early);
     const auto lateBytes = readFile(late);
     const auto rawEdges = rawFitsEdges(late);
@@ -332,7 +332,7 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
     expectError([&] { fitsData.saveModifiedEpochs(); }, "read-only");
     require(fitsData.hasEdits() && readFile(late) == lateBytes, "Read-only save changed the source or retry state");
     fs::permissions(late, permissions);
-    require(fitsData.saveModifiedEpochs() == std::vector<std::string>{late.string()} &&
+    require(fitsData.saveModifiedEpochs() == std::vector<std::string>{late.u8string()} &&
             !fitsData.hasEdits() && readFile(early) == earlyBytes && readFile(late) != lateBytes &&
             rawFitsEdges(late) == rawEdges, "Saving the last sorted FITS epoch changed the wrong data");
     fitsData.reload();
@@ -349,7 +349,7 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
             "Failed write overwrote the externally changed source or lost retry state");
     require(fitsData.hasEdits(), "Failed write cleared pending edits");
     for (const auto& entry : fs::directory_iterator(root))
-        require(entry.path().filename().string().find(".rt4sv-edit-") != 0, "A write left staging files");
+        require(entry.path().filename().u8string().find(".rt4sv-edit-") != 0, "A write left staging files");
 }
 
 void testCalibration(const fs::path& root)
@@ -364,11 +364,11 @@ void testCalibration(const fs::path& root)
     writeFile(invalidCalibration, "5006 0\n");
 
     spectral_container data;
-    data.load({avr.string()});
+    data.load({avr.u8string()});
     expectError([&] { data.calibrateAll(); }, "both circular-polarization");
-    data.loadLHCCaltab(lhcCalibration.string());
-    data.loadRHCCaltab(rhcCalibration.string());
-    expectError([&] { data.loadLHCCaltab(invalidCalibration.string()); }, "Invalid calibration row");
+    data.loadLHCCaltab(lhcCalibration.u8string());
+    data.loadRHCCaltab(rhcCalibration.u8string());
+    expectError([&] { data.loadLHCCaltab(invalidCalibration.u8string()); }, "Invalid calibration row");
     const auto original = data.observation(0);
     data.setNormalizationCoeffs(100, 100);
     data.calibrateAll();
@@ -393,7 +393,7 @@ void testCalibration(const fs::path& root)
     checkEditedReload(saved, data.observation(0));
 
     writeFile(lhcCalibration, "5006 1000000000000\n");
-    data.loadLHCCaltab(lhcCalibration.string());
+    data.loadLHCCaltab(lhcCalibration.u8string());
     data.calibrateAll();
     const auto bytes = readFile(avr);
     expectError([&] { data.saveModifiedEpochs(); }, "fixed-width field");
@@ -403,13 +403,13 @@ void testCalibration(const fs::path& root)
 void testExportErrors(const fs::path& root, const fs::path& early)
 {
     spectral_container fromDisk;
-    fromDisk.load({early.string()});
+    fromDisk.load({early.u8string()});
     spectral_container data(fromDisk.observations(), root);
     const auto path = data.getAverOverVelFileName(100, 110);
-    fs::create_directory(path);
+    fs::create_directory(fs::u8path(path));
     expectError([&] { data.averageOverVelocity4Pols(100, 110, false); }, path);
     const auto timePath = data.getAverOverTimeFileName(1, 1);
-    fs::create_directory(timePath);
+    fs::create_directory(fs::u8path(timePath));
     expectError([&] { data.averOverTime4Pols(1, 1); }, timePath);
     if (fs::exists("/dev/full")) {
         expectError([] {
@@ -430,12 +430,13 @@ int main(int argc, char** argv)
     }
     try {
         const auto fixtures = fs::absolute(argv[1]);
-        const auto output = fs::absolute(argv[2]);
+        const auto output = fs::absolute(argv[2]).lexically_normal();
         require(fs::create_directory(output), "Test output directory must be new");
         const auto early = output / "cepa_55006716_AVR.fits";
-        const auto late = output / "cepa_55008703_AVR.fits";
+        const auto lateFixture = "cepa_55008703_AVR.fits";
+        const auto late = output / fs::u8path(u8"cepa-\u0141.fits");
         fs::copy_file(fixtures / early.filename(), early);
-        fs::copy_file(fixtures / late.filename(), late);
+        fs::copy_file(fixtures / lateFixture, late);
         testLoading(output, early, late);
         testGrids(output, early, late);
         testWriteBack(output, early, late);

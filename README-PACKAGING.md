@@ -26,10 +26,10 @@ To build all targets sequentially:
 ./packaging/build.sh all
 ```
 
-The package version defaults to `1.49`. Set `RT4SVPP_VERSION` to override it with a numeric, dot-separated version. The executable gets its version from `main.cpp`, so update it there when preparing a release.
+The package version defaults to `1.51`. Set `RT4SVPP_VERSION` to override it with a numeric, dot-separated version. The executable gets its version from `main.cpp`, so update it there when preparing a release.
 
 ```bash
-RT4SVPP_VERSION=1.49.1 ./packaging/build.sh ubuntu 24.04
+RT4SVPP_VERSION=1.51.1 ./packaging/build.sh ubuntu 24.04
 ```
 
 Builds copy the current working tree, including uncommitted changes, from a read-only mount into the container. Packages are written to `dist/`.
@@ -39,14 +39,14 @@ Builds copy the current working tree, including uncommitted changes, from a read
 Install the package built for the target distribution and release. This example uses Ubuntu 24.04.
 
 ```bash
-sudo apt install ./dist/rt4svpp_1.49-1_ubuntu24.04_amd64.deb
+sudo apt install ./dist/rt4svpp_1.51-1_ubuntu24.04_amd64.deb
 rt4sv++ --version
 ```
 
 For Fedora 44, use the corresponding RPM. Fedora 45 builds use the `.fc45` suffix.
 
 ```bash
-sudo dnf install ./dist/rt4svpp-1.49-1.fc44.x86_64.rpm
+sudo dnf install ./dist/rt4svpp-1.51-1.fc44.x86_64.rpm
 rt4sv++ --version
 ```
 
@@ -71,3 +71,57 @@ The build selects a Deathstaradder SVG or PNG from the source tree. Set `RT4SVPP
 The DEB uses `dpkg-shlibdeps` to calculate shared-library dependencies. The RPM uses automatic ELF dependency extraction. APT and DNF install the system libraries, including Qt 6, CCfits, and CFITSIO, as needed.
 
 The build container checks `--version` and `--help`. Before a release, verify installation and GUI startup on a clean system for each target.
+
+## GitHub Actions packages
+
+| Workflow | Targets | Downloads |
+| --- | --- | --- |
+| Linux packages | Ubuntu 22.04, 24.04, 26.04 and Fedora 44, 45 on x86-64 | DEB or RPM for the matching distribution |
+| Windows portable package | Windows 10 (1903 or later) and Windows 11 on x86-64 | Portable ZIP with a console-capable executable and Qt platform plugins |
+| macOS disk images | Apple Silicon and Intel, built on macOS 15 | Architecture-specific DMG with an ad-hoc-signed application bundle |
+
+The workflows run for two- or three-part version tags such as `v1.51` or `1.51.1`, and support manual dispatch once GitHub has registered their definitions on the default branch. Pushes to `ci/cross-platform-packaging` also run these workflows during development. The package version comes from the tag or, on a branch, from `main.cpp`. The executable reports its compiled version. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day retention period, within the repository's allowed range. The workflows upload artifacts and corresponding application source. Publishing a release is a separate manual operation.
+
+In GitHub, open **Actions**, select a workflow, and choose **Run workflow**. The commands below use an authenticated GitHub CLI.
+
+```sh
+gh workflow run linux.yml --ref main
+gh workflow run windows.yml --ref main
+gh workflow run macos.yml --ref main
+gh run list --limit 12
+gh run watch RUN_ID --exit-status
+gh run view RUN_ID --log-failed
+gh run download RUN_ID --dir artifacts/RUN_ID
+```
+
+### Build dependencies and checks
+
+All targets build C++17 with Qt6 Widgets and PrintSupport, Qt SVG, qmake, CCfits, and CFITSIO. Python 3 runs the installed-package smoke tests.
+
+- **Linux.** The workflow invokes the Podman wrapper above. Set `RT4SVPP_VERIFY=1` to run the regression suites and install and exercise the package inside a fresh target distribution container. Set `RT4SVPP_JOBS` to change the default two compiler jobs.
+- **Windows.** Use an MSYS2 UCRT64 shell and the UCRT64 GCC, Make, CMake, Ninja, pkgconf, Python, Qt6 Base/SVG and CFITSIO packages. The Windows script builds the checksummed CCfits 2.7 archive with the same GCC. For a local run use `RT4SVPP_VERSION=1.51 bash packaging/package-windows.sh`. The script deploys Qt with `windeployqt6`, checks recursive PE imports, and runs tests from the extracted archive with the Windows system directory as the executable search path.
+- **macOS.** Install Xcode command-line tools and native Homebrew packages `qtbase qtsvg ccfits cfitsio pkgconf`. Run `RT4SVPP_VERSION=1.51 bash packaging/package-macos.sh`. The script deploys Qt with `macdeployqt`, checks Mach-O architectures and library references, and runs the executable from a mounted, read-only DMG.
+- All jobs run the parser, numerical and observation suites. The package smoke test checks version, help, averaging row counts, rejection of invalid ranges before export, Unicode FITS paths, and GUI platform plugin startup. Windows and macOS use their native Qt platform plugins. Linux uses offscreen Qt. Use the workflow logs and the dependency manifests in the archives to identify tooling and dependency versions. Package repositories and hosted runner images receive updates, so reruns can select newer dependencies and need not yield byte-identical binaries.
+
+### Check on a clean installation
+
+- **Linux.** In a matching clean installation, use `sudo apt install ./PACKAGE.deb` or `sudo dnf install ./PACKAGE.rpm`. Run `rt4sv++ --version` and `rt4sv++ --help`, then open the application from the desktop launcher.
+- **Windows.** Extract the entire ZIP to a writable location on a Windows system without MSYS2 or Qt. Double-click `rt4sv++.exe` for the GUI, or run `& '.\rt4sv++.exe' --help` in PowerShell. The console subsystem provides stdout, stderr and CLI exit codes, so launching from Explorer can also show a console window.
+- **macOS.** Open the matching DMG and drag the app into Applications. Open it from Finder and run `/Applications/RT4SV++.app/Contents/MacOS/rt4sv++ --help` from Terminal. The DMG needs no paid Apple credentials. The bundle uses ad-hoc signing and has no Developer ID signature or notarization. Gatekeeper can block browser-downloaded builds. If permitted by local policy, use the per-app approval in Privacy & Security. Validate first launch on a clean Mac before a public release.
+- On each system, open the two sample FITS files used by `packaging/smoke-test.py` in the GUI. Run the CLI with the same files and `--aov 100 110 --aot all` from a writable directory. Expect two velocity-averaged data rows and 2,048 time-averaged data rows. Use disposable copies when checking FITS and AVR write-back.
+
+Artifacts include the application license and corresponding source snapshot. Windows and macOS bundles also collect third-party notices and dependency versions for source lookup. Before publishing externally, make matching corresponding source for the bundled GPL/LGPL components available with the binaries as required by their licenses. The third-party package manifests identify the dependency versions used by each build.
+
+### Verification on 30 November 2026
+
+All eight hosted jobs passed for revision `ee4d0c6`. Each job compiled a release build, ran the parser, numerical and observation lifecycle suites, and exercised the packaged CLI and GUI. The observation suite used disposable FITS and AVR files and covered Unicode filenames, staged replacement, and rejected writes. The packaged CLI smoke test produced two AOV rows and 2,048 AOT rows and rejected an invalid batch before creating output.
+
+| Platform | Verified artifacts and runtime | Run |
+| --- | --- | --- |
+| Linux x86-64 | Three Ubuntu DEBs and two Fedora RPMs. Each installed in a fresh target container and launched with Qt offscreen. | [Linux packages](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090249) |
+| Windows x86-64 | Portable ZIP with Qt plugins, CFITSIO and transitive DLLs. The import audit checked for unresolved and MSYS DLLs. The extracted ZIP ran with a system-only `PATH` and the native Windows Qt plugin. | [Windows portable package](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090287) |
+| macOS arm64 and x86-64 | Two DMGs. Both passed the Mach-O architecture and dependency audits, ad-hoc signature verification, and Cocoa startup from the mounted image. | [macOS disk images](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090310) |
+
+Local actionlint and all three regression suites passed on Fedora 44. The downloaded Fedora 44 executable also passed the smoke test on the local host. Early hosted attempts found lifecycle test path-format assumptions, Windows test-log encoding, and macOS runtime and license deployment issues. The successful runs include those fixes.
+
+Hosted runs were triggered by pushes to the CI branch. Manual dispatch becomes available once the workflows are on the default branch. Version-tag inputs were checked locally. Interactive checks on separate clean Windows and macOS installations, including Gatekeeper treatment of quarantined downloads, remain unverified.

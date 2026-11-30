@@ -1,4 +1,4 @@
-QT += core gui widgets
+QT += core gui widgets svg
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets printsupport
 TARGET = rt4sv++
 
@@ -64,10 +64,22 @@ HEADERS += \
 RESOURCES += \
     resources.qrc
 
+!isEmpty(CCFITS_PREFIX) {
+    INCLUDEPATH += "$$CCFITS_PREFIX/include"
+    LIBS += "-L$$CCFITS_PREFIX/lib"
+}
+LIBS += -lCCfits
+CONFIG += link_pkgconfig
+PKGCONFIG += cfitsio
+
+win32 {
+    CONFIG += console
+    CONFIG -= windows
+    RC_FILE = packaging/windows.rc
+    LIBS += -lshell32
+}
+
 unix:!macx {
-    CONFIG += link_pkgconfig
-    PKGCONFIG += cfitsio
-    LIBS += -lCCfits
 
     target.path = /usr/bin
     INSTALLS += target
@@ -77,5 +89,7 @@ CONFIG += c++17
 CONFIG += release
 CONFIG -= debug
 QMAKE_CXXFLAGS_RELEASE += -O3
-QMAKE_LFLAGS_RELEASE += -flto
-QMAKE_CXXFLAGS_RELEASE += -flto
+unix:!macx {
+    QMAKE_LFLAGS_RELEASE += -flto
+    QMAKE_CXXFLAGS_RELEASE += -flto
+}

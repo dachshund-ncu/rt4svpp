@@ -1,0 +1,53 @@
+name: Windows portable package
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/cross-platform-packaging]
+    paths-ignore: [AGENTS.md, README-PACKAGING.md]
+    tags:
+      - 'v[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: true
+          install: >-
+            curl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-cfitsio
+      - shell: msys2 {0}
+        run: bash packaging/ci-version.sh
+      - name: Build, test, and verify the extracted portable ZIP
+        shell: msys2 {0}
+        run: bash packaging/package-windows.sh
+      - name: Archive corresponding application source
+        shell: bash
+        run: git archive --format=tar.gz --prefix=rt4svpp/ -o dist/rt4svpp-source.tar.gz HEAD
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rt4svpp-${{ env.RT4SVPP_VERSION }}-windows-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ vars.RT4SVPP_ARTIFACT_RETENTION_DAYS || 14 }}

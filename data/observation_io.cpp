@@ -1,3 +1,10 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "observation_io.h"
 #include "spectral_analysis.h"
 
@@ -31,10 +38,10 @@ enum class InputKind { Fits, Avr, Text };
 InputKind classify(const fs::path& path)
 {
     if (!fs::is_regular_file(path))
-        throw std::runtime_error("Cannot open input file: " + path.string());
+        throw std::runtime_error("Cannot open input file: " + path.u8string());
     std::ifstream input(path, std::ios::binary);
     if (!input)
-        throw std::runtime_error("Cannot open input file: " + path.string());
+        throw std::runtime_error("Cannot open input file: " + path.u8string());
 
     std::array<char, 2880> prefix{};
     input.read(prefix.data(), prefix.size());
@@ -53,17 +60,17 @@ InputKind classify(const fs::path& path)
                        [](unsigned char character) { return std::tolower(character); });
         return value;
     };
-    const auto extension = lowercase(path.extension().string());
+    const auto extension = lowercase(path.extension().u8string());
     if (extension == ".fits" || extension == ".fit" || extension == ".fts" || extension == ".fz")
         return InputKind::Fits;
-    const auto stem = lowercase(path.stem().string());
+    const auto stem = lowercase(path.stem().u8string());
     if (extension == ".avr" ||
         (extension == ".dat" && stem.size() >= 3 && stem.compare(stem.size() - 3, 3, "avr") == 0))
-        throw std::runtime_error("Missing AVR signature: " + path.string());
+        throw std::runtime_error("Missing AVR signature: " + path.u8string());
     if (std::any_of(bytes.begin(), bytes.end(), [](unsigned char character) {
             return character < 32 && character != '\n' && character != '\r' && character != '\t';
         }))
-        throw std::runtime_error("Unrecognized binary observation: " + path.string());
+        throw std::runtime_error("Unrecognized binary observation: " + path.u8string());
     return InputKind::Text;
 }
 
@@ -71,7 +78,7 @@ std::vector<std::string> readLines(const fs::path& path)
 {
     std::ifstream file(path);
     if (!file)
-        throw std::runtime_error("Cannot open " + path.string());
+        throw std::runtime_error("Cannot open " + path.u8string());
     std::vector<std::string> lines;
     std::string line;
     while (std::getline(file, line)) {
@@ -80,7 +87,7 @@ std::vector<std::string> readLines(const fs::path& path)
         lines.push_back(line);
     }
     if (!file.eof() || file.bad())
-        throw std::runtime_error("Cannot read " + path.string());
+        throw std::runtime_error("Cannot read " + path.u8string());
     return lines;
 }
 
@@ -222,7 +229,7 @@ void setSource(Observation& observation, std::string source)
 
 void readAvr(Observation& observation)
 {
-    const auto lines = readLines(observation.absolutePath);
+    const auto lines = readLines(fs::u8path(observation.absolutePath));
     if (lines.size() < avrOffsets.back() + avrRowsPerPolarization)
         throw std::runtime_error("Truncated AVR observation");
 
@@ -414,7 +421,7 @@ void writeFits(const fs::path& path, const Observation& observation)
     // Open the literal path with CFITSIO and check the write and close separately.
     fitsfile* handle = nullptr;
     int status = 0;
-    fits_open_diskfile(&handle, path.string().c_str(), READWRITE, &status);
+    fits_open_diskfile(&handle, path.u8string().c_str(), READWRITE, &status);
     if (status)
         throw CCfits::FitsError(status);
     const auto closeOnFailure = [](fitsfile* file) {
@@ -551,11 +558,11 @@ std::vector<std::filesystem::path> resolveInputs(const std::vector<std::filesyst
         if (line.find_first_not_of(" \t") == std::string::npos)
             continue;
         if (line.find('\0') != std::string::npos)
-            throw std::runtime_error(list.string() + ": invalid path at line " + std::to_string(index + 1));
-        paths.push_back((list.parent_path() / fs::path(line)).lexically_normal());
+            throw std::runtime_error(list.u8string() + ": invalid path at line " + std::to_string(index + 1));
+        paths.push_back((list.parent_path() / fs::u8path(line)).lexically_normal());
     }
     if (paths.empty())
-        throw std::runtime_error("Observation list is empty: " + list.string());
+        throw std::runtime_error("Observation list is empty: " + list.u8string());
     return paths;
 }
 
@@ -563,8 +570,8 @@ Observation read(const std::filesystem::path& path)
 {
     try {
         Observation observation;
-        observation.absolutePath = path.string();
-        observation.filename = path.filename().string();
+        observation.absolutePath = path.u8string();
+        observation.filename = path.filename().u8string();
         observation.fileTime = fs::last_write_time(path);
         observation.fileSize = fs::file_size(path);
         switch (classify(path)) {
@@ -577,9 +584,9 @@ Observation read(const std::filesystem::path& path)
             throw std::runtime_error("Observation changed while it was being read");
         return observation;
     } catch (const CCfits::FitsException& error) {
-        throw std::runtime_error(path.string() + ": " + error.message());
+        throw std::runtime_error(path.u8string() + ": " + error.message());
     } catch (const std::exception& error) {
-        throw std::runtime_error(path.string() + ": " + error.what());
+        throw std::runtime_error(path.u8string() + ": " + error.what());
     }
 }
 
@@ -594,7 +601,7 @@ void write(Observation& observation)
         if (observation.fitsStokesEdited)
             throw std::runtime_error("FITS stores LHC and RHC. Recalculate I and V from LHC and RHC before saving.");
 
-        const auto path = fs::canonical(observation.absolutePath);
+        const auto path = fs::canonical(fs::u8path(observation.absolutePath));
         checkRevision(path, observation);
         const auto permissions = fs::status(path).permissions();
         constexpr auto writeBits = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
@@ -612,7 +619,12 @@ void write(Observation& observation)
         verifyWrite(observation, saved);
         fs::permissions(copy, permissions);
         checkRevision(path, observation);
+#ifdef _WIN32
+        if (!MoveFileExW(copy.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+            throw std::system_error(GetLastError(), std::system_category(), "Cannot replace observation");
+#else
         fs::rename(copy, path);
+#endif
         observation.flux = std::move(saved.flux);
         observation.fileTime = saved.fileTime;
         observation.fileSize = saved.fileSize;

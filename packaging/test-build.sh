@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+results=$(mktemp -d "${TMPDIR:-/tmp}/rt4svpp-tests.XXXXXXXX")
+trap 'rm -rf "$results"' EXIT
+mkdir "$results/numerical"
+read -r -a cfitsio_flags <<< "$(pkg-config --cflags --libs cfitsio)"
+ccfits_flags=()
+if [[ -n "${CCFITS_PREFIX:-}" ]]; then
+  ccfits_flags=(-I"$CCFITS_PREFIX/include" -L"$CCFITS_PREFIX/lib")
+fi
+compiler="${CXX:-c++}"
+set -x
+"$compiler" -std=c++17 -Wall -Wextra tests/test_cli.cpp interface/cli.cpp -o "$results/test_cli"
+"$results/test_cli"
+for suite in numerical observations; do
+  "$compiler" -std=c++17 -Wall -Wextra "tests/test_$suite.cpp" data/*.cpp \
+    "${ccfits_flags[@]}" -lCCfits "${cfitsio_flags[@]}" -o "$results/test_$suite"
+done
+"$results/test_numerical" "$results/numerical"
+"$results/test_observations" sample_data "$results/observations"
