@@ -63,7 +63,7 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 
 ## Build and verification
 
-The build entry point is `ui_class.pro`. Use Qt6 qmake (`qmake6` or the local Qt6 equivalent), GNU Make, a C++17 compiler, Qt Core/Gui/Widgets/PrintSupport with SVG support, and the CCfits and CFITSIO development libraries. The qmake project enables release, `-O3`, and `-flto` by default. Its link and install rules for the FITS libraries and `/usr/bin/rt4sv++` target Unix excluding macOS. Distribution dependency lists are in `README.md` and `packaging/container-build.sh`. `installReqs.py` is a legacy system-wide installer.
+The build entry point is `ui_class.pro`. Use Qt6 qmake (`qmake6` or the local Qt6 equivalent), GNU Make, a C++17 compiler, Qt Core/Gui/Widgets/PrintSupport with SVG support, and the CCfits and CFITSIO development libraries. The qmake project enables release and `-O3` by default and adds `-flto` on Unix excluding macOS. It links CCfits and discovers CFITSIO through pkg-config on all three platforms. Set `CCFITS_PREFIX` when CCfits is installed outside the compiler's default search paths. The `/usr/bin/rt4sv++` install rule applies to Unix excluding macOS. Distribution dependency lists are in `README.md` and `packaging/container-build.sh`. `installReqs.py` is a legacy system-wide installer.
 
 Run from the repository root to build in an isolated directory. Use a fresh build directory when changing Qt installations or compiler flags. Limit build jobs if compiling QCustomPlot or linking with LTO exhausts available memory.
 
@@ -96,6 +96,20 @@ For the plot checks, select an epoch in Dynamic Spectrum and open the context me
 
 The native package workflow uses Podman on x86_64. `packaging/build.sh` accepts Ubuntu `22.04`, `24.04`, and `26.04`, Fedora `44` and `45`, or `all` to build those targets sequentially. For example, run `./packaging/build.sh ubuntu 24.04`. The wrapper mounts the working tree read-only. `packaging/container-build.sh` snapshots the source, including uncommitted changes, builds the binary, runs help/version checks, and stages the desktop entry and Deathstaradder icon. Set `RT4SVPP_ICON` to override the icon. `.deb` and `.rpm` artifacts go to `dist/`. `RT4SVPP_VERSION` overrides the default package version in `packaging/build.sh`. Update the executable version in `main.cpp` separately when preparing a release. See `README-PACKAGING.md` for installation checks.
 
+### Cross-platform package verification
+
+| Workflow | Targets and artifacts | Package checks |
+| --- | --- | --- |
+| `linux.yml` | Ubuntu 22.04, 24.04, 26.04 and Fedora 44, 45 on x86-64. The existing Podman scripts produce DEBs and RPMs. | Install in a fresh target container and launch with Qt offscreen. |
+| `windows.yml` | Windows x86-64 portable ZIP built with MSYS2 UCRT64. | Audit PE imports, then exercise the extracted package with a system-only `PATH` and the native Windows Qt plugin. |
+| `macos.yml` | Separate arm64 and x86-64 DMGs built with native Homebrew dependencies. | Audit Mach-O architectures and library paths, verify ad-hoc signatures, and launch the mounted app with Cocoa. |
+
+Keep build, deployment and verification logic in `packaging/`. The workflows run on pushes to `ci/cross-platform-packaging` and on two- or three-part numeric version tags with an optional `v` prefix. Manual dispatch becomes available once the workflows are registered on the default branch. Artifacts include the matching application source archive. For dependency installation, run monitoring, artifact download, and clean-install instructions, see [README-PACKAGING.md](README-PACKAGING.md).
+
+Run `bash packaging/test-build.sh` from the repository root for the parser, numerical and observation lifecycle suites. Run `python3 packaging/smoke-test.py PATH_TO_EXECUTABLE` for version, help, Unicode FITS input, averaging, rejection of invalid bounds before export, and GUI startup. The smoke test uses offscreen Qt by default. For native packages, use `--clean-runtime --gui-platform windows` or `--clean-runtime --gui-platform cocoa`. Set `RT4SVPP_VERIFY=1` when invoking `packaging/build.sh` to run the suites and the fresh-container install check.
+
+On 30 November 2026, all eight hosted jobs passed for `ee4d0c6`. The parser, numerical and observation lifecycle suites also passed locally on Fedora 44, and the downloaded Fedora 44 executable passed the smoke test. Separate clean Windows and macOS desktop checks, including Gatekeeper behavior for quarantined downloads, remain unverified. [Linux run](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090249), [Windows run](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090287), [macOS run](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090310)
+
 ### Verification of the data-layer refactor
 
 Both existing suites passed before source changes. The release build, all 19 parser tests, the numerical suite, and the observation lifecycle suite passed on Fedora 44 with Qt 6.11.2 and GCC 16.2.1. The lifecycle suite also passed with undefined-behavior checks enabled. It covers sorted metadata, short and mixed spectra, rejected grids, missing samples, failed and all-flagged loads, recovery on reload, calibration, checked exports, and FITS/AVR write-back on disposable inputs.
@@ -104,7 +118,7 @@ The CLI passed help and version checks, processed 990 of the 992 listed FITS obs
 
 Compared with 1.49, two legacy FITS DAT files, 12 FITS CSV files, 12 FITS TXT files, and 12 generated AVR CSV files were byte-identical. The comparisons covered averaging, integration, variability, peak light curves, dynamic spectra, RMS, Tsys, and ASCII spectra where supported. In a separate comparison with exactly three channels, only the peak light curve changed. It now reports the three-channel mean flux and velocity. The legacy unsigned loop returned zero. Calibration interpolation now subtracts the preceding epoch from the requested MJD. RMS and normalization now use edited samples. Incompatible grids fail before averaging or variability analysis.
 
-Offscreen Qt checks in both themes covered view and menu switching, the observation properties table and Copy shortcut, polarization selection, normalization, spectrum rotation and save, Single Spectrum overlays and export, RMS/Tsys/integration plots and the spectrum popup, failed reloads, flag recovery, Help, About, and theme switching. Physical desktop interaction, telescope-origin AVR files, and container packages remain unverified.
+Offscreen Qt checks in both themes covered view and menu switching, the observation properties table and Copy shortcut, polarization selection, normalization, spectrum rotation and save, Single Spectrum overlays and export, RMS/Tsys/integration plots and the spectrum popup, failed reloads, flag recovery, Help, About, and theme switching. That verification did not cover physical desktop interaction or telescope-origin AVR files.
 
 ### Verification of the spectrum view updates
 
@@ -115,6 +129,7 @@ Offscreen Qt checks in both themes exercised the color range, palette and log pr
 - Keep scientific computation and file I/O usable without Qt. Put shared changes under `data/`, parser and headless orchestration changes under `interface/`, and widget presentation and Qt event handling under `UI/` or `body.*`.
 - Follow adjacent code style for existing files. For new code, use four-space indentation, descriptive identifiers, qualified `std::` names, and explicit unit or index naming where ambiguity matters. Prefer typed Qt connections and keep UI work on the GUI thread.
 - Apply Qt parent ownership to child widgets and QCustomPlot ownership to registered items and plottables. Use values or RAII for other ownership. Treat view pointers to the dataset as borrows and ensure the dataset outlives the views.
+- Keep path strings UTF-8 at the Qt and CFITSIO boundaries and use native filesystem paths for file operations. Exercise staged FITS and AVR write-back with disposable copies.
 - Keep observation metadata, axes, fluxes, uncertainties, and edit state aligned through loading, sorting, and reload. Validate every row an operation reads, and convert 1-based bounds at the computation boundary. Preserve polarization order, units, filenames, and text and CSV column order unless the change explicitly updates the contract.
 - Verify science changes against known numerical results, including singleton and full ranges, flagged epochs, polarization-specific errors, and short or incompatible inputs. Exercise the GUI and CLI when touching shared behavior.
 - Keep common widget styling in `styles/material.qss` and theme-specific styling in `styles/light.qss` and `styles/dark.qss`. Check both themes when changing plot colors, icons, or stylesheet selectors.
@@ -127,12 +142,4 @@ Offscreen Qt checks in both themes exercised the color range, palette and log pr
 - **Spectrum analysis.** Peak extraction still performs a quadratic ordering by Stokes I to preserve the legacy treatment of tied peaks. Profile this and channel-first variability analysis on representative data. Establish the interpretation of AOV and peak-light-curve errors before changing their exported RMS values.
 - **Persistence guarantees.** Atomic replacement is per observation. File size and last-write checks detect ordinary external edits, with no interprocess locking or batch rollback. Export streams report failure, with partial output possible on a write failure. Local FITS/AVR write-back is separate from the in-memory ingestion entry point for decoded observations.
 - **Controller and calibration.** The main window still coordinates menus, settings, plot state, and many processing actions. Legacy calibration controls remain disabled in the menu.
-- **Build coverage.** Standalone tests remain outside qmake, packaging, and CI. Release optimization and LTO are forced in the project file. The CLI help omits `all` and the version flags.
-
-### Cross-platform package verification
-
-The independent Linux, Windows and macOS workflows run for version tags or manual dispatch. The dedicated `ci/cross-platform-packaging` branch also triggers validation. Keep the qmake build, dependency deployment, and verification in `packaging/`. Linux reuses the Podman targets. Windows uses MSYS2 UCRT64 on x86-64. macOS uses native Homebrew dependencies on Apple Silicon and Intel.
-
-Run `bash packaging/test-build.sh` for the standalone suites and `python3 packaging/smoke-test.py PATH_TO_EXECUTABLE` for version, help, averaging, batch prevalidation and offscreen startup. Windows package checks use the native Qt platform plugin and a restricted runtime search path. Keep path strings UTF-8 at the Qt and CFITSIO boundaries and use native filesystem paths for file operations. Test both staged FITS and AVR write-back with disposable copies. See `README-PACKAGING.md` for dependencies, artifact retrieval and clean-install checks.
-
-The hosted validation on 30 November 2026 passed on all eight targets. The packaging guide records run links, artifact formats, dependency and platform checks, and clean desktop verification limits.
+- **Build coverage.** The standalone suites run in packaging CI through `packaging/test-build.sh` and remain separate from the qmake target. Release optimization and Linux LTO are configured in the project file. The CLI help omits `all` and the version flags.
