@@ -82,7 +82,7 @@ std::vector<std::string> spectral_container::saveModifiedEpochs()
 
         for (const auto& other : observations_) {
             std::error_code error;
-            if (&observation != &other && fs::equivalent(observation.absolutePath, other.absolutePath, error))
+            if (&observation != &other && fs::equivalent(fs::u8path(observation.absolutePath), fs::u8path(other.absolutePath), error))
                 throw std::runtime_error("Multiple epochs refer to the same observation file: " +
                                          observation.absolutePath);
         }

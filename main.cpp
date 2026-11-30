@@ -7,6 +7,17 @@
 #include <iostream>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+
+#include <memory>
+#include <vector>
+#endif
+
 #include "body.h"
 #include "interface/cli.h"
 #include "interface/cli_runner.h"
@@ -15,6 +26,31 @@
 
 int main(int argc, char* argv[])
 {
+#ifdef _WIN32
+    // The console entry point receives narrow arguments in the active code page.
+    // Read UTF-16 directly so paths survive regardless of the caller's locale.
+    int argumentCount = 0;
+    std::unique_ptr<wchar_t*, decltype(&LocalFree)> wideArguments(
+        CommandLineToArgvW(GetCommandLineW(), &argumentCount), LocalFree);
+    if (!wideArguments) {
+        std::cerr << "Error: cannot read the Windows command line.\n";
+        return 1;
+    }
+    std::vector<QByteArray> arguments;
+    arguments.reserve(argumentCount);
+    for (int index = 0; index < argumentCount; ++index)
+        arguments.push_back(QString::fromWCharArray(wideArguments.get()[index]).toUtf8());
+    std::vector<char*> utf8Arguments;
+    utf8Arguments.reserve(arguments.size() + 1);
+    for (auto& argument : arguments)
+        utf8Arguments.push_back(argument.data());
+    utf8Arguments.push_back(nullptr);
+    argc = argumentCount;
+    argv = utf8Arguments.data();
+    if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_CHAR)
+        SetConsoleOutputCP(CP_UTF8);
+#endif
+
     const std::string programName =
         (argc > 0 && argv[0]) ? argv[0] : "rt4sv++";
 

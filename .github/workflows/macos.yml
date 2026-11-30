@@ -1,0 +1,42 @@
+name: macOS disk images
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/cross-platform-packaging]
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64}
+          - {runner: macos-15-intel, arch: x86_64}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: bash packaging/ci-version.sh
+      - name: Install native dependencies
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$TARGET_ARCH"
+          brew install qtbase qtsvg ccfits cfitsio pkgconf
+      - name: Build, test and verify the mounted DMG
+        run: bash packaging/package-macos.sh
+      - name: Archive corresponding application source
+        run: git archive --format=tar.gz --prefix=rt4svpp/ -o dist/rt4svpp-source.tar.gz HEAD
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rt4svpp-${{ env.RT4SVPP_VERSION }}-macos-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ vars.RT4SVPP_ARTIFACT_RETENTION_DAYS || 14 }}

@@ -128,3 +128,9 @@ Offscreen Qt checks in both themes exercised the color range, palette and log pr
 - **Persistence guarantees.** Atomic replacement is per observation. File size and last-write checks detect ordinary external edits, with no interprocess locking or batch rollback. Export streams report failure, with partial output possible on a write failure. Local FITS/AVR write-back is separate from the in-memory ingestion entry point for decoded observations.
 - **Controller and calibration.** The main window still coordinates menus, settings, plot state, and many processing actions. Legacy calibration controls remain disabled in the menu.
 - **Build coverage.** Standalone tests remain outside qmake, packaging, and CI. Release optimization and LTO are forced in the project file. The CLI help omits `all` and the version flags.
+
+### Cross-platform package verification
+
+The independent Linux, Windows and macOS workflows run for version tags or manual dispatch. The dedicated `ci/cross-platform-packaging` branch also triggers validation. Keep the qmake build, dependency deployment, and verification in `packaging/`. Linux reuses the Podman targets. Windows uses MSYS2 UCRT64 on x86-64. macOS uses native Homebrew dependencies on Apple Silicon and Intel.
+
+Run `bash packaging/test-build.sh` for the standalone suites and `python3 packaging/smoke-test.py PATH_TO_EXECUTABLE` for version, help, averaging, batch prevalidation and offscreen startup. Windows package checks use the native Qt platform plugin and a restricted runtime search path. Keep path strings UTF-8 at the Qt and CFITSIO boundaries and use native filesystem paths for file operations. Test both staged FITS and AVR write-back with disposable copies. See `README-PACKAGING.md` for dependencies, artifact retrieval and clean-install checks.

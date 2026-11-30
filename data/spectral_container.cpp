@@ -41,7 +41,7 @@ std::size_t sortAndFindCommonWidth(std::vector<Observation>& observations)
 
 spectral_container::spectral_container(std::vector<Observation> observations, fs::path exportDirectory)
     : observations_(std::move(observations)),
-      exportDirectory_(fs::absolute(exportDirectory).lexically_normal().string())
+      exportDirectory_(fs::absolute(exportDirectory).lexically_normal().u8string())
 {
     for (auto& observation : observations_) {
         spectral_analysis::validateObservation(observation);
@@ -63,7 +63,7 @@ void spectral_container::load(const std::vector<std::string>& inputs, ProgressCa
     for (const auto& input : inputs) {
         if (input.empty())
             throw std::invalid_argument("An observation path is empty.");
-        selection.push_back(fs::absolute(input).lexically_normal());
+        selection.push_back(fs::absolute(fs::u8path(input)).lexically_normal());
     }
     loadSelection(std::move(selection), progress);
 }
@@ -80,10 +80,10 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, const Pr
     for (const auto& path : paths) {
         std::error_code error;
         if (path == flagFile || fs::equivalent(path, flagFile, error))
-            throw std::runtime_error("Flag file refers to an input observation: " + flagFile.string());
+            throw std::runtime_error("Flag file refers to an input observation: " + flagFile.u8string());
     }
     const auto flags = observation_flags::read(flagFile, flaggedFilename_ == observation_flags::defaultFilename);
-    auto exportDirectory = fs::current_path().string();
+    auto exportDirectory = fs::current_path().u8string();
 
     std::vector<Observation> loaded;
     loaded.reserve(paths.size());
@@ -91,13 +91,13 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, const Pr
         progress(0, paths.size());
     for (std::size_t index = 0; index < paths.size(); ++index) {
         const auto& path = paths[index];
-        if (!flags.count(path.filename().string()))
+        if (!flags.count(path.filename().u8string()))
             loaded.push_back(observation_io::read(path));
         if (progress)
             progress(index + 1, paths.size());
     }
     if (loaded.empty())
-        throw std::runtime_error("All selected observations are flagged in " + flagFile.string());
+        throw std::runtime_error("All selected observations are flagged in " + flagFile.u8string());
 
     auto source = loaded.back().source;
     const auto width = sortAndFindCommonWidth(loaded);
@@ -130,7 +130,7 @@ void spectral_container::setFlaggedFile(const std::string& filename)
     if (filename.empty())
         throw std::invalid_argument("Flagged observations filename cannot be empty.");
     flaggedFilename_ = filename == observation_flags::defaultFilename ? filename :
-                       fs::absolute(filename).lexically_normal().string();
+                       fs::absolute(fs::u8path(filename)).lexically_normal().u8string();
 }
 
 void spectral_container::flag(int epoch)
@@ -216,5 +216,5 @@ std::string spectral_container::exportPath(const std::string& suffix) const
     std::replace_if(basename.begin(), basename.end(), [](unsigned char character) {
         return character < 32 || character == '/' || character == '\\';
     }, '_');
-    return (fs::path(exportDirectory_) / (basename + suffix)).string();
+    return (fs::u8path(exportDirectory_) / fs::u8path(basename + suffix)).u8string();
 }

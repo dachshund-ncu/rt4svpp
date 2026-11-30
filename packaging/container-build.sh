@@ -9,12 +9,12 @@ if [[ "$RT4SVPP_DISTRO" == ubuntu ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
   apt-get install -y --no-install-recommends \
-    build-essential gfortran make tar file pkg-config \
+    build-essential gfortran make tar file pkg-config python3 \
     qt6-base-dev qt6-base-dev-tools qmake6 libqt6svg6-dev \
     libccfits-dev libcfitsio-dev dpkg-dev libgl-dev
 elif [[ "$RT4SVPP_DISTRO" == fedora ]]; then
   dnf install -y \
-    gcc-c++ gcc-gfortran make tar gzip file findutils pkgconf-pkg-config \
+    gcc-c++ gcc-gfortran make tar gzip file findutils pkgconf-pkg-config python3 \
     qt6-qtbase-devel qt6-qtsvg-devel \
     CCfits-devel cfitsio-devel rpm-build
 else
@@ -42,14 +42,19 @@ cd /tmp/rt4svpp-src
 printf '\n==> Qt version: '
 qmake6 -query QT_VERSION
 qmake6 ui_class.pro 'CONFIG+=release'
-make -j"$(nproc)"
+make -j"${RT4SVPP_JOBS:-2}"
 ./rt4sv++ --version
-./rt4sv++ --help >/dev/null
+./rt4sv++ --help
+if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
+  bash packaging/test-build.sh
+fi
 
 STAGE=/tmp/rt4svpp-stage
 mkdir -p "$STAGE"
 make "INSTALL_ROOT=$STAGE" install
 BIN="$STAGE/usr/bin/rt4sv++"
+install -Dm644 LICENSE.md "$STAGE/usr/share/doc/rt4svpp/copyright"
+install -Dm644 packaging/GPL-3.0.txt "$STAGE/usr/share/doc/rt4svpp/GPL-3.0.txt"
 test -x "$BIN" || { echo "Not installed: $BIN" >&2; exit 1; }
 
 # Install the real Deathstaradder icon alongside a desktop launcher.
@@ -119,11 +124,17 @@ Description: Radio telescope spectra visualizer
 CONTROL
   OUTFILE="/out/rt4svpp_${RT4SVPP_VERSION}-1_ubuntu${RT4SVPP_RELEASE}_amd64.deb"
   dpkg-deb --build --root-owner-group "$STAGE" "$OUTFILE"
-  dpkg-deb -I "$OUTFILE" | head -35
+  dpkg-deb -I "$OUTFILE"
+  if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
+    apt-get install -y "$OUTFILE"
+    dpkg -L rt4svpp
+  fi
 elif [[ "$RT4SVPP_DISTRO" == fedora ]]; then
   TOP=/tmp/rt4svpp-rpmbuild
   mkdir -p "$TOP"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
   cp "$BIN" "$TOP/SOURCES/rt4sv++"
+  cp LICENSE.md "$TOP/SOURCES/LICENSE.md"
+  cp packaging/GPL-3.0.txt "$TOP/SOURCES/GPL-3.0.txt"
   cp "$STAGE/usr/share/applications/rt4svpp.desktop" "$TOP/SOURCES/rt4svpp.desktop"
   cp "$STAGE$ICON_INSTALL_DIR/rt4svpp.$ICON_EXT" "$TOP/SOURCES/rt4svpp.$ICON_EXT"
   cat > "$TOP/SPECS/rt4svpp.spec" <<'SPEC'
@@ -138,6 +149,9 @@ BuildArch: x86_64
 Source0: rt4sv++
 Source1: rt4svpp.desktop
 Source2: rt4svpp.%{_icon_ext}
+Source3: LICENSE.md
+Source4: GPL-3.0.txt
+Requires: qt6-qtsvg
 
 %description
 RT4SV++ GUI and CLI for NCU 32-m telescope FITS observations.
@@ -151,7 +165,12 @@ install -Dm755 %{SOURCE0} %{buildroot}%{_bindir}/rt4sv++
 install -Dm644 %{SOURCE1} %{buildroot}%{_datadir}/applications/rt4svpp.desktop
 install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/%{_icon_size}/apps/rt4svpp.%{_icon_ext}
 
+install -Dm644 %{SOURCE3} %{buildroot}%{_licensedir}/rt4svpp/LICENSE.md
+install -Dm644 %{SOURCE4} %{buildroot}%{_licensedir}/rt4svpp/GPL-3.0.txt
+
 %files
+%license %{_licensedir}/rt4svpp/LICENSE.md
+%license %{_licensedir}/rt4svpp/GPL-3.0.txt
 %{_bindir}/rt4sv++
 %{_datadir}/applications/rt4svpp.desktop
 %{_datadir}/icons/hicolor/%{_icon_size}/apps/rt4svpp.%{_icon_ext}
@@ -164,5 +183,14 @@ SPEC
     --define "_icon_ext $ICON_EXT" \
     --define "_icon_size $ICON_SIZE"
   find "$TOP/RPMS" -type f -name '*.rpm' -exec cp -v '{}' /out/ \;
-  rpm -qp --requires "$TOP"/RPMS/x86_64/*.rpm | head -30
+  rpm -qp --requires "$TOP"/RPMS/x86_64/*.rpm
+  if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
+    dnf install -y "$TOP"/RPMS/x86_64/*.rpm
+    rpm -ql rt4svpp
+  fi
+fi
+
+if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
+  ldd /usr/bin/rt4sv++
+  python3 packaging/smoke-test.py /usr/bin/rt4sv++ --clean-runtime
 fi

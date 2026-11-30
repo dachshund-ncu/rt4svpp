@@ -13,7 +13,7 @@ using CalibrationTable = std::vector<std::pair<double, double>>;
 
 CalibrationTable loadCalibration(const std::string& path)
 {
-    std::ifstream file(path);
+    std::ifstream file(std::filesystem::u8path(path));
     if (!file)
         throw std::runtime_error("Cannot open calibration table: " + path);
 

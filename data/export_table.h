@@ -17,9 +17,10 @@ class ExportFile : public std::ofstream
 public:
     explicit ExportFile(const std::string& path) : path_(path)
     {
-        if (std::filesystem::is_symlink(std::filesystem::symlink_status(path)))
+        const auto nativePath = std::filesystem::u8path(path);
+        if (std::filesystem::is_symlink(std::filesystem::symlink_status(nativePath)))
             throw std::runtime_error("Cannot write export through a symbolic link: " + path);
-        open(path);
+        open(nativePath, std::ios::binary);
         if (!*this)
             throw std::runtime_error("Cannot open export: " + path);
     }

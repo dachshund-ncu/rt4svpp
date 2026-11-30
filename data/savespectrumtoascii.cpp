@@ -58,9 +58,9 @@ void spectral_container::saveAllSpectra() const
 std::string spectral_container::getFileNameForAsciiSave(int epoch) const
 {
     validateEpochRange(epoch, epoch);
-    auto path = std::filesystem::path(observation(epoch - 1).absolutePath);
+    auto path = std::filesystem::u8path(observation(epoch - 1).absolutePath);
     if (path.empty())
         return exportPath("_epoch_" + std::to_string(epoch) + "_ascii" + exportExtension(".DAT"));
     path.replace_extension();
-    return path.string() + "_ascii" + exportExtension(".DAT");
+    return path.u8string() + "_ascii" + exportExtension(".DAT");
 }

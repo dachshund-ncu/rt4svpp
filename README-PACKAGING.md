@@ -71,3 +71,43 @@ The build selects a Deathstaradder SVG or PNG from the source tree. Set `RT4SVPP
 The DEB uses `dpkg-shlibdeps` to calculate shared-library dependencies. The RPM uses automatic ELF dependency extraction. APT and DNF install the system libraries, including Qt 6, CCfits, and CFITSIO, as needed.
 
 The build container checks `--version` and `--help`. Before a release, verify installation and GUI startup on a clean system for each target.
+
+## GitHub Actions packages
+
+| Workflow | Targets | Downloads |
+| --- | --- | --- |
+| Linux packages | Ubuntu 22.04, 24.04, 26.04 and Fedora 44, 45 on x86-64 | DEB or RPM for the matching distribution |
+| Windows portable package | Windows 10 (1903 or later) and Windows 11 on x86-64 | Portable ZIP with a console-capable executable and Qt platform plugins |
+| macOS disk images | Apple Silicon and Intel, built on macOS 15 | Architecture-specific DMG with an ad-hoc-signed application bundle |
+
+The workflows run for numeric version tags such as `v1.51`, and support manual dispatch once GitHub has registered their definitions on the default branch. Pushes to `ci/cross-platform-packaging` also run these workflows during development. The package version comes from the tag or, on a branch, from `main.cpp`. The executable reports its compiled version. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day retention period, within the repository's allowed range. The workflows upload artifacts and corresponding application source. Publishing a release is a separate manual operation.
+
+Use **Actions**, select the workflow, and choose **Run workflow**, or run these commands from an authenticated GitHub CLI:
+
+```sh
+gh workflow run linux.yml --ref main
+gh workflow run windows.yml --ref main
+gh workflow run macos.yml --ref main
+gh run list --limit 12
+gh run watch RUN_ID --exit-status
+gh run view RUN_ID --log-failed
+gh run download RUN_ID --dir artifacts/RUN_ID
+```
+
+### Build dependencies and checks
+
+All targets build C++17 with Qt6 Widgets and PrintSupport, Qt SVG, qmake, CCfits, and CFITSIO. Python 3 runs the installed-package smoke tests.
+
+- **Linux.** The workflow invokes the Podman wrapper above. Set `RT4SVPP_VERIFY=1` to run the regression suites and install and exercise the package inside its target distribution container. Set `RT4SVPP_JOBS` to change the default two compiler jobs.
+- **Windows.** Use an MSYS2 UCRT64 shell and the UCRT64 GCC, Make, CMake, Ninja, pkgconf, Python, Qt6 Base/SVG and CFITSIO packages. The Windows script builds the checksummed CCfits 2.7 archive with the same GCC. For a local run use `RT4SVPP_VERSION=1.51 bash packaging/package-windows.sh`. The script deploys Qt with `windeployqt6`, checks recursive PE imports, and runs tests from the extracted archive with the Windows system directory as the executable search path.
+- **macOS.** Install Xcode command-line tools and native Homebrew packages `qtbase qtsvg ccfits cfitsio pkgconf`. Run `RT4SVPP_VERSION=1.51 bash packaging/package-macos.sh`. The script deploys Qt with `macdeployqt`, checks Mach-O architectures and library references, and runs the executable from a mounted, read-only DMG.
+- All jobs run the parser, numerical and observation suites. The package smoke test checks version, help, averaging row counts, rejection of invalid ranges before export, Unicode FITS paths, and GUI platform plugin startup. The Windows job uses the native Windows Qt plugin. Linux and macOS use offscreen Qt. Use the workflow logs and the dependency manifests in the archives to identify tooling and dependency versions. Package repositories and hosted runner images receive updates, so reruns can select newer dependencies and need not yield byte-identical binaries.
+
+### Check on a clean installation
+
+- **Linux.** In a matching clean installation, use `sudo apt install ./PACKAGE.deb` or `sudo dnf install ./PACKAGE.rpm`. Run `rt4sv++ --version` and `rt4sv++ --help`, then open the application from the desktop launcher.
+- **Windows.** Extract the entire ZIP to a writable location on a Windows system without MSYS2 or Qt. Double-click `rt4sv++.exe` for the GUI, or run `& '.\rt4sv++.exe' --help` in PowerShell. The console subsystem provides stdout, stderr and CLI exit codes, so launching from Explorer can also show a console window.
+- **macOS.** Open the matching DMG and drag the app into Applications. Open it from Finder and run `/Applications/RT4SV++.app/Contents/MacOS/rt4sv++ --help` from Terminal. The DMG needs no paid Apple credentials. The bundle uses ad-hoc signing and has no Developer ID signature or notarization. Gatekeeper can block browser-downloaded builds. If permitted by local policy, use the per-app approval in Privacy & Security. Validate first launch on a clean Mac before a public release.
+- On each system, open the two sample FITS files used by `packaging/smoke-test.py` in the GUI. Run the CLI with the same files and `--aov 100 110 --aot all` from a writable directory. Expect two velocity-averaged data rows and 2,048 time-averaged data rows. Use disposable copies when checking FITS and AVR write-back.
+
+Artifacts include the application license and corresponding source snapshot. Windows and macOS bundles also collect third-party notices and dependency versions for source lookup. Before publishing externally, make matching corresponding source for the bundled GPL/LGPL components available with the binaries as required by their licenses. The third-party package manifests identify the dependency versions used by each build.
