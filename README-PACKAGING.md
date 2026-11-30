@@ -80,7 +80,7 @@ The build container checks `--version` and `--help`. Before a release, verify in
 | Windows portable package | Windows 10 (1903 or later) and Windows 11 on x86-64 | Portable ZIP with a console-capable executable and Qt platform plugins |
 | macOS disk images | Apple Silicon and Intel, built on macOS 15 | Architecture-specific DMG with an ad-hoc-signed application bundle |
 
-The workflows run for two- or three-part version tags such as `v1.51` or `1.51.1`, and support manual dispatch once GitHub has registered their definitions on the default branch. Pushes to `ci/cross-platform-packaging` also run these workflows during development. The package version comes from the tag or, on a branch, from `main.cpp`. The executable reports its compiled version. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day retention period, within the repository's allowed range. The workflows upload artifacts and corresponding application source. Publishing a release is a separate manual operation.
+The package workflows support manual dispatch once GitHub registers them on the default branch. They also run for changes on `ci/cross-platform-packaging`. They reuse the application version from `main.cpp`. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day artifact retention period within the repository's allowed range.
 
 In GitHub, open **Actions**, select a workflow, and choose **Run workflow**. The commands below use an authenticated GitHub CLI.
 
@@ -125,3 +125,12 @@ All eight hosted jobs passed for revision `ee4d0c6`. Each job compiled a release
 Local actionlint and all three regression suites passed on Fedora 44. The downloaded Fedora 44 executable also passed the smoke test on the local host. Early hosted attempts found lifecycle test path-format assumptions, Windows test-log encoding, and macOS runtime and license deployment issues. The successful runs include those fixes.
 
 Hosted runs were triggered by pushes to the CI branch. Manual dispatch becomes available once the workflows are on the default branch. Version-tag inputs were checked locally. Interactive checks on separate clean Windows and macOS installations, including Gatekeeper treatment of quarantined downloads, remain unverified.
+
+
+### Draft releases
+
+The **Draft release** workflow owns all version tag triggers. It accepts two- or three-part numeric tags such as `v1.51` or `1.51.1`. Prepare the executable version in `main.cpp` before an approved tag is pushed. The workflow checks that the tag version matches `RT4SV_VERSION` before calling the three existing build workflows. Each target checks the packaged executable's reported version. The Linux checks also compare the DEB or RPM version metadata, including the package revision.
+
+The draft job starts only after all eight build and test jobs and asset assembly succeed. Assembly requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the tagged commit. The resulting 16 files have unique names and are covered by `SHA256SUMS`. Only the draft job can write release data. A maintainer publishes the draft separately after reviewing the assets and checking `sha256sum -c SHA256SUMS` in the download directory.
+
+Concurrent workflow runs for the same tag are serialized. A rerun reuses byte-identical uploads and fills in missing assets. If asset upload stops early, the draft stays unpublished. Rerun failed jobs while the workflow artifacts are still available to resume with the same bytes. A later rebuild can differ byte-for-byte. If a draft has conflicting assets or a failed upload left an incomplete asset, review the draft before rerunning. The workflow leaves existing assets and published releases untouched. Wait for the workflow to succeed before publishing the draft.

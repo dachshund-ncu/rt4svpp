@@ -77,4 +77,4 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$image"
 trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
 codesign --verify --deep --strict "$mountpoint/RT4SV++.app"
 python3 packaging/smoke-test.py "$mountpoint/RT4SV++.app/Contents/MacOS/rt4sv++" \
-  --clean-runtime --gui-platform cocoa
+  --expected-version "$RT4SVPP_VERSION" --clean-runtime --gui-platform cocoa

@@ -62,3 +62,4 @@ README-FLATPAK.md
 build_flatpak_bundle.sh
 flatpak-repo
 dist/*
+release-assets/*

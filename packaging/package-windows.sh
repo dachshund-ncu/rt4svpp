@@ -56,4 +56,4 @@ stage = Path(sys.argv[1])
 shutil.make_archive(os.environ["RT4SVPP_PORTABLE_ZIP"][:-4], "zip", stage.parent, stage.name)
 shutil.unpack_archive(os.environ["RT4SVPP_PORTABLE_ZIP"], stage.parent / "extracted")
 PYTHON
-python packaging/smoke-test.py "$work/extracted/$name/rt4sv++.exe" --clean-runtime --gui-platform windows
+python packaging/smoke-test.py "$work/extracted/$name/rt4sv++.exe" --expected-version "$RT4SVPP_VERSION" --clean-runtime --gui-platform windows

@@ -1,14 +1,10 @@
 name: Linux packages
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [ci/cross-platform-packaging]
     paths-ignore: [AGENTS.md, README-PACKAGING.md]
-    tags:
-      - 'v[0-9]+.[0-9]+'
-      - 'v[0-9]+.[0-9]+.[0-9]+'
-      - '[0-9]+.[0-9]+'
-      - '[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: read
@@ -47,4 +43,5 @@ jobs:
           name: rt4svpp-${{ env.RT4SVPP_VERSION }}-linux-${{ matrix.distro }}-${{ matrix.release }}-x86_64
           path: dist/
           if-no-files-found: error
+          overwrite: true
           retention-days: ${{ vars.RT4SVPP_ARTIFACT_RETENTION_DAYS || 14 }}

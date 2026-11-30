@@ -72,7 +72,7 @@ if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
     --security-opt label=disable \
     --mount "type=bind,src=$ROOT,dst=/project,ro=true" \
     --mount "type=bind,src=$OUT,dst=/out,ro=true" \
-    "$IMAGE" bash /project/packaging/test-linux-package.sh "/out/$PACKAGE"
+    "$IMAGE" bash /project/packaging/test-linux-package.sh "/out/$PACKAGE" "$VERSION" "$RELEASE"
 fi
 
 echo "==> Finished. Packages: $OUT"

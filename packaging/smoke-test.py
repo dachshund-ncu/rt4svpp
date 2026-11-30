@@ -12,6 +12,7 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("--clean-runtime", action="store_true")
     parser.add_argument("--gui-platform", default="offscreen")
+    parser.add_argument("--expected-version")
     args = parser.parse_args()
     executable = args.executable.resolve(strict=True)
     fixtures = Path(__file__).resolve().parent.parent / "sample_data"
@@ -43,7 +44,11 @@ def main():
         inputs = []
         for index, name in enumerate(("cepa_55006716_AVR.fits", "cepa_55008703_AVR.fits")):
             inputs.append(str(shutil.copyfile(fixtures / name, root / f"Ł epoch {index}.fits")))
-        if "RT4SV++ version:" not in run("--version", cwd=root).stdout:
+        version = run("--version", cwd=root).stdout.strip()
+        if args.expected_version:
+            if version != f"RT4SV++ version: {args.expected_version}":
+                raise RuntimeError(f"Expected version {args.expected_version}, got {version!r}")
+        elif "RT4SV++ version:" not in version:
             raise RuntimeError("Version output is missing")
         if "--aov" not in run("--help", cwd=root).stdout:
             raise RuntimeError("Help output is missing")
