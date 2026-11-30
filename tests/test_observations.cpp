@@ -406,10 +406,10 @@ void testExportErrors(const fs::path& root, const fs::path& early)
     fromDisk.load({early.u8string()});
     spectral_container data(fromDisk.observations(), root);
     const auto path = data.getAverOverVelFileName(100, 110);
-    fs::create_directory(path);
+    fs::create_directory(fs::u8path(path));
     expectError([&] { data.averageOverVelocity4Pols(100, 110, false); }, path);
     const auto timePath = data.getAverOverTimeFileName(1, 1);
-    fs::create_directory(timePath);
+    fs::create_directory(fs::u8path(timePath));
     expectError([&] { data.averOverTime4Pols(1, 1); }, timePath);
     if (fs::exists("/dev/full")) {
         expectError([] {
@@ -430,7 +430,7 @@ int main(int argc, char** argv)
     }
     try {
         const auto fixtures = fs::absolute(argv[1]);
-        const auto output = fs::absolute(argv[2]);
+        const auto output = fs::absolute(argv[2]).lexically_normal();
         require(fs::create_directory(output), "Test output directory must be new");
         const auto early = output / "cepa_55006716_AVR.fits";
         const auto lateFixture = "cepa_55008703_AVR.fits";

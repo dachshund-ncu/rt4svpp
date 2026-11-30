@@ -9,12 +9,12 @@ if [[ "$RT4SVPP_DISTRO" == ubuntu ]]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
   apt-get install -y --no-install-recommends \
-    build-essential gfortran make tar file pkg-config python3 \
+    build-essential gfortran make tar file pkg-config \
     qt6-base-dev qt6-base-dev-tools qmake6 libqt6svg6-dev \
     libccfits-dev libcfitsio-dev dpkg-dev libgl-dev
 elif [[ "$RT4SVPP_DISTRO" == fedora ]]; then
   dnf install -y \
-    gcc-c++ gcc-gfortran make tar gzip file findutils pkgconf-pkg-config python3 \
+    gcc-c++ gcc-gfortran make tar gzip file findutils pkgconf-pkg-config \
     qt6-qtbase-devel qt6-qtsvg-devel \
     CCfits-devel cfitsio-devel rpm-build
 else
@@ -125,10 +125,7 @@ CONTROL
   OUTFILE="/out/rt4svpp_${RT4SVPP_VERSION}-1_ubuntu${RT4SVPP_RELEASE}_amd64.deb"
   dpkg-deb --build --root-owner-group "$STAGE" "$OUTFILE"
   dpkg-deb -I "$OUTFILE"
-  if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
-    apt-get install -y "$OUTFILE"
-    dpkg -L rt4svpp
-  fi
+
 elif [[ "$RT4SVPP_DISTRO" == fedora ]]; then
   TOP=/tmp/rt4svpp-rpmbuild
   mkdir -p "$TOP"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
@@ -184,13 +181,4 @@ SPEC
     --define "_icon_size $ICON_SIZE"
   find "$TOP/RPMS" -type f -name '*.rpm' -exec cp -v '{}' /out/ \;
   rpm -qp --requires "$TOP"/RPMS/x86_64/*.rpm
-  if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
-    dnf install -y "$TOP"/RPMS/x86_64/*.rpm
-    rpm -ql rt4svpp
-  fi
-fi
-
-if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
-  ldd /usr/bin/rt4sv++
-  python3 packaging/smoke-test.py /usr/bin/rt4sv++ --clean-runtime
 fi

@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ci/cross-platform-packaging]
+    paths-ignore: [AGENTS.md, README-PACKAGING.md]
     tags: ['v[0-9]*']
 
 permissions:

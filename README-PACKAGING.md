@@ -26,10 +26,10 @@ To build all targets sequentially:
 ./packaging/build.sh all
 ```
 
-The package version defaults to `1.49`. Set `RT4SVPP_VERSION` to override it with a numeric, dot-separated version. The executable gets its version from `main.cpp`, so update it there when preparing a release.
+The package version defaults to `1.51`. Set `RT4SVPP_VERSION` to override it with a numeric, dot-separated version. The executable gets its version from `main.cpp`, so update it there when preparing a release.
 
 ```bash
-RT4SVPP_VERSION=1.49.1 ./packaging/build.sh ubuntu 24.04
+RT4SVPP_VERSION=1.51.1 ./packaging/build.sh ubuntu 24.04
 ```
 
 Builds copy the current working tree, including uncommitted changes, from a read-only mount into the container. Packages are written to `dist/`.
@@ -39,14 +39,14 @@ Builds copy the current working tree, including uncommitted changes, from a read
 Install the package built for the target distribution and release. This example uses Ubuntu 24.04.
 
 ```bash
-sudo apt install ./dist/rt4svpp_1.49-1_ubuntu24.04_amd64.deb
+sudo apt install ./dist/rt4svpp_1.51-1_ubuntu24.04_amd64.deb
 rt4sv++ --version
 ```
 
 For Fedora 44, use the corresponding RPM. Fedora 45 builds use the `.fc45` suffix.
 
 ```bash
-sudo dnf install ./dist/rt4svpp-1.49-1.fc44.x86_64.rpm
+sudo dnf install ./dist/rt4svpp-1.51-1.fc44.x86_64.rpm
 rt4sv++ --version
 ```
 
@@ -98,7 +98,7 @@ gh run download RUN_ID --dir artifacts/RUN_ID
 
 All targets build C++17 with Qt6 Widgets and PrintSupport, Qt SVG, qmake, CCfits, and CFITSIO. Python 3 runs the installed-package smoke tests.
 
-- **Linux.** The workflow invokes the Podman wrapper above. Set `RT4SVPP_VERIFY=1` to run the regression suites and install and exercise the package inside its target distribution container. Set `RT4SVPP_JOBS` to change the default two compiler jobs.
+- **Linux.** The workflow invokes the Podman wrapper above. Set `RT4SVPP_VERIFY=1` to run the regression suites and install and exercise the package inside a fresh target distribution container. Set `RT4SVPP_JOBS` to change the default two compiler jobs.
 - **Windows.** Use an MSYS2 UCRT64 shell and the UCRT64 GCC, Make, CMake, Ninja, pkgconf, Python, Qt6 Base/SVG and CFITSIO packages. The Windows script builds the checksummed CCfits 2.7 archive with the same GCC. For a local run use `RT4SVPP_VERSION=1.51 bash packaging/package-windows.sh`. The script deploys Qt with `windeployqt6`, checks recursive PE imports, and runs tests from the extracted archive with the Windows system directory as the executable search path.
 - **macOS.** Install Xcode command-line tools and native Homebrew packages `qtbase qtsvg ccfits cfitsio pkgconf`. Run `RT4SVPP_VERSION=1.51 bash packaging/package-macos.sh`. The script deploys Qt with `macdeployqt`, checks Mach-O architectures and library references, and runs the executable from a mounted, read-only DMG.
 - All jobs run the parser, numerical and observation suites. The package smoke test checks version, help, averaging row counts, rejection of invalid ranges before export, Unicode FITS paths, and GUI platform plugin startup. The Windows job uses the native Windows Qt plugin. Linux and macOS use offscreen Qt. Use the workflow logs and the dependency manifests in the archives to identify tooling and dependency versions. Package repositories and hosted runner images receive updates, so reruns can select newer dependencies and need not yield byte-identical binaries.

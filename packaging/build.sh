@@ -63,4 +63,16 @@ podman run --rm \
   "$IMAGE" \
   bash /project/packaging/container-build.sh
 
+if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
+  case "$DISTRO" in
+    ubuntu) PACKAGE="rt4svpp_${VERSION}-1_ubuntu${RELEASE}_amd64.deb" ;;
+    fedora) PACKAGE="rt4svpp-${VERSION}-1.fc${RELEASE}.x86_64.rpm" ;;
+  esac
+  podman run --rm \
+    --security-opt label=disable \
+    --mount "type=bind,src=$ROOT,dst=/project,ro=true" \
+    --mount "type=bind,src=$OUT,dst=/out,ro=true" \
+    "$IMAGE" bash /project/packaging/test-linux-package.sh "/out/$PACKAGE"
+fi
+
 echo "==> Finished. Packages: $OUT"

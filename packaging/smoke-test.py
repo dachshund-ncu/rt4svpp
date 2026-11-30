@@ -22,7 +22,7 @@ def main():
             env.pop(key)
     if args.clean_runtime:
         env["PATH"] = (
-            str(Path(env["SystemRoot"]) / "System32") if os.name == "nt"
+            str(Path(os.environ["SystemRoot"]) / "System32") if os.name == "nt"
             else "/usr/bin:/bin"
         )
 
