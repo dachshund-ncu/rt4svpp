@@ -111,3 +111,17 @@ All targets build C++17 with Qt6 Widgets and PrintSupport, Qt SVG, qmake, CCfits
 - On each system, open the two sample FITS files used by `packaging/smoke-test.py` in the GUI. Run the CLI with the same files and `--aov 100 110 --aot all` from a writable directory. Expect two velocity-averaged data rows and 2,048 time-averaged data rows. Use disposable copies when checking FITS and AVR write-back.
 
 Artifacts include the application license and corresponding source snapshot. Windows and macOS bundles also collect third-party notices and dependency versions for source lookup. Before publishing externally, make matching corresponding source for the bundled GPL/LGPL components available with the binaries as required by their licenses. The third-party package manifests identify the dependency versions used by each build.
+
+### Verification on 30 November 2026
+
+All eight hosted jobs passed for revision `ee4d0c6`. Each job compiled a release build, ran the parser, numerical and observation lifecycle suites, and exercised the packaged CLI and GUI. The observation suite used disposable FITS and AVR files and covered Unicode filenames, staged replacement, and rejected writes. The packaged CLI smoke test produced two AOV rows and 2,048 AOT rows and rejected an invalid batch before creating output.
+
+| Platform | Verified artifacts and runtime | Run |
+| --- | --- | --- |
+| Linux x86-64 | Three Ubuntu DEBs and two Fedora RPMs. Each installed in a fresh target container and launched with Qt offscreen. | [Linux packages](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090249) |
+| Windows x86-64 | Portable ZIP with Qt plugins, CFITSIO and transitive DLLs. The import audit checked for unresolved and MSYS DLLs. The extracted ZIP ran with a system-only `PATH` and the native Windows Qt plugin. | [Windows portable package](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090287) |
+| macOS arm64 and x86-64 | Two DMGs. Both passed the Mach-O architecture and dependency audits, ad-hoc signature verification, and Cocoa startup from the mounted image. | [macOS disk images](https://github.com/dachshund-ncu/rt4svpp/actions/runs/46367090310) |
+
+Local actionlint and all three regression suites passed on Fedora 44. The downloaded Fedora 44 executable also passed the smoke test on the local host. Early hosted attempts found lifecycle test path-format assumptions, Windows test-log encoding, and macOS runtime and license deployment issues. The successful runs include those fixes.
+
+Hosted runs were triggered by pushes to the CI branch. Manual dispatch becomes available once the workflows are on the default branch. Version-tag inputs were checked locally. Interactive checks on separate clean Windows and macOS installations, including Gatekeeper treatment of quarantined downloads, remain unverified.
