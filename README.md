@@ -1,4 +1,4 @@
-# RT4SV++ — Radio Telescope Spectra Visualizer
+# RT4SV++ — RT4 Spectra Visualizer
 
 RT4SV++ is a C++ application designed for visualization and analysis of radio astronomical spectral observations obtained with the **32-m radio telescope operated by the Institute of Astronomy, Nicolaus Copernicus University (NCU), Toruń, Poland**.
 
