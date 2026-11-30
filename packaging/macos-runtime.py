@@ -77,13 +77,14 @@ def main():
             subprocess.run(["install_name_tool", "-change", dependency, relative, binary], check=True)
 
         for rpath in rpaths:
-            if rpath.startswith(str(brew) + "/"):
+            # Homebrew plugins can retain paths relative to their original
+            # keg layout. All dependencies above now resolve inside the app.
+            if not resolve(rpath, binary).is_relative_to(contents):
                 subprocess.run(["install_name_tool", "-delete_rpath", rpath, binary], check=True)
-            elif not resolve(rpath, binary).is_relative_to(contents):
-                raise RuntimeError(f"External runtime search path {rpath} in {binary}")
 
-    if not any(path.name == "libqcocoa.dylib" for path in binaries):
-        raise RuntimeError("The bundle is missing Qt's Cocoa platform plugin")
+    for plugin in ("libqcocoa.dylib", "libqsvgicon.dylib"):
+        if not any(path.name == plugin for path in binaries):
+            raise RuntimeError(f"The bundle is missing {plugin}")
 
 
 if __name__ == "__main__":

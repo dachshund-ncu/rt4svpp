@@ -164,7 +164,7 @@ void testLoading(const fs::path& root, const fs::path& early, const fs::path& la
     require(data.size() == 3 && data.commonChannelCount() == 2048 && data.canReload(),
             "The observation list did not load");
     const auto& first = data.observation(0);
-    require(first.filename == early.filename().u8string() && first.absolutePath == early.u8string() &&
+    require(first.filename == early.filename().u8string() && fs::u8path(first.absolutePath) == early &&
             first.isoTime == "2009-06-24T17:11:29" && first.mjd < data.observation(1).mjd,
             "Chronological sort detached the filename, path or time");
     require(data.observation(1).filename == late.filename().u8string() &&

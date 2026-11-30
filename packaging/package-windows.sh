@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 : "${RT4SVPP_VERSION:?}"
 [[ "$RT4SVPP_VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]
 export CXX=g++
+export PYTHONUTF8=1
 work="$PWD/build/windows"
 mkdir -p "$work"
 archive="$work/CCfits-2.7.tar.gz"
@@ -34,9 +35,10 @@ name="rt4svpp-${RT4SVPP_VERSION}-windows-x86_64"
 stage="$work/$name"
 mkdir "$stage"
 cp "$work/app/release/rt4sv++.exe" "$stage/"
-windeployqt6 --release --no-translations --dir "$(cygpath -m "$stage")" \
+windeployqt6 --release --no-translations --no-compiler-runtime --dir "$(cygpath -m "$stage")" \
   "$(cygpath -m "$stage/rt4sv++.exe")"
 test -f "$stage/platforms/qwindows.dll"
+printf "[Paths]\nPrefix = .\nPlugins = .\n" > "$stage/qt.conf"
 mkdir "$stage/licenses"
 cp LICENSE.md "$stage/licenses/RT4SVPP.txt"
 cp packaging/GPL-3.0.txt "$stage/licenses/"

@@ -8,13 +8,15 @@ architecture=$(uname -m)
 export CXX=clang++
 brew list --versions qtbase qtsvg ccfits cfitsio
 qt="$(brew --prefix qtbase)"
+qt_svg="$(brew --prefix qtsvg)"
 export CCFITS_PREFIX=$(brew --prefix ccfits)
 export PKG_CONFIG_PATH="$(brew --prefix cfitsio)/lib/pkgconfig"
 work="$PWD/build/macos"
 mkdir -p "$work" dist
 (
   cd "$work"
-  "$qt/bin/qmake" ../../ui_class.pro "CCFITS_PREFIX=$CCFITS_PREFIX" "QMAKE_APPLE_DEVICE_ARCHS=$architecture"
+  "$qt/bin/qmake" ../../ui_class.pro "CCFITS_PREFIX=$CCFITS_PREFIX" "QMAKE_APPLE_DEVICE_ARCHS=$architecture" \
+    "QMAKE_RPATHDIR+=$qt_svg/lib"
   make -j2
 )
 bash packaging/test-build.sh
@@ -56,4 +58,4 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$image"
 trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
 codesign --verify --deep --strict "$mountpoint/RT4SV++.app"
 python3 packaging/smoke-test.py "$mountpoint/RT4SV++.app/Contents/MacOS/rt4sv++" \
-  --clean-runtime --gui-platform offscreen
+  --clean-runtime --gui-platform cocoa
