@@ -134,3 +134,40 @@ The **Draft release** workflow owns all version tag triggers. It accepts two- or
 The draft job starts only after all eight build and test jobs and asset assembly succeed. Assembly requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the tagged commit. The resulting 16 files have unique names and are covered by `SHA256SUMS`. Only the draft job can write release data. A maintainer publishes the draft separately after reviewing the assets and checking `sha256sum -c SHA256SUMS` in the download directory.
 
 Concurrent workflow runs for the same tag are serialized. A rerun reuses byte-identical uploads and fills in missing assets. If asset upload stops early, the draft stays unpublished. Rerun failed jobs while the workflow artifacts are still available to resume with the same bytes. A later rebuild can differ byte-for-byte. If a draft has conflicting assets or a failed upload left an incomplete asset, review the draft before rerunning. The workflow leaves existing assets and published releases untouched. Wait for the workflow to succeed before publishing the draft.
+
+### Publishing a new release
+
+1. Switch to `main` and pull the latest changes.
+2. Update `RT4SV_VERSION` in `main.cpp` and the default package version in `packaging/build.sh`. Commit and push the changes.
+3. Create and push a matching version tag:
+
+   ```sh
+   git tag -a v1.52 -m "RT4SV++ 1.52"
+   git push origin v1.52
+   ```
+
+4. Monitor the automated release workflow:
+
+   ```sh
+   gh run list --workflow release.yml
+   gh run watch RUN_ID --exit-status
+   ```
+
+5. Once the workflow succeeds, review the draft release:
+
+   ```sh
+   gh release view v1.52 --web
+   ```
+
+   Verify all eight binary packages, eight corresponding source archives,
+   and `SHA256SUMS`. Download the assets and verify their checksums with
+   `sha256sum -c SHA256SUMS`.
+
+6. Publish the release:
+
+   ```sh
+   gh release edit v1.52 --draft=false --latest
+   ```
+
+No manual package building or artifact uploading is required.
+Replace `1.52` with the intended release version throughout.
