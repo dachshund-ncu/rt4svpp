@@ -82,7 +82,7 @@ The build container checks `--version` and `--help`. Before a release, verify in
 
 The workflows run for numeric version tags such as `v1.51`, and support manual dispatch once GitHub has registered their definitions on the default branch. Pushes to `ci/cross-platform-packaging` also run these workflows during development. The package version comes from the tag or, on a branch, from `main.cpp`. The executable reports its compiled version. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day retention period, within the repository's allowed range. The workflows upload artifacts and corresponding application source. Publishing a release is a separate manual operation.
 
-Use **Actions**, select the workflow, and choose **Run workflow**, or run these commands from an authenticated GitHub CLI:
+In GitHub, open **Actions**, select a workflow, and choose **Run workflow**. The commands below use an authenticated GitHub CLI.
 
 ```sh
 gh workflow run linux.yml --ref main

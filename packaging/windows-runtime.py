@@ -46,10 +46,20 @@ def main():
             print(version)
             print(version, file=output)
             print(f"https://packages.msys2.org/packages/{owner}", file=output)
-            for package in (owner, owner.removesuffix("-libs")):
-                notices = prefix / "share" / "licenses" / package
-                if notices.is_dir():
-                    shutil.copytree(notices, manifest.parent / package, dirs_exist_ok=True)
+            for installed in subprocess.check_output(["pacman", "-Qlq", owner], text=True).splitlines():
+                license_prefix = "/ucrt64/share/licenses/"
+                if not installed.startswith(license_prefix):
+                    continue
+                name = installed[len(license_prefix):]
+                source = prefix / "share" / "licenses" / name
+                if source.is_file():
+                    target = manifest.parent / "MSYS2" / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+
+    for notice in ("qt6-base/LGPL-3.0-only.txt", "qt6-svg/LGPL-3.0-only.txt", "cfitsio/LICENSE"):
+        if not (manifest.parent / "MSYS2" / notice).is_file():
+            raise RuntimeError(f"Missing bundled license notice: {notice}")
 
 
 if __name__ == "__main__":
