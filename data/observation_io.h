@@ -5,8 +5,12 @@
 
 namespace observation_io {
 
+enum class SelectionKind { Automatic, Files, List };
+
+SelectionKind selectionKind(const std::filesystem::path& path);
 std::vector<std::filesystem::path> resolveInputs(
-    const std::vector<std::filesystem::path>& selection);
+    const std::vector<std::filesystem::path>& selection,
+    SelectionKind kind = SelectionKind::Automatic);
 Observation read(const std::filesystem::path& path);
 void write(Observation& observation);
 

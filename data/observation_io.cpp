@@ -543,12 +543,21 @@ void checkRevision(const fs::path& path, const Observation& observation)
 
 } // namespace
 
-std::vector<std::filesystem::path> resolveInputs(const std::vector<std::filesystem::path>& selection)
+SelectionKind selectionKind(const fs::path& path)
+{
+    return classify(path) == InputKind::Text ? SelectionKind::List : SelectionKind::Files;
+}
+
+std::vector<fs::path> resolveInputs(const std::vector<fs::path>& selection, SelectionKind kind)
 {
     if (selection.empty())
         throw std::invalid_argument("No observation inputs were selected.");
-    if (selection.size() != 1 || classify(selection.front()) != InputKind::Text)
+    if (kind == SelectionKind::Automatic)
+        kind = selection.size() == 1 ? selectionKind(selection.front()) : SelectionKind::Files;
+    if (kind == SelectionKind::Files)
         return selection;
+    if (selection.size() != 1 || selectionKind(selection.front()) != SelectionKind::List)
+        throw std::invalid_argument("Expected a text observation list: " + selection.front().u8string());
 
     const auto& list = selection.front();
     std::vector<fs::path> paths;

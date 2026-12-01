@@ -42,6 +42,7 @@ printf "[Paths]\nPrefix = .\nPlugins = .\n" > "$stage/qt.conf"
 mkdir "$stage/licenses"
 cp LICENSE.md "$stage/licenses/RT4SVPP.txt"
 cp packaging/GPL-3.0.txt "$stage/licenses/"
+cp images/lucide/LICENSE "$stage/licenses/Lucide.txt"
 find "$work/CCfits-2.7" -maxdepth 1 -iname '*license*' -exec cp '{}' "$stage/licenses/" \;
 cp "$archive" "$stage/licenses/"
 python packaging/windows-runtime.py "$stage" "$(cygpath -m "$MINGW_PREFIX")"

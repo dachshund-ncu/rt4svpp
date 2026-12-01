@@ -1,55 +1,30 @@
 <RCC>
     <qresource prefix="/">
         <file>images/deathstaradder.svg</file>
-        <file>images/dropdown-chevron.svg</file>
-        <file>images/dropdown-chevron-up.svg</file>
-        <file>images/checkmark.svg</file>
+        <file>images/logo-umk-en.png</file>
+        <file>images/lucide/arrow-down-to-line.svg</file>
+        <file>images/lucide/arrow-left-to-line.svg</file>
+        <file>images/lucide/arrow-right-to-line.svg</file>
+        <file>images/lucide/arrow-up-to-line.svg</file>
+        <file>images/lucide/chart-line.svg</file>
+        <file>images/lucide/chart-no-axes-combined.svg</file>
+        <file>images/lucide/chart-scatter.svg</file>
+        <file>images/lucide/check.svg</file>
+        <file>images/lucide/chevron-down.svg</file>
+        <file>images/lucide/chevron-up.svg</file>
+        <file>images/lucide/file-output.svg</file>
+        <file>images/lucide/file-text.svg</file>
+        <file>images/lucide/files.svg</file>
+        <file>images/lucide/flag.svg</file>
+        <file>images/lucide/folder-open.svg</file>
+        <file>images/lucide/grid-3x3.svg</file>
+        <file>images/lucide/log-out.svg</file>
+        <file>images/lucide/refresh-cw.svg</file>
+        <file>images/lucide/rotate-ccw.svg</file>
+        <file>images/lucide/rotate-cw.svg</file>
+        <file>images/lucide/save.svg</file>
         <file>styles/material.qss</file>
         <file>styles/light.qss</file>
         <file>styles/dark.qss</file>
-        <file>images/loadFitsFilesIcon.svg</file>
-        <file>images/loadFitsAVRIcon.svg</file>
-        <file>images/reloadIcon.svg</file>
-        <file>images/openDynSpecIcon.svg</file>
-        <file>images/openSingleSpecIcon.svg</file>
-        <file>images/openRmsSection.svg</file>
-        <file>images/integrateIcon.svg</file>
-        <file>images/averOverTimeIcon.svg</file>
-        <file>images/averOverVelIcon.svg</file>
-        <file>images/chiRedIcon.svg</file>
-        <file>images/exportDynspecIcon.svg</file>
-        <file>images/calibrateIcon.svg</file>
-        <file>images/exitIcon.svg</file>
-        <file>images/IDSicon2.svg</file>
-        <file>images/VDSicon.svg</file>
-        <file>images/LHCDSicon.svg</file>
-        <file>images/RHDSicon.svg</file>
-        <file>images/DOWNicon.svg</file>
-        <file>images/LEFTicon.svg</file>
-        <file>images/RIGHTicon.svg</file>
-        <file>images/UPicon.svg</file>
-        <file>images/FLAGicon.svg</file>
-        <file>images/Rotate_m_icon.svg</file>
-        <file>images/Rotate_p_icon.svg</file>
-        <file>images/flag-regular.svg</file>
-        <file>images/rotate-left-solid.svg</file>
-        <file>images/rotate-right-solid.svg</file>
-        <file>images/openSingleSpecIcon_black.svg</file>
-        <file>images/openDynSpecIcon_black.svg</file>
-        <file>images/exitIcon_black.svg</file>
-        <file>images/openRmsSection_black.svg</file>
-        <file>images/rotate-left-solid_black.svg</file>
-        <file>images/rotate-right-solid_black.svg</file>
-        <file>images/flag-regular_black.svg</file>
-        <file>images/spectrum/stokes-i.svg</file>
-        <file>images/spectrum/stokes-v.svg</file>
-        <file>images/spectrum/lhc.svg</file>
-        <file>images/spectrum/rhc.svg</file>
-        <file>images/spectrum/recalculate-iv.svg</file>
-        <file>images/spectrum/save-edits.svg</file>
-        <file>images/spectrum/export-light-curve.svg</file>
-        <file>images/spectrum/export-spectrum.svg</file>
-        <file>images/spectrum/range-limit.svg</file>
-        <file>images/logo-umk-en.png</file>
     </qresource>
 </RCC>

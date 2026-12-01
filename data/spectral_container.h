@@ -2,6 +2,7 @@
 #define SPECTRAL_CONTAINER_H
 
 #include "observation.h"
+#include "observation_io.h"
 #include "spectral_analysis.h"
 
 #include <functional>
@@ -31,7 +32,12 @@ public:
     bool canReload() const { return !inputSelection_.empty(); }
 
     void load(const std::vector<std::string>& inputs, ProgressCallback progress = {});
+    void load(const std::vector<std::string>& inputs, const std::filesystem::path& workingDirectory,
+              const std::string& flaggedFilename, observation_io::SelectionKind kind,
+              ProgressCallback progress = {});
     void reload(ProgressCallback progress = {});
+    const std::vector<std::filesystem::path>& resolvedInputs() const { return resolvedInputs_; }
+    spectral_container emptyWithCurrentSettings(bool keepRmsWindows) const;
     void setFlaggedFile(const std::string& filename);
     void flag(int epoch);
 
@@ -86,7 +92,9 @@ public:
     void clearNormalization();
 
 private:
-    void loadSelection(std::vector<std::filesystem::path> selection, const ProgressCallback& progress);
+    void loadSelection(std::vector<std::filesystem::path> selection, std::string exportDirectory,
+                       std::string flaggedFilename, observation_io::SelectionKind kind,
+                       const ProgressCallback& progress);
     void refreshDerived(Observation& observation) const;
     std::string exportPath(const std::string& suffix) const;
 
@@ -116,6 +124,8 @@ private:
     std::string sourceName_;
     std::string exportDirectory_;
     std::vector<std::filesystem::path> inputSelection_;
+    std::vector<std::filesystem::path> resolvedInputs_;
+    observation_io::SelectionKind selectionKind_ = observation_io::SelectionKind::Automatic;
     std::string flaggedFilename_ = "flagged_obs.dat";
     std::filesystem::path activeFlagFile_;
     RmsWindows rmsWindows_{100, 400, 1648, 1948};

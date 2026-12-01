@@ -1,4 +1,6 @@
 ﻿#include "body.h"
+#include "interface/cli_runner.h"
+#include <QScopedValueRollback>
 #include <QObject>
 #include <QApplication>
 #include <QPushButton>
@@ -167,7 +169,19 @@ body::body(
         view->setParent(&window);
         view->hide();
     }
-    dataTable.setFlaggedFile(options.flaggedFile);
+    startupFlaggedFile = options.flaggedFile;
+    welcome = new WelcomeWidget(&window);
+    welcome->hide();
+    connect(welcome, &WelcomeWidget::openFits, this, &body::load_time_series_FITS);
+    connect(welcome, &WelcomeWidget::openList, this, &body::openObservationList);
+    connect(welcome, &WelcomeWidget::openPattern, this, &body::openDirectoryPattern);
+    connect(welcome, &WelcomeWidget::resumeRequested, this, [this] {
+        if (resumableView)
+            showView(resumableView);
+    });
+    connect(welcome, &WelcomeWidget::sessionRequested, this, [this](const Session& session) {
+        openSession(session);
+    });
 
     QSettings settings("NCU", "RT4SV++");
     const auto exportFormat = settings.value(exportFormatKey).toString() == "csv"
@@ -256,9 +270,7 @@ body::body(
 
     set_dark_mode(settings.value("Appearance/darkMode", true).toBool());
 
-    if (!options.inputFiles.empty())
-        loadSpectra(options.inputFiles);
-
+    showWelcome();
     window.setVisible(true);
 
     // -- Adaptive window geometry (logical pixels) --
@@ -291,8 +303,60 @@ body::body(
             [geometrySaver]() { geometrySaver->save(); });
 
     this->show();
+    if (!options.inputFiles.empty()) {
+        auto session = Session::fromArguments(options);
+        QTimer::singleShot(0, this, [this, session = std::move(session)] {
+            openSession(session, true);
+        });
+    }
 }
 
+QString body::sessionDirectory() const
+{
+    return currentSession ? currentSession->workingDirectory : QDir::currentPath();
+}
+
+void body::showWelcome()
+{
+    if (displayedView && displayedView != welcome)
+        resumableView = displayedView;
+    closeOtherSections();
+    hideNormalizationWindow();
+    hideExtractionWindow();
+    selectorOfRMS->hide();
+    if (rms_sec_w->popupWindowOpened)
+        rms_sec_w->closePopupWindowSlot();
+    welcome->refresh(!dataTable.empty());
+    showView(welcome);
+}
+
+void body::openObservationList()
+{
+    const auto path = QFileDialog::getOpenFileName(this, tr("Open observation list"), sessionDirectory(),
+                                                   tr("All files (*)"));
+    if (path.isEmpty())
+        return;
+    CliOptions options;
+    options.inputFiles = {path.toStdString()};
+    options.flaggedFile = startupFlaggedFile;
+    auto session = Session::fromArguments(options);
+    session.inputType = Session::InputType::List;
+    openSession(std::move(session));
+}
+
+void body::openDirectoryPattern()
+{
+    const auto directory = QFileDialog::getExistingDirectory(this, tr("Select observation directory"),
+                                                              sessionDirectory());
+    if (directory.isEmpty())
+        return;
+    CliOptions options;
+    options.inputFiles = {QDir(directory).filePath("*.fits").toStdString()};
+    options.flaggedFile = startupFlaggedFile;
+    auto session = Session::fromArguments(options);
+    session.inputType = Session::InputType::Pattern;
+    welcome->editAndOpen(std::move(session));
+}
 
 void body::showView(QWidget* view)
 {
@@ -306,10 +370,20 @@ void body::showView(QWidget* view)
 
     displayedView = view;
     if (displayedView) {
-        grid->addWidget(displayedView, 0, 1, 9, 5);
+        if (displayedView == welcome)
+            grid->addWidget(displayedView, 0, 0, 9, 6);
+        else
+            grid->addWidget(displayedView, 0, 1, 9, 5);
         displayedView->show();
     }
 
+    left_hand_list->setVisible(displayedView != welcome);
+    const bool showDataset = displayedView != welcome && !dataTable.empty();
+    backToWelcome->setEnabled(showDataset);
+    reload->setEnabled(showDataset);
+    openDynamicSpectrumA->setEnabled(showDataset);
+    openSingleSpectrumA->setEnabled(showDataset);
+    openRmsSectionA->setEnabled(showDataset);
     auto tab = vbox_mainw::NoView;
     if (displayedView == dynspecWidget)
         tab = vbox_mainw::DynamicSpectrum;
@@ -340,7 +414,12 @@ void body::makeActions()
     // --
     filesM->addAction(loadAVRFile);
     filesM->addAction(loadFITSFile);
+    filesM->addAction(tr("Open observation list…"), this, &body::openObservationList);
+    filesM->addAction(tr("Open directory by pattern…"), this, &body::openDirectoryPattern);
     filesM->addAction(reload);
+    backToWelcome = filesM->addAction(tr("Back to welcome screen"), this, &body::showWelcome);
+    backToWelcome->setObjectName("backToWelcome");
+    backToWelcome->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
     filesM->addSeparator();
     filesM->addAction(quit);
     // -----------------------
@@ -639,7 +718,7 @@ void body::connectSomeButtons()
 void body::showShortcutHelp()
 {
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Help — Keyboard shortcuts"));
+    dialog.setWindowTitle(tr("Help — Sessions and keyboard shortcuts"));
     QFormLayout layout(&dialog);
 
     const auto addHeading = [&](const QString& title) {
@@ -652,6 +731,24 @@ void body::showShortcutHelp()
     const auto addShortcut = [&](const QKeySequence& key, const QString& description) {
         layout.addRow(key.toString(QKeySequence::NativeText), new QLabel(description, &dialog));
     };
+
+    addHeading(tr("Welcome and recent sessions"));
+    auto* sessions = new QLabel(tr(
+        "From the welcome screen, open FITS files, an observation list or a directory by pattern. "
+        "Double-click a recent session to read it again from its original working directory "
+        "and rerun its saved averaging. Dynamic patterns include new matching observations. "
+        "Observation lists use their current contents and fixed sessions use their recorded files. "
+        "Right-click a session to edit its definition or change its input type."), &dialog);
+    sessions->setWordWrap(true);
+    sessions->setMaximumWidth(590);
+    layout.addRow(sessions);
+    auto* resume = new QLabel(tr(
+        "Choose File → Back to welcome screen from any data view. "
+        "Resume current session returns to that view with the in-memory data and edits."), &dialog);
+    resume->setWordWrap(true);
+    resume->setMaximumWidth(590);
+    layout.addRow(resume);
+    addShortcut(backToWelcome->shortcut(), tr("Back to welcome screen"));
 
     addHeading(tr("Dynamic spectrum"));
     addShortcut(dynspecWidget->prevEpochKey->key(), tr("Select the previous epoch"));
@@ -677,7 +774,7 @@ void body::showAbout()
     QFormLayout layout(&dialog);
 
     auto* description = new QLabel(tr(
-        "RT4SV++ (Radio Telescope Spectra Visualizer) visualizes and analyzes "
+        "RT4SV++ (RT4 Spectra Visualizer) visualizes and analyzes "
         "radio spectra from the 32 m radio telescope operated by the Institute of Astronomy "
         "at Nicolaus Copernicus University in Toruń, Poland."), &dialog);
     description->setWordWrap(true);
@@ -1016,19 +1113,23 @@ void body::loadTimeSeriesWrapper(QFileDialog* dialog)
     for (const QString& filename : selectedFiles)
         filenames.push_back(filename.toStdString());
 
-    loadSpectra(filenames);
+    CliOptions options;
+    options.inputFiles = std::move(filenames);
+    options.flaggedFile = startupFlaggedFile;
+    auto session = Session::fromArguments(options);
+    openSession(std::move(session));
 }
 
 // -- to samo robi, co read time series - ale po wcisnieciu przycisku --
 void body::load_time_series_AVR()
 {
-    QFileDialog dialog(nullptr, tr("Select AVR files"), tr(""), tr("AVR files (*AVR.DAT);;All Files (*);;FITS files(*fits)"));
+    QFileDialog dialog(this, tr("Select AVR files"), sessionDirectory(), tr("AVR files (*AVR.DAT);;All Files (*);;FITS files(*fits)"));
     loadTimeSeriesWrapper(&dialog);
 }
 
 void body::load_time_series_FITS()
 {
-    QFileDialog dialog(nullptr, tr("Select FITS files"), tr(""), tr("FITS files(*fits);;All Files (*);;AVR files (*AVR.DAT)"));
+    QFileDialog dialog(this, tr("Select FITS files"), sessionDirectory(), tr("FITS files (*.fits *.fit *.fts *.fz);;All Files (*);;AVR files (*AVR.DAT)"));
 //    dialog.setObjectName("loadFitsFiles");
     loadTimeSeriesWrapper(&dialog);
 }
@@ -1329,13 +1430,11 @@ void body::save_all_to_gnuplot_slot()
 // -- przeładowuje obecnie załadowane dane --
 void body::reload_slot()
 {
-    if (!dataTable.canReload()) {
+    if (!currentSession) {
         popupMessage("Reload", "Please load observations first.");
         return;
     }
-    if (confirmDiscardEdits()) {
-        runLoading([this](const auto& progress) { dataTable.reload(progress); });
-    }
+    openSession(*currentSession, false, true);
 }
 
 void body::export_file_for_dynamic_spectrum()
@@ -1423,6 +1522,7 @@ void body::set_dark_mode(bool mode)
     ssWidget->darthMode(mode);
     rms_sec_w->darthMode(mode);
     left_hand_list->darthMode(mode);
+    welcome->setDarkMode(mode);
 }
 
 // -----------------------------------------------------------------------------------
@@ -1775,7 +1875,7 @@ void body::load_l1_caltab_button()
     string nazwa_pliku; // string z nazwa pliku
     QString fileName;// qstring z nazwa pliku
     // otwieramy file selectora
-    fileName = QFileDialog::getOpenFileName(&window,tr("Select LHC caltab"), tr(""), tr("All Files (*)")); // qfile dialog
+    fileName = QFileDialog::getOpenFileName(&window,tr("Select LHC caltab"), sessionDirectory(), tr("All Files (*)")); // qfile dialog
     // eksportujemy nazwę pliku do zmiennej string
     nazwa_pliku = fileName.toStdString();
     // ladujemy caltab
@@ -1789,7 +1889,7 @@ void body::load_r1_caltab_button()
     string nazwa_pliku; // string z nazwa pliku
     QString fileName;// qstring z nazwa pliku
     // otwieramy file selectora
-    fileName = QFileDialog::getOpenFileName(&window,tr("Select RHC caltab"), tr(""), tr("All Files (*)")); // qfile dialog
+    fileName = QFileDialog::getOpenFileName(&window,tr("Select RHC caltab"), sessionDirectory(), tr("All Files (*)")); // qfile dialog
     // eksportujemy nazwę pliku do zmiennej string
     nazwa_pliku = fileName.toStdString();
     // ladujemy caltab
@@ -1840,7 +1940,7 @@ void body::popupMessage(std::string message_type, std::string message_text)
 }
 
 
-void body::runLoading(
+bool body::runLoading(
     const std::function<void(
         const spectral_container::ProgressCallback&
     )>& loader
@@ -1892,18 +1992,52 @@ void body::runLoading(
     } catch (const std::exception& error) {
         dialog.hide();
         std::cerr << "Observation load error: " << error.what() << '\n';
-        popupMessage("Observation load error", error.what());
-        return;
+        QMessageBox errorDialog(QMessageBox::Warning, tr("Observation load error"),
+                                QString::fromUtf8(error.what()), QMessageBox::Ok, this);
+        errorDialog.setObjectName("sessionLoadError");
+        errorDialog.setTextFormat(Qt::PlainText);
+        errorDialog.exec();
+        return false;
     }
     dialog.hide();
-    refreshLoadedDataset();
+    return true;
 }
 
-
-void body::loadSpectra(const std::vector<std::string>& filenames)
+void body::openSession(Session session, bool inferPattern, bool keepView)
 {
-    if (confirmDiscardEdits())
-        runLoading([this, &filenames](const auto& progress) { dataTable.load(filenames, progress); });
+    if (loading)
+        return;
+    const QScopedValueRollback loadingGuard(loading, true);
+    if (!confirmDiscardEdits())
+        return;
+
+    // Saved CLI operations use the same RMS windows as a fresh headless launch.
+    auto staged = dataTable.emptyWithCurrentSettings(!session.options.hasOperations());
+    if (!runLoading([&](const auto& progress) {
+        session.load(staged, progress);
+        if (session.options.hasOperations()) {
+            const auto format = staged.getExportFormat();
+            const auto separator = staged.getCsvSeparator();
+            staged.setExportFormat(spectral_container::ExportFormat::Legacy, ',');
+            CliRunner::process(staged, session.options, std::cout);
+            staged.setExportFormat(format, separator);
+        }
+    }))
+        return;
+
+    closeOtherSections();
+    hideNormalizationWindow();
+    hideExtractionWindow();
+    selectorOfRMS->hide();
+    if (rms_sec_w->popupWindowOpened)
+        rms_sec_w->closePopupWindowSlot();
+    dataTable = std::move(staged);
+    working_directory = session.workingDirectory.toStdString();
+    currentSession = session_history::record(std::move(session), inferPattern);
+    refreshLoadedDataset();
+    if (!keepView || displayedView == welcome)
+        showView(dynspecWidget);
+    resumableView = displayedView;
 }
 
 bool body::confirmDiscardEdits()
@@ -1920,7 +2054,7 @@ void body::refreshLoadedDataset()
     dynspecWidget->xIndex = 0;
     dynspecWidget->yIndex = 0;
     if (!dynspecWidget->firstPlotDone)
-        display_dynamic_spectrum();
+        dynspecWidget->firstPlotOnDynamicSpectrum();
     else
         dynspecWidget->resetHeatMap();
 

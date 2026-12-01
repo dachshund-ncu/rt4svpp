@@ -1,12 +1,16 @@
 #ifndef RT4SVPP_CLI_RUNNER_H
 #define RT4SVPP_CLI_RUNNER_H
 
-#include "cli.h"
+#include "session.h"
+
+#include <iosfwd>
 
 class CliRunner {
 public:
     // Returns 0 on success, non-zero on failure.
-    int run(const CliOptions& options) const;
+    int run(Session session) const;
+    static void process(spectral_container& data, const CliOptions& options,
+                        std::ostream& output);
 };
 
 #endif

@@ -86,7 +86,41 @@ Open multiple observations:
 rt4sv++ --input observations/*.fits
 ```
 
-The graphical interface can also load observation lists containing paths to spectral files.
+### Welcome screen and recent sessions
+
+Launching RT4SV++ without inputs opens the welcome screen, which displays the
+Deathstaradder application icon. Use **Get started** to
+select FITS files, open an observation list, or choose a directory and enter a
+filename pattern. **Recent sessions** shows the last 20 successfully opened
+datasets, including successful headless batches.
+
+Double-click a recent session to read it again. Each session has a saved input
+definition:
+
+- **Dynamic pattern** matches the current files in its directory. New matches
+  are included automatically, and removed files drop out.
+- **Observation list** reads the current contents of the saved list file.
+- **Fixed files** uses the recorded paths even if more observations are added to
+  the directory.
+
+A command-line selection that exactly matches every `*.fits` file in a single
+directory is classified as a dynamic `*.fits` session by default. This is a
+classification of the supplied paths. To keep the same files on later openings,
+right-click the entry and choose **Keep the last resolved files fixed**. The
+context menu also lets you edit the definition, change the input type, rename the
+session, open its containing directory, or remove it from history. Use **Clear history…** to remove all entries.
+
+Reopening uses the saved working directory for relative inputs, custom flag
+files, and analysis exports. Paths within an observation list remain relative
+to the list, default flags are found beside the first input, and ASCII spectra
+are saved beside the observation files. Saved `--aov` and `--aot` operations
+are rerun with the current dataset and write the same `.dat` files as a fresh
+headless run. `--aot all` uses the full set of unflagged epochs at reopening.
+
+Choose **File → Back to welcome screen** from any data view. **Resume current
+session** returns to the previous view with its in-memory data and edits.
+Opening a recent session reads from disk and prompts before discarding pending
+spectrum edits. A failed opening leaves the active dataset available to resume.
 
 Use **Advanced → Export settings…** to choose fixed-width text (`.txt`) or CSV (`.csv`) with a comma or semicolon delimiter. **Include ISO time** adds a timestamp column to velocity averages, extracted light curves, integrated flux, and dynamic spectrum exports. The application saves these settings. New GUI configurations default to fixed-width text. Headless averaging writes fixed-width `.dat` files.
 
@@ -110,7 +144,7 @@ rt4sv++ --input FILE [FILE ...] [OPTIONS]
 
 | Option | Description |
 |---|---|
-| `--input FILE [FILE ...]` | Load one or more observation files |
+| `--input FILE [FILE ...]` | Add observation paths, a list, or filename patterns |
 | `--aov START END` | Average over a specified range of spectral channels |
 | `--aov all` | Average over all available channels |
 | `--aot START END` | Average over a specified range of observation epochs |
@@ -139,7 +173,11 @@ rt4sv++ --input observations/*.fits --aot 1 100
 
 ```bash
 rt4sv++ --input observations/*.fits --aov 100 300
+rt4sv++ --input 'observations/*.fits' --aov 100 300
 ```
+
+A quoted filename pattern is expanded by RT4SV++ in the specified directory.
+Unquoted globs also work when expanded by the shell.
 
 **Perform multiple operations:**
 

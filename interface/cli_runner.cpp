@@ -80,69 +80,70 @@ std::vector<CliOptions::Range> prepareRanges(
 
 } // namespace
 
-int CliRunner::run(const CliOptions& options) const
+void CliRunner::process(spectral_container& data, const CliOptions& options, std::ostream& output)
+{
+    const auto nEpochs = data.size();
+    const auto nChannels = data.commonChannelCount();
+    // Resolve ALL and validate every requested range.
+    // No output files are written before this succeeds.
+    const auto aovRanges = prepareRanges(
+        options.aovOperations,
+        nChannels,
+        "--aov"
+    );
+
+    const auto aotRanges = prepareRanges(
+        options.aotOperations,
+        nEpochs,
+        "--aot"
+    );
+
+    for (const auto& [first, last] : aotRanges)
+        data.validateCommonGrid(first, last);
+
+    // Average over velocity (channels).
+    for (const auto& [first, last] : aovRanges) {
+
+        output << "AOV: channels "
+                  << first << " -> " << last << '\n';
+
+        data.averageOverVelocity4Pols(
+            first,
+            last,
+            false
+        );
+
+        output << "Output: "
+                  << data.getAverOverVelFileName(
+                         first, last)
+                  << '\n';
+    }
+
+    // Average over time (epochs).
+    for (const auto& [first, last] : aotRanges) {
+
+        output << "AOT: epochs "
+                  << first << " -> " << last << '\n';
+
+        data.averOverTime4Pols(first, last);
+
+        output << "Output: "
+                  << data.getAverOverTimeFileName(
+                         first, last)
+                  << '\n';
+    }
+}
+
+int CliRunner::run(Session session) const
 {
     try {
         spectral_container data;
-        data.setFlaggedFile(options.flaggedFile);
-        data.load(options.inputFiles);
+        session.load(data);
+        std::cout << "Loaded " << data.size() << " epochs and "
+                  << data.commonChannelCount() << " channels.\n";
 
-        const auto nEpochs = data.size();
-        const auto nChannels = data.commonChannelCount();
-
-        std::cout << "Loaded "
-                  << nEpochs << " epochs and "
-                  << nChannels << " channels.\n";
-
-        // 2. Resolve ALL and validate every requested range.
-        // No output files are written before this succeeds.
-        const auto aovRanges = prepareRanges(
-            options.aovOperations,
-            nChannels,
-            "--aov"
-        );
-
-        const auto aotRanges = prepareRanges(
-            options.aotOperations,
-            nEpochs,
-            "--aot"
-        );
-
-        for (const auto& [first, last] : aotRanges)
-            data.validateCommonGrid(first, last);
-
-        // 3. Average over velocity (channels).
-        for (const auto& [first, last] : aovRanges) {
-
-            std::cout << "AOV: channels "
-                      << first << " -> " << last << '\n';
-
-            data.averageOverVelocity4Pols(
-                first,
-                last,
-                false
-            );
-
-            std::cout << "Output: "
-                      << data.getAverOverVelFileName(
-                             first, last)
-                      << '\n';
-        }
-
-        // 4. Average over time (epochs).
-        for (const auto& [first, last] : aotRanges) {
-
-            std::cout << "AOT: epochs "
-                      << first << " -> " << last << '\n';
-
-            data.averOverTime4Pols(first, last);
-
-            std::cout << "Output: "
-                      << data.getAverOverTimeFileName(
-                             first, last)
-                      << '\n';
-        }
-
+        process(data, session.options, std::cout);
+        session_history::record(std::move(session), true);
         std::cout << "CLI processing completed.\n";
 
         return 0;

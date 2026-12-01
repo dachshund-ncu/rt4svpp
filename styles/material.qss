@@ -156,14 +156,14 @@ QDoubleSpinBox::down-button {
 
 QSpinBox::up-arrow,
 QDoubleSpinBox::up-arrow {
-    image: url(:/images/dropdown-chevron-up.svg);
+    image: url(:/images/lucide/chevron-up.svg);
     width: 10px;
     height: 10px;
 }
 
 QSpinBox::down-arrow,
 QDoubleSpinBox::down-arrow {
-    image: url(:/images/dropdown-chevron.svg);
+    image: url(:/images/lucide/chevron-down.svg);
     width: 10px;
     height: 10px;
 }
@@ -183,7 +183,7 @@ QComboBox::drop-down {
 }
 
 QComboBox::down-arrow {
-    image: url(:/images/dropdown-chevron.svg);
+    image: url(:/images/lucide/chevron-down.svg);
     width: 12px;
     height: 12px;
 }
@@ -215,7 +215,7 @@ QCheckBox::indicator {
 QCheckBox::indicator:checked {
     background-color: #C2185B;
     border-color: #C2185B;
-    image: url(:/images/checkmark.svg);
+    image: url(:/images/lucide/check.svg);
 }
 
 QCheckBox::indicator:indeterminate {
@@ -226,6 +226,7 @@ QCheckBox::indicator:indeterminate {
 
 QListWidget,
 QComboBox QAbstractItemView,
+QTreeWidget#recentSessions,
 QTableWidget#observationTable {
     border: 1px solid transparent;
     border-radius: 8px;
@@ -234,10 +235,12 @@ QTableWidget#observationTable {
 }
 
 QListWidget::item,
+QTreeWidget#recentSessions::item,
 QTableWidget#observationTable::item {
     padding: 3px 6px;
 }
 
+QTreeWidget#recentSessions QHeaderView::section,
 QTableWidget#observationTable QHeaderView::section {
     border: none;
     border-bottom: 1px solid transparent;
@@ -277,4 +280,22 @@ QToolTip {
     color: white;
     border: 1px solid #555555;
     padding: 4px 8px;
+}
+
+QLabel#welcomeProductName {
+    font-size: 24px;
+    font-weight: 600;
+}
+
+
+QDialog#sessionDialog QLineEdit,
+QDialog#sessionDialog QPlainTextEdit {
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 6px;
+}
+
+QDialog#sessionDialog QLineEdit:focus,
+QDialog#sessionDialog QPlainTextEdit:focus {
+    border-color: #C2185B;
 }

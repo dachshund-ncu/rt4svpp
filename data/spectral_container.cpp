@@ -58,32 +58,59 @@ spectral_container::spectral_container(std::vector<Observation> observations, fs
 
 void spectral_container::load(const std::vector<std::string>& inputs, ProgressCallback progress)
 {
+    load(inputs, fs::current_path(), flaggedFilename_, observation_io::SelectionKind::Automatic,
+         std::move(progress));
+}
+
+void spectral_container::load(const std::vector<std::string>& inputs, const fs::path& workingDirectory,
+                              const std::string& flaggedFilename, observation_io::SelectionKind kind,
+                              ProgressCallback progress)
+{
+    if (!workingDirectory.is_absolute() || !fs::is_directory(workingDirectory))
+        throw std::runtime_error("Cannot open working directory: " + workingDirectory.u8string());
+    if (flaggedFilename.empty())
+        throw std::invalid_argument("Flagged observations filename cannot be empty.");
+
     std::vector<fs::path> selection;
     selection.reserve(inputs.size());
     for (const auto& input : inputs) {
         if (input.empty())
             throw std::invalid_argument("An observation path is empty.");
-        selection.push_back(fs::absolute(fs::u8path(input)).lexically_normal());
+        selection.push_back((workingDirectory / fs::u8path(input)).lexically_normal());
     }
-    loadSelection(std::move(selection), progress);
+    const auto flags = flaggedFilename == observation_flags::defaultFilename ? flaggedFilename :
+                       (workingDirectory / fs::u8path(flaggedFilename)).lexically_normal().u8string();
+    loadSelection(std::move(selection), workingDirectory.u8string(), flags, kind, progress);
 }
 
 void spectral_container::reload(ProgressCallback progress)
 {
-    loadSelection(inputSelection_, progress);
+    loadSelection(inputSelection_, exportDirectory_, flaggedFilename_, selectionKind_, progress);
 }
 
-void spectral_container::loadSelection(std::vector<fs::path> selection, const ProgressCallback& progress)
+spectral_container spectral_container::emptyWithCurrentSettings(bool keepRmsWindows) const
 {
-    const auto paths = observation_io::resolveInputs(selection);
-    auto flagFile = observation_flags::resolve(flaggedFilename_, paths.front());
+    spectral_container result;
+    if (keepRmsWindows)
+        result.customRmsWindows_ = customRmsWindows_;
+    result.calibration_ = calibration_;
+    result.setExportFormat(exportFormat_, csvSeparator_);
+    result.setIncludeIsoTime(includeIsoTime_);
+    return result;
+}
+
+void spectral_container::loadSelection(std::vector<fs::path> selection, std::string exportDirectory,
+                                       std::string flaggedFilename, observation_io::SelectionKind kind,
+                                       const ProgressCallback& progress)
+{
+    auto paths = observation_io::resolveInputs(selection, kind);
+    auto flagFile = observation_flags::resolve(flaggedFilename, paths.front());
     for (const auto& path : paths) {
         std::error_code error;
         if (path == flagFile || fs::equivalent(path, flagFile, error))
             throw std::runtime_error("Flag file refers to an input observation: " + flagFile.u8string());
     }
-    const auto flags = observation_flags::read(flagFile, flaggedFilename_ == observation_flags::defaultFilename);
-    auto exportDirectory = fs::current_path().u8string();
+    const auto flags = observation_flags::read(flagFile, flaggedFilename == observation_flags::defaultFilename);
 
     std::vector<Observation> loaded;
     loaded.reserve(paths.size());
@@ -120,6 +147,9 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, const Pr
     sourceName_ = std::move(source);
     exportDirectory_ = std::move(exportDirectory);
     inputSelection_ = std::move(selection);
+    resolvedInputs_ = std::move(paths);
+    selectionKind_ = kind;
+    flaggedFilename_ = std::move(flaggedFilename);
     activeFlagFile_ = std::move(flagFile);
     rmsWindows_ = windows;
     normalizationRange_.reset();

@@ -109,10 +109,9 @@ int main() {
             expectInvalid({"rt4sv++", "a.fits", "--not-real"});
             expectInvalid({"rt4sv++", "a.fits", "-x"});
         });
-        test("error: quoted globs", [] {
-            expectInvalid({"rt4sv++", "*.fits"});
-            expectInvalid({"rt4sv++", "--input", "obs?.fits"});
-            expectInvalid({"rt4sv++", "--input", "x[12].fits"});
+        test("preserve filename patterns for the loader", [] {
+            const auto o = parse({"rt4sv++", "*.fits", "--input", "obs?.fits", "x[12].fits"});
+            CHECK(o.inputFiles == (std::vector<std::string>{"*.fits", "obs?.fits", "x[12].fits"}));
         });
         test("error: invalid integers", [] {
             expectInvalid({"rt4sv++", "a.fits", "--aov", "foo", "2"});

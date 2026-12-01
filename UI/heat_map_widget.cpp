@@ -1,9 +1,9 @@
 #include "heat_map_widget.h"
+#include "action_icon.h"
 #include <iomanip>
 #include <sstream>
 #include <QMenu>
 #include <QMessageBox>
-#include <QPainter>
 #include <QStyle>
 #include <QToolButton>
 
@@ -156,15 +156,6 @@ QCPRange visibleColorRange(QCPColorMapData& data, const QCPRange& keys,
     return QCPRange::validRange(lower, upper) ? QCPRange(lower, upper) : fallback;
 }
 
-QIcon spectrumIcon(const QString& path, const QColor& color)
-{
-    QPixmap pixmap(path);
-    QPainter painter(&pixmap);
-    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-    painter.fillRect(pixmap.rect(), color);
-    painter.end();
-    return QIcon(pixmap);
-}
 } // namespace
 
 // -- konstruktor widgetu --
@@ -186,31 +177,17 @@ heat_map_widget::heat_map_widget(spectral_container* dataTable) : dataTable(data
 
 void heat_map_widget::setToolbarIcons(bool darkMode)
 {
-    const QColor foreground = darkMode ? QColor(Qt::white) : QColor("#21191D");
-    Ibut->setIcon(spectrumIcon(":/images/spectrum/stokes-i.svg", foreground));
-    Vbut->setIcon(spectrumIcon(":/images/spectrum/stokes-v.svg", foreground));
-    LHCbut->setIcon(spectrumIcon(":/images/spectrum/lhc.svg", foreground));
-    RHCbut->setIcon(spectrumIcon(":/images/spectrum/rhc.svg", foreground));
-    recreateIButton->setIcon(spectrumIcon(":/images/spectrum/recalculate-iv.svg", foreground));
-    saveEdition->setIcon(spectrumIcon(":/images/spectrum/save-edits.svg", foreground));
-    makeLcsButton->setIcon(spectrumIcon(":/images/spectrum/export-light-curve.svg", foreground));
-    makeSpectrumButton->setIcon(spectrumIcon(":/images/spectrum/export-spectrum.svg", foreground));
-
-    if (darkMode) {
-        yDownBorder->setIcon(QIcon(":/images/DOWNicon.svg"));
-        yUpBorder->setIcon(QIcon(":/images/UPicon.svg"));
-        xDownBorder->setIcon(QIcon(":/images/LEFTicon.svg"));
-        xUpBorder->setIcon(QIcon(":/images/RIGHTicon.svg"));
-    } else {
-        const QPixmap arrow(":/images/spectrum/range-limit.svg");
-        yDownBorder->setIcon(QIcon(arrow));
-        yUpBorder->setIcon(QIcon(arrow.transformed(QTransform().rotate(180))));
-        xDownBorder->setIcon(QIcon(arrow.transformed(QTransform().rotate(90))));
-        xUpBorder->setIcon(QIcon(arrow.transformed(QTransform().rotate(-90))));
-    }
-    flag->setIcon(QIcon(darkMode ? ":/images/flag-regular.svg" : ":/images/flag-regular_black.svg"));
-    rotate->setIcon(QIcon(darkMode ? ":/images/rotate-left-solid.svg" : ":/images/rotate-left-solid_black.svg"));
-    rotate_minus->setIcon(QIcon(darkMode ? ":/images/rotate-right-solid.svg" : ":/images/rotate-right-solid_black.svg"));
+    recreateIButton->setIcon(actionIcon("refresh-cw", darkMode));
+    saveEdition->setIcon(actionIcon("save", darkMode));
+    makeLcsButton->setIcon(actionIcon("chart-no-axes-combined", darkMode));
+    makeSpectrumButton->setIcon(actionIcon("file-output", darkMode));
+    yDownBorder->setIcon(actionIcon("arrow-down-to-line", darkMode));
+    yUpBorder->setIcon(actionIcon("arrow-up-to-line", darkMode));
+    xDownBorder->setIcon(actionIcon("arrow-left-to-line", darkMode));
+    xUpBorder->setIcon(actionIcon("arrow-right-to-line", darkMode));
+    flag->setIcon(actionIcon("flag", darkMode));
+    rotate->setIcon(actionIcon("rotate-ccw", darkMode));
+    rotate_minus->setIcon(actionIcon("rotate-cw", darkMode));
 }
 
 void heat_map_widget::setButtonsProperties()
@@ -282,7 +259,8 @@ void heat_map_widget::placeWidgets()
 
     auto* toolsLayout = new SpectrumToolLayout(spectrumTools);
     const int iconSize = spectrumTools->style()->pixelMetric(QStyle::PM_ToolBarIconSize);
-    const auto addToolGroup = [&](const QList<QAction*>& actions, QWidget* input = nullptr) {
+    const auto addToolGroup = [&](const QList<QAction*>& actions, QWidget* input = nullptr,
+                                  Qt::ToolButtonStyle style = Qt::ToolButtonIconOnly) {
         auto* group = new QWidget(spectrumTools);
         auto* groupLayout = new QHBoxLayout(group);
         groupLayout->setContentsMargins(0, 0, 0, 0);
@@ -292,14 +270,14 @@ void heat_map_widget::placeWidgets()
         for (auto* action : actions) {
             auto* button = new QToolButton(group);
             button->setDefaultAction(action);
-            button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            button->setToolButtonStyle(style);
             button->setIconSize(QSize(iconSize, iconSize));
             button->setFocusPolicy(Qt::TabFocus);
             groupLayout->addWidget(button);
         }
         toolsLayout->addWidget(group);
     };
-    addToolGroup({Ibut, Vbut, LHCbut, RHCbut});
+    addToolGroup({Ibut, Vbut, LHCbut, RHCbut}, nullptr, Qt::ToolButtonTextOnly);
     addToolGroup({yDownBorder, yUpBorder, xDownBorder, xUpBorder});
     addToolGroup({rotate, rotate_minus}, numberOfRotatedChannelsSpinBox);
     addToolGroup({recreateIButton, flag});

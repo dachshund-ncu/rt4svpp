@@ -41,6 +41,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="rt4svpp-smoke-") as temporary:
         root = Path(temporary)
+        env["XDG_CONFIG_HOME"] = str(root / "config")
         inputs = []
         for index, name in enumerate(("cepa_55006716_AVR.fits", "cepa_55008703_AVR.fits")):
             inputs.append(str(shutil.copyfile(fixtures / name, root / f"Ł epoch {index}.fits")))
@@ -73,7 +74,6 @@ def main():
         print(f"Checking GUI startup with the {args.gui_platform} platform plugin", flush=True)
         env["QT_QPA_PLATFORM"] = args.gui_platform
         env["QT_DEBUG_PLUGINS"] = "1"
-        env["XDG_CONFIG_HOME"] = str(root / "config")
         with (root / "gui.log").open("w+b") as log:
             with subprocess.Popen([executable, *inputs], env=env, cwd=root,
                                   stdout=log, stderr=log) as gui:

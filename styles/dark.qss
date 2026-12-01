@@ -76,7 +76,9 @@ QToolBar::separator {
 
 QSpinBox,
 QDoubleSpinBox,
-QComboBox {
+QComboBox,
+QDialog#sessionDialog QLineEdit,
+QDialog#sessionDialog QPlainTextEdit {
     background-color: #252525;
     border-color: #788087;
 }
@@ -117,16 +119,19 @@ QPushButton:disabled {
 }
 
 QListWidget,
+QTreeWidget#recentSessions,
 QTableWidget#observationTable {
     background-color: #1C1C1C;
     border-color: #484848;
 }
 
+QTreeWidget#recentSessions,
 QTableWidget#observationTable {
     alternate-background-color: #222222;
     gridline-color: #484848;
 }
 
+QTreeWidget#recentSessions QHeaderView::section,
 QTableWidget#observationTable QHeaderView::section {
     background-color: #2A2A2A;
     border-bottom-color: #484848;

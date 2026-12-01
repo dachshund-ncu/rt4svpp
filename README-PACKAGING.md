@@ -64,9 +64,31 @@ mkdir -p build/package-smoke
 
 - `/usr/bin/rt4sv++`
 - `/usr/share/applications/rt4svpp.desktop`
-- The Deathstaradder application icon under `/usr/share/icons/hicolor/`
+- The scalable Deathstaradder application icon under `/usr/share/icons/hicolor/`
 
-The build selects a Deathstaradder SVG or PNG from the source tree. Set `RT4SVPP_ICON` to a path relative to the repository root to select a specific asset.
+RT4SV++ uses `images/deathstaradder.svg` as its application icon and on the
+welcome screen. Linux packages install the same image as the desktop entry's
+icon. Set `RT4SVPP_ICON` to a repository-relative SVG or PNG path to override
+the Linux launcher asset.
+
+### UI icon source
+
+RT4SV++ vendors a small set of SVGs from [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0/icons).
+The stylesheet chevrons and check mark have explicit stroke colors, and Qt renders
+the action glyphs in the active theme's foreground colors. `resources.qrc`
+embeds the SVGs in the executable on Linux, Windows, and macOS. Builds use the
+checked-in files and need no system icon theme or icon download. The DEB, RPM,
+ZIP, and DMG packaging scripts include the [Lucide and Feather notices](images/lucide/LICENSE).
+
+| UI area | Legacy assets replaced | Current visuals |
+| --- | --- | --- |
+| Welcome actions | FITS and AVR disk icons and platform folder icon | Lucide files, file text, and folder open |
+| View tabs and Quit | Dynamic Spectrum, Single Spectrum, RMS, and exit icons and their light variants | Lucide grid, line chart, scatter chart, and log out |
+| Dynamic Spectrum toolbar | Directional arrows and range-limit glyph, flag and rotation variants, and custom recalculation, save, and export artwork | Lucide boundary arrows, flag, rotation arrows, refresh, save, chart, and file output |
+| Polarization selector | Custom Stokes I, V, LHC, and RHC glyphs | Text labels |
+| Widget controls | Legacy dropdown chevrons and check mark | Lucide chevrons and check |
+
+The official NCU logo appears in the institutional branding in the menu bar.
 
 The DEB uses `dpkg-shlibdeps` to calculate shared-library dependencies. The RPM uses automatic ELF dependency extraction. APT and DNF install the system libraries, including Qt 6, CCfits, and CFITSIO, as needed.
 

@@ -1,4 +1,5 @@
 #include "vbox_main.h"
+#include "action_icon.h"
 
 #include <QApplication>
 #include <QKeyEvent>
@@ -14,12 +15,6 @@ class ViewTabBar final : public QTabBar
 {
 public:
     using QTabBar::QTabBar;
-
-    void setActiveIconColor(const QColor& color)
-    {
-        activeIconColor = color;
-        update();
-    }
 
 protected:
     QSize tabSizeHint(int) const override
@@ -40,25 +35,15 @@ protected:
             // Keep the view icons upright in the vertical tab bar.
             const QRect iconRect = QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter,
                                                        iconSize(), option.rect);
-            if (option.state.testFlag(QStyle::State_Selected)) {
-                QPixmap icon = option.icon.pixmap(iconSize(), devicePixelRatioF());
-                if (!icon.isNull()) {
-                    QPainter tint(&icon);
-                    tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
-                    tint.fillRect(QRectF(QPointF(), icon.deviceIndependentSize()), activeIconColor);
-                    tint.end();
-                    const QRect tintedRect = QStyle::alignedRect(Qt::LeftToRight, Qt::AlignCenter,
-                                                                 icon.deviceIndependentSize().toSize(), iconRect);
-                    painter.drawPixmap(tintedRect.topLeft(), icon);
-                }
-                if (option.state.testFlag(QStyle::State_HasFocus)) {
-                    QStyleOptionFocusRect focus;
-                    focus.initFrom(this);
-                    focus.rect = iconRect.adjusted(-4, -4, 4, 4);
-                    painter.drawPrimitive(QStyle::PE_FrameFocusRect, focus);
-                }
-            } else {
-                option.icon.paint(&painter, iconRect, Qt::AlignCenter);
+            const bool selected = option.state.testFlag(QStyle::State_Selected);
+            option.icon.paint(&painter, iconRect, Qt::AlignCenter,
+                              selected ? QIcon::Selected : QIcon::Normal,
+                              selected ? QIcon::On : QIcon::Off);
+            if (selected && option.state.testFlag(QStyle::State_HasFocus)) {
+                QStyleOptionFocusRect focus;
+                focus.initFrom(this);
+                focus.rect = iconRect.adjusted(-4, -4, 4, 4);
+                painter.drawPrimitive(QStyle::PE_FrameFocusRect, focus);
             }
         }
     }
@@ -94,9 +79,6 @@ protected:
         setCurrentIndex(next);
         event->accept();
     }
-
-private:
-    QColor activeIconColor;
 };
 
 vbox_mainw::vbox_mainw(QWidget* parent)
@@ -155,9 +137,10 @@ void vbox_mainw::setActiveView(View view)
 
 void vbox_mainw::darthMode(bool enabled)
 {
-    tabs->setActiveIconColor(QColor(enabled ? "#C2185B" : "#8E3D61"));
-    tabs->setTabIcon(DynamicSpectrum, QIcon(enabled ? ":/images/openDynSpecIcon.svg" : ":/images/openDynSpecIcon_black.svg"));
-    tabs->setTabIcon(SingleSpectrum, QIcon(enabled ? ":/images/openSingleSpecIcon.svg" : ":/images/openSingleSpecIcon_black.svg"));
-    tabs->setTabIcon(RmsSection, QIcon(enabled ? ":/images/openRmsSection.svg" : ":/images/openRmsSection_black.svg"));
-    quitButton->setIcon(QIcon(enabled ? ":/images/exitIcon.svg" : ":/images/exitIcon_black.svg"));
+    // Match the primary accents in material.qss and light.qss.
+    const QColor accent(enabled ? "#C2185B" : "#8E3D61");
+    tabs->setTabIcon(DynamicSpectrum, actionIcon("grid-3x3", enabled, accent));
+    tabs->setTabIcon(SingleSpectrum, actionIcon("chart-line", enabled, accent));
+    tabs->setTabIcon(RmsSection, actionIcon("chart-scatter", enabled, accent));
+    quitButton->setIcon(actionIcon("log-out", enabled));
 }

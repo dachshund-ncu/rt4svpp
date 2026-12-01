@@ -1,0 +1,565 @@
+#include "body.h"
+#include "interface/session.h"
+
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMessageBox>
+#include <QMenu>
+#include <QProcess>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QTabBar>
+#include <QTest>
+#include <QTimer>
+#include <QTreeWidget>
+
+namespace {
+const QString earlyFixture = "cepa_55006716_AVR.fits";
+const QString nextFixture = "cepa_55008703_AVR.fits";
+const QString lateFixture = "cepa_55009473_AVR.fits";
+using InputType = Session::InputType;
+
+bool put(const QString& path, const QByteArray& contents)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(contents) == contents.size();
+}
+
+QByteArray contents(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return file.readAll();
+}
+
+Session definition(const QString& workingDirectory, InputType type,
+                   std::vector<std::string> inputs)
+{
+    Session session;
+    session.workingDirectory = workingDirectory;
+    session.inputType = type;
+    session.options.inputFiles = std::move(inputs);
+    return session;
+}
+
+class AcknowledgeMessages {
+public:
+    explicit AcknowledgeMessages(QMessageBox::StandardButton answer = QMessageBox::Yes)
+    {
+        QObject::connect(&timer_, &QTimer::timeout, &timer_, [this, answer] {
+            auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            if (dialog->objectName() == "sessionLoadError") {
+                lastError = dialog->text();
+                dialog->button(QMessageBox::Ok)->click();
+            } else if (dialog->windowTitle() == "Unsaved spectrum edits") {
+                ++confirmations;
+                dialog->button(answer)->click();
+            }
+        });
+        timer_.start(5);
+    }
+
+    QString lastError;
+    int confirmations = 0;
+
+private:
+    QTimer timer_;
+};
+} // namespace
+
+class SessionTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase()
+    {
+        settings_ = std::make_unique<QTemporaryDir>();
+        QVERIFY(settings_->isValid());
+        qputenv("XDG_CONFIG_HOME", settings_->path().toUtf8());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_->path());
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings_->path() + "/system");
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        fixtures_ = qEnvironmentVariable("RT4SVPP_TEST_FIXTURES", "sample_data");
+        QVERIFY2(QFileInfo::exists(QDir(fixtures_).filePath(earlyFixture)), qPrintable(fixtures_));
+    }
+
+    void init()
+    {
+        QSettings settings("NCU", "RT4SV++");
+        settings.clear();
+    }
+
+    void definitionsAndHistory()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto cwd = root.path();
+        copyFixture(earlyFixture, root.filePath("z-early.fits"));
+        copyFixture(nextFixture, root.filePath("a-next.fits"));
+
+        spectral_container data;
+        auto expanded = definition(cwd, InputType::Automatic, {"a-next.fits", "z-early.fits"});
+        expanded.load(data);
+        QCOMPARE(data.observation(0).filename, std::string("z-early.fits"));
+        QCOMPARE(expanded.completeFitsPattern(), QString("*.fits"));
+        expanded.options.aovOperations = {{1, 200}, {CliOptions::ALL, CliOptions::ALL}};
+        expanded.options.aotOperations = {{CliOptions::ALL, CliOptions::ALL}};
+        auto entry = session_history::record(expanded, true);
+        QCOMPARE(entry.inputType, InputType::Pattern);
+        QCOMPARE(entry.options.inputFiles, expanded.options.inputFiles);
+        QCOMPARE(entry.inferredPattern, QString("*.fits"));
+
+        auto history = session_history::read();
+        QCOMPARE(history.size(), std::size_t(1));
+        QCOMPARE(history.front().id, entry.id);
+        QCOMPARE(history.front().workingDirectory, cwd);
+        QCOMPARE(history.front().options.aovOperations, expanded.options.aovOperations);
+        QCOMPARE(history.front().options.aotOperations, expanded.options.aotOperations);
+        QCOMPARE(history.front().resolvedFiles, expanded.resolvedFiles);
+        QVERIFY(history.front().lastOpened.isValid());
+        entry.name = "Renamed";
+        session_history::update(entry);
+        QCOMPARE(session_history::record(expanded, true).id, entry.id);
+        QCOMPARE(session_history::read().front().name, entry.name);
+
+        auto fixed = history.front();
+        fixed.useFixedFiles();
+        copyFixture(lateFixture, root.filePath("m-late.fits"));
+        auto subset = definition(cwd, InputType::Automatic, {"a-next.fits"});
+        subset.load(data);
+        QVERIFY(subset.completeFitsPattern().isEmpty());
+
+        fixed.load(data);
+        QCOMPARE(data.size(), std::size_t(2));
+        entry.load(data);
+        QCOMPARE(data.size(), std::size_t(3));
+        QVERIFY(QFile::remove(root.filePath("a-next.fits")));
+        entry.load(data);
+        QCOMPARE(data.size(), std::size_t(2));
+        QCOMPARE(data.observation(1).filename, std::string("m-late.fits"));
+        QVERIFY_EXCEPTION_THROWN(fixed.load(data), std::runtime_error);
+        QCOMPARE(data.size(), std::size_t(2));
+
+        session_history::update(fixed);
+        QCOMPARE(session_history::read().front().inputType, InputType::Files);
+        session_history::remove(entry.id);
+        QVERIFY(session_history::read().empty());
+    }
+
+    void pathContextAndInvalidEntries()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QVERIFY(QDir(root.path()).mkdir("obs"));
+        copyFixture(earlyFixture, root.filePath("obs/z-early.fits"));
+        copyFixture(nextFixture, root.filePath("obs/a-next.fits"));
+        QVERIFY(put(root.filePath("obs/list"), "a-next.fits\nz-early.fits\n"));
+        QVERIFY(put(root.filePath("flags"), "a-next.fits\n"));
+
+        auto session = definition(root.path(), InputType::List, {"obs/list"});
+        session.options.flaggedFile = "flags";
+        spectral_container data;
+        session.load(data);
+        QCOMPARE(data.size(), std::size_t(1));
+        QCOMPARE(data.observation(0).filename, std::string("z-early.fits"));
+        QCOMPARE(QFileInfo(QString::fromStdString(data.getAverOverTimeFileName(1, 1))).path(), root.path());
+        QCOMPARE(QFileInfo(QString::fromStdString(data.getFileNameForAsciiSave(1))).path(), root.filePath("obs"));
+        const auto entry = session_history::record(session);
+        QCOMPARE(session_history::read().front().options.flaggedFile, std::string("flags"));
+        data.flag(1);
+        QVERIFY(contents(root.filePath("flags")).contains("z-early.fits\n"));
+
+        QVERIFY(put(root.filePath("flags"), ""));
+        QVERIFY(put(root.filePath("obs/list"), "a-next.fits\n"));
+        session.load(data);
+        QCOMPARE(data.observation(0).filename, std::string("a-next.fits"));
+        auto missingContext = session;
+        missingContext.workingDirectory = root.filePath("missing");
+        QVERIFY_EXCEPTION_THROWN(missingContext.load(data), std::runtime_error);
+        QVERIFY(QFile::remove(root.filePath("flags")));
+        QVERIFY_EXCEPTION_THROWN(session.load(data), std::runtime_error);
+        QVERIFY(QFile::remove(root.filePath("obs/list")));
+        QVERIFY_EXCEPTION_THROWN(session.load(data), std::runtime_error);
+        auto emptyGlob = definition(root.path(), InputType::Pattern, {"obs/unmatched*.fits"});
+        QVERIFY_EXCEPTION_THROWN(emptyGlob.load(data), std::runtime_error);
+        QCOMPARE(data.observation(0).filename, std::string("a-next.fits"));
+
+        for (int index = 0; index < 21; ++index) {
+            session.options.aovOperations = {{1, index + 1}};
+            session_history::record(session);
+        }
+        QCOMPARE(session_history::read().size(), std::size_t(20));
+        QSettings settings("NCU", "RT4SV++");
+        const auto key = "Sessions/history";
+        auto json = QJsonDocument::fromJson(settings.value(key).toByteArray()).object();
+        auto entries = json["entries"].toArray();
+        auto broken = entries[0].toObject();
+        broken["aot"] = QJsonArray{QJsonArray{5, 2}};
+        entries[0] = broken;
+        json["entries"] = entries;
+        settings.setValue(key, QJsonDocument(json).toJson());
+        QCOMPARE(session_history::read().size(), std::size_t(19));
+        json["version"] = 999;
+        settings.setValue(key, QJsonDocument(json).toJson());
+        QVERIFY(session_history::read().empty());
+        settings.setValue(key, QByteArray("malformed"));
+        QVERIFY(session_history::read().empty());
+    }
+
+    void welcomeResumeAndFailure()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture, root.filePath("z-early.fits"));
+        copyFixture(nextFixture, root.filePath("a-next.fits"));
+        auto good = definition(root.path(), InputType::Pattern, {"*.fits"});
+        spectral_container loaded;
+        good.load(loaded);
+        good = session_history::record(good);
+        copyFixture(earlyFixture, root.filePath("bad.fits"));
+        auto bad = definition(root.path(), InputType::Files, {"bad.fits"});
+        bad.load(loaded);
+        bad = session_history::record(bad);
+        QVERIFY(put(root.filePath("bad.fits"), "broken FITS"));
+        // The active definition uses two explicit paths so the corrupt FITS
+        // belongs only to the failed restoration.
+        CliOptions options;
+        options.inputFiles = {root.filePath("z-early.fits").toStdString(),
+                              root.filePath("a-next.fits").toStdString()};
+        body window(nullptr, options);
+        auto* welcome = window.findChild<WelcomeWidget*>("welcomeScreen");
+        auto* back = window.filesM->findChild<QAction*>("backToWelcome");
+        QVERIFY(welcome && back);
+        auto* resume = welcome->findChild<QPushButton*>("resumeSession");
+        QVERIFY(resume);
+        QTRY_VERIFY(window.dynspecWidget->isVisible());
+        QCOMPARE(window.dynspecWidget->maxObsNumber, 1UL);
+
+        window.display_single_spectrum();
+        window.ssWidget->addSpectrumToPlot(0);
+        const auto traceCount = window.ssWidget->SingleSpectrumWidget->graphCount();
+        QVERIFY(traceCount > 0);
+        auto* velocityAxis = window.ssWidget->SingleSpectrumWidget->xAxis;
+        velocityAxis->setRange(-20, -8);
+        const auto velocityRange = velocityAxis->range();
+        for (auto* view : {static_cast<QWidget*>(window.dynspecWidget), static_cast<QWidget*>(window.ssWidget),
+                           static_cast<QWidget*>(window.rms_sec_w)}) {
+            if (view == window.dynspecWidget)
+                window.display_dynamic_spectrum();
+            else if (view == window.ssWidget)
+                window.display_single_spectrum();
+            else
+                window.open_rms_section_slot();
+            QVERIFY(view->isVisible());
+            back->trigger();
+            QVERIFY(welcome->isVisible());
+            QVERIFY(!view->isVisible());
+            resume->click();
+            QVERIFY(view->isVisible());
+        }
+
+        window.display_single_spectrum();
+        window.dynspecWidget->rotatePlus();
+        back->trigger();
+        {
+            AcknowledgeMessages response(QMessageBox::No);
+            emit welcome->sessionRequested(bad);
+            QCOMPARE(response.confirmations, 1);
+            QVERIFY(response.lastError.isEmpty());
+        }
+        {
+            AcknowledgeMessages response;
+            emit welcome->sessionRequested(bad);
+            QCOMPARE(response.confirmations, 1);
+            QVERIFY(!response.lastError.isEmpty());
+        }
+        {
+            auto invalidBatch = definition(root.path(), InputType::Files, {"a-next.fits", "z-early.fits"});
+            invalidBatch.options.aovOperations = {{100, 110}};
+            invalidBatch.options.aotOperations = {{1, 3}};
+            AcknowledgeMessages response;
+            emit welcome->sessionRequested(invalidBatch);
+            QCOMPARE(response.confirmations, 1);
+            QVERIFY(response.lastError.contains("--aot"));
+            QVERIFY(QDir(root.path()).entryList({"*.dat"}, QDir::Files).isEmpty());
+            QVERIFY(window.dynspecWidget->dataTable->hasEdits());
+        }
+        const auto unchanged = session_history::read();
+        const auto failedEntry = std::find_if(unchanged.begin(), unchanged.end(), [&](const auto& entry) {
+            return entry.id == bad.id;
+        });
+        QVERIFY(failedEntry != unchanged.end());
+        QCOMPARE(failedEntry->lastOpened, bad.lastOpened);
+        QVERIFY(QFile::remove(root.filePath("z-early.fits")));
+        resume->click();
+        QVERIFY(window.ssWidget->isVisible());
+        QCOMPARE(window.ssWidget->SingleSpectrumWidget->graphCount(), traceCount);
+        QCOMPARE(velocityAxis->range().lower, velocityRange.lower);
+        QCOMPARE(velocityAxis->range().upper, velocityRange.upper);
+        QCOMPARE(window.dynspecWidget->maxObsNumber, 1UL);
+        // The dirty confirmation after the failed restoration checks that
+        // the original in-memory edits are still present.
+        back->trigger();
+        {
+            AcknowledgeMessages response(QMessageBox::No);
+            emit welcome->sessionRequested(good);
+            QCOMPARE(response.confirmations, 1);
+        }
+    }
+
+    void freshCliMatchesRestoredBatch()
+    {
+        const auto executable = qEnvironmentVariable("RT4SVPP_TEST_EXECUTABLE");
+        if (executable.isEmpty())
+            QSKIP("Set RT4SVPP_TEST_EXECUTABLE to the rt4sv++ binary for the CLI comparison.");
+#ifndef Q_OS_LINUX
+        QSKIP("The subprocess comparison uses QSettings NativeFormat with XDG_CONFIG_HOME.");
+#endif
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir cwd(root.path());
+        QVERIFY(cwd.mkdir("obs"));
+        copyFixture(earlyFixture, cwd.filePath("obs/z-early.fits"));
+        copyFixture(nextFixture, cwd.filePath("obs/a-next.fits"));
+        QVERIFY(put(cwd.filePath("flags"), "a-next.fits\n"));
+        const QStringList averaging{"--aov", "100", "110", "--aot", "all", "--flagged_files", "flags"};
+        const auto run = [&](const QStringList& arguments) {
+            QProcess process;
+            process.setWorkingDirectory(root.path());
+            process.setProcessChannelMode(QProcess::MergedChannels);
+            process.start(executable, arguments);
+            if (!process.waitForFinished(15000) || process.exitStatus() != QProcess::NormalExit ||
+                process.exitCode() != 0)
+                return QByteArray{};
+            return process.readAll();
+        };
+        QVERIFY(run(QStringList{"--input", "obs/a-next.fits", "obs/z-early.fits"} + averaging).contains("Loaded 1 epochs"));
+        auto history = session_history::read();
+        QCOMPARE(history.size(), std::size_t(1));
+        QCOMPARE(history[0].inputType, InputType::Pattern);
+        QCOMPARE(history[0].observationCount, 1);
+        QCOMPARE(history[0].inferredPattern, QString("obs/*.fits"));
+        QCOMPARE(history[0].options.flaggedFile, std::string("flags"));
+        copyFixture(lateFixture, cwd.filePath("obs/m-late.fits"));
+
+        body window;
+        auto* welcome = window.findChild<WelcomeWidget*>("welcomeScreen");
+        auto* historyView = welcome->findChild<QTreeWidget*>("recentSessions");
+        QVERIFY(welcome->isVisible());
+        QVERIFY(!welcome->findChild<QPushButton*>("resumeSession")->isVisible());
+        QCOMPARE(historyView->topLevelItemCount(), 1);
+        {
+            AcknowledgeMessages response;
+            activateFirst(historyView);
+            QTRY_VERIFY(window.dynspecWidget->isVisible());
+            QVERIFY(response.lastError.isEmpty());
+        }
+        QCOMPARE(window.dynspecWidget->maxObsNumber, 1UL);
+        const auto paths = cwd.entryList({"*averaged*1_to_2.dat", "*averaged*100_to_110.dat"}, QDir::Files);
+        QCOMPARE(paths.size(), 2);
+        // Discover the AOV output by the same data API used by both entry points.
+        spectral_container updated;
+        auto restored = session_history::read().front();
+        restored.load(updated);
+        QCOMPARE(restored.observationCount, 2);
+        QCOMPARE(updated.observation(0).filename, std::string("z-early.fits"));
+        QCOMPARE(updated.observation(1).filename, std::string("m-late.fits"));
+        const auto aovPath = QString::fromStdString(updated.getAverOverVelFileName(100, 110));
+        const auto aotPath = QString::fromStdString(updated.getAverOverTimeFileName(1, 2));
+        const auto aov = contents(aovPath);
+        const auto aot = contents(aotPath);
+        QVERIFY(!aov.isEmpty());
+        QVERIFY(!aot.isEmpty());
+        QVERIFY(QFile::remove(aovPath));
+        QVERIFY(QFile::remove(aotPath));
+        QVERIFY(run(QStringList{"--input", "obs/*.fits"} + averaging).contains("Loaded 2 epochs"));
+        QCOMPARE(contents(aovPath), aov);
+        QCOMPARE(contents(aotPath), aot);
+        QCOMPARE(session_history::read().size(), std::size_t(1));
+
+        auto* back = window.filesM->findChild<QAction*>("backToWelcome");
+        QVERIFY(back);
+        back->trigger();
+        QCOMPARE(historyView->topLevelItem(0)->text(4), QString("2"));
+        QCOMPARE(QDir::currentPath(), launchDirectory_);
+    }
+
+    void contextMenuClassification()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture, root.filePath("first.fits"));
+        copyFixture(nextFixture, root.filePath("next.fits"));
+        auto session = definition(root.path(), InputType::Automatic, {"first.fits", "next.fits"});
+        spectral_container loaded;
+        session.load(loaded);
+        session_history::record(session, true);
+
+        body window;
+        auto* tree = window.findChild<QTreeWidget*>("recentSessions");
+        QVERIFY(tree);
+        auto choose = [&](const QString& label) {
+            QTimer::singleShot(0, tree, [label] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!menu)
+                    return;
+                for (auto* action : menu->actions()) {
+                    if (action->text() == label) {
+                        menu->setActiveAction(action);
+                        QTest::keyClick(menu, Qt::Key_Return);
+                        return;
+                    }
+                }
+                menu->close();
+            });
+            emit tree->customContextMenuRequested(tree->visualItemRect(tree->topLevelItem(0)).center());
+        };
+
+        choose("Keep the last resolved files fixed");
+        QCOMPARE(session_history::read().front().inputType, InputType::Files);
+        QCOMPARE(tree->topLevelItem(0)->text(1), QString("Fixed files"));
+        choose("Use *.fits as a dynamic pattern");
+        QCOMPARE(session_history::read().front().inputType, InputType::Pattern);
+        QCOMPARE(tree->topLevelItem(0)->text(1), QString("Dynamic pattern"));
+    }
+
+    void themesAndScreenshots()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir directory(root.path());
+        QVERIFY(directory.mkdir("Cepheus A"));
+        copyFixture(earlyFixture, root.filePath("Cepheus A/obs-01.fits"));
+        copyFixture(nextFixture, root.filePath("Cepheus A/obs-02.fits"));
+        copyFixture(lateFixture, root.filePath("Cepheus A/obs-03.fits"));
+        QVERIFY(put(root.filePath("Cepheus A/observations.list"), "obs-01.fits\nobs-03.fits\n"));
+        spectral_container data;
+        auto fixed = definition(root.path(), InputType::Files, {"Cepheus A/obs-02.fits"});
+        fixed.load(data);
+        fixed.name = "Cepheus A — selected epoch";
+        session_history::record(fixed);
+        auto list = definition(root.path(), InputType::List, {"Cepheus A/observations.list"});
+        list.load(data);
+        list.name = "Cepheus A — observing list";
+        session_history::record(list);
+        auto dynamic = definition(root.path(), InputType::Pattern, {"Cepheus A/obs-*.fits"});
+        dynamic.load(data);
+        dynamic.name = "Cepheus A — full survey";
+        session_history::record(dynamic);
+
+        for (const bool dark : {true, false}) {
+            QSettings("NCU", "RT4SV++").setValue("Appearance/darkMode", dark);
+            body window;
+            auto* welcome = window.findChild<WelcomeWidget*>("welcomeScreen");
+            QVERIFY(welcome->isVisible());
+            QCOMPARE(welcome->findChild<QTreeWidget*>()->topLevelItemCount(), 3);
+            QCOMPARE(window.darthModeA->isChecked(), dark);
+            const QColor neutral(dark ? "#F5EFF3" : "#34252D");
+            const QColor accent(dark ? "#C2185B" : "#8E3D61");
+            const auto verifyIcon = [](const QIcon& icon, const QColor& color,
+                                       QIcon::Mode mode = QIcon::Normal,
+                                       QIcon::State state = QIcon::Off) {
+                for (const qreal scale : {1.0, 2.0}) {
+                    const auto image = icon.pixmap(QSize(24, 24), scale, mode, state).toImage();
+                    QCOMPARE(image.size(), QSize(24, 24) * scale);
+                    int exactColorPixels = 0;
+                    for (int y = 0; y < image.height(); ++y) {
+                        for (int x = 0; x < image.width(); ++x) {
+                            if (image.pixel(x, y) == color.rgb())
+                                ++exactColorPixels;
+                        }
+                    }
+                    QVERIFY(exactColorPixels > 0);
+                }
+            };
+            int welcomeIcons = 0;
+            for (const auto* button : welcome->findChildren<QPushButton*>()) {
+                if (button->text().startsWith("Open ")) {
+                    verifyIcon(button->icon(), neutral);
+                    ++welcomeIcons;
+                }
+            }
+            QCOMPARE(welcomeIcons, 3);
+
+            const auto screenshotDirectory = qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+            const auto capture = [&](const QString& name) {
+                const auto theme = dark ? "dark" : "light";
+                QVERIFY(QDir().mkpath(screenshotDirectory));
+                QCoreApplication::processEvents();
+                const auto filename = QStringLiteral("%1-%2.png").arg(name, theme);
+                QVERIFY(window.grab().save(QDir(screenshotDirectory).filePath(filename)));
+            };
+            window.resize(1120, 620);
+            if (!screenshotDirectory.isEmpty())
+                capture("welcome");
+
+            emit welcome->sessionRequested(dynamic);
+            QVERIFY(window.dynspecWidget->isVisible());
+            auto* tabs = window.left_hand_list->findChild<QTabBar*>("viewTabs");
+            QVERIFY(tabs);
+            const auto tabContainsColor = [tabs](int index, const QColor& color) {
+                QRect iconRect(QPoint(), tabs->iconSize());
+                iconRect.moveCenter(tabs->tabRect(index).center());
+                const auto image = tabs->grab(iconRect).toImage();
+                for (int y = 0; y < image.height(); ++y) {
+                    for (int x = 0; x < image.width(); ++x) {
+                        if (image.pixel(x, y) == color.rgb())
+                            return true;
+                    }
+                }
+                return false;
+            };
+            for (int index = vbox_mainw::DynamicSpectrum; index <= vbox_mainw::RmsSection; ++index) {
+                verifyIcon(tabs->tabIcon(index), neutral);
+                verifyIcon(tabs->tabIcon(index), accent, QIcon::Selected, QIcon::On);
+                window.left_hand_list->setActiveView(static_cast<vbox_mainw::View>(index));
+                QVERIFY(tabContainsColor(index, accent));
+                const int inactive = index == vbox_mainw::DynamicSpectrum
+                    ? vbox_mainw::SingleSpectrum : vbox_mainw::DynamicSpectrum;
+                QVERIFY(tabContainsColor(inactive, neutral));
+                QVERIFY(!tabContainsColor(inactive, accent));
+            }
+            window.left_hand_list->setActiveView(vbox_mainw::DynamicSpectrum);
+            const auto* plot = window.dynspecWidget;
+            for (const auto* action : {plot->flag, plot->rotate, plot->rotate_minus,
+                                       plot->xDownBorder, plot->xUpBorder, plot->yDownBorder, plot->yUpBorder,
+                                       plot->saveEdition, plot->makeLcsButton, plot->makeSpectrumButton,
+                                       plot->recreateIButton})
+                verifyIcon(action->icon(), neutral);
+            if (!screenshotDirectory.isEmpty())
+                capture("dynamic-spectrum");
+        }
+        session_history::clear();
+        body empty;
+        QVERIFY(empty.findChild<WelcomeWidget*>()->isVisible());
+        QCOMPARE(empty.findChild<QTreeWidget*>("recentSessions")->topLevelItemCount(), 0);
+    }
+
+private:
+    void copyFixture(const QString& name, const QString& destination)
+    {
+        QVERIFY(QFile::copy(QDir(fixtures_).filePath(name), destination));
+    }
+
+    static void activateFirst(QTreeWidget* tree)
+    {
+        auto* item = tree->topLevelItem(0);
+        QVERIFY(item);
+        const auto center = tree->visualItemRect(item).center();
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+    }
+
+    const QString launchDirectory_ = QDir::currentPath();
+    std::unique_ptr<QTemporaryDir> settings_;
+    QString fixtures_;
+};
+
+QTEST_MAIN(SessionTests)
+#include "test_sessions.moc"

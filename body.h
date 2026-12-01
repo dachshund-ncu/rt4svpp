@@ -23,7 +23,7 @@
 #include "UI/rms_selector.h"
 #include "UI/custom_ui_elements.h"
 #include <QRect>
-#include "interface/cli.h"
+#include "UI/welcome_widget.h"
 
 using namespace std;
 
@@ -232,13 +232,23 @@ private:
     void showExportSettings();
     void showShortcutHelp();
     void showAbout();
+    WelcomeWidget* welcome = nullptr;
+    QAction* backToWelcome = nullptr;
     QWidget* displayedView = nullptr;
+    QWidget* resumableView = nullptr;
+    std::optional<Session> currentSession;
+    std::string startupFlaggedFile;
+    bool loading = false;
+    QString sessionDirectory() const;
+    void showWelcome();
+    void openObservationList();
+    void openDirectoryPattern();
     void showView(QWidget* view);
     void popupMessage(std::string message_type, std::string message_text);
-    void loadSpectra(const std::vector<std::string>& filenames);
+    void openSession(Session session, bool inferPattern = false, bool keepView = false);
     bool confirmDiscardEdits();
     void refreshLoadedDataset();
-    void runLoading(
+    bool runLoading(
         const std::function<void(
             const spectral_container::ProgressCallback&
         )>& loader

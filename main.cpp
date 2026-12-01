@@ -87,8 +87,9 @@ int main(int argc, char* argv[])
 
     // Headless CLI mode
     if (options.hasOperations()) {
+        QCoreApplication app(argc, argv);
         CliRunner runner;
-        return runner.run(options);
+        return runner.run(Session::fromArguments(options));
     }
 
     // Interactive GUI mode

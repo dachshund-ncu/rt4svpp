@@ -157,7 +157,8 @@ QPushButton[buttonRole="secondary"]:disabled {
 QSpinBox,
 QDoubleSpinBox,
 QComboBox,
-QLineEdit {
+QLineEdit,
+QDialog#sessionDialog QPlainTextEdit {
     background-color: #FFF8FA;
     border: 1px solid #82737A;
     border-radius: 4px;
@@ -225,22 +226,26 @@ QCheckBox::indicator:indeterminate:disabled {
 
 QListWidget,
 QComboBox QAbstractItemView,
+QTreeWidget#recentSessions,
 QTableWidget#observationTable {
     selection-background-color: #F3DFE7;
     selection-color: #34252D;
 }
 
 QListWidget,
+QTreeWidget#recentSessions,
 QTableWidget#observationTable {
     background-color: #FFFFFF;
     border-color: #D6C4CC;
 }
 
+QTreeWidget#recentSessions,
 QTableWidget#observationTable {
     alternate-background-color: #FBF0F3;
     gridline-color: #D6C4CC;
 }
 
+QTreeWidget#recentSessions QHeaderView::section,
 QTableWidget#observationTable QHeaderView::section {
     background-color: #F5E9EE;
     border-bottom-color: #D6C4CC;

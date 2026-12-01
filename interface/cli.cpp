@@ -40,10 +40,6 @@ void CliParser::addInput(CliOptions& options, const std::string& path) {
     if (path.empty()) {
         throw std::invalid_argument("Input filename cannot be empty");
     }
-    // Globs are expanded by the user's shell. Do not silently interpret quoted patterns.
-    if (path.find_first_of("*?[]") != std::string::npos) {
-        throw std::invalid_argument("Unexpanded wildcard pattern: " + path);
-    }
     options.inputFiles.push_back(path);
 }
 
@@ -195,12 +191,13 @@ void CliParser::printHelp(const std::string& programName) {
         << "Input:\n"
         << "  Positional files or --input FILE [FILE ...].\n"
         << "  Accepted by the loading layer: FITS/AVR files or an observations list.\n"
-        << "  Use unquoted shell globs (e.g., *.fits); quoted patterns are rejected.\n\n"
+        << "  Use shell globs or quote a filename pattern (e.g., '*.fits').\n\n"
         << "Options:\n"
         << "  --input FILE [FILE ...]  Add one or more input paths\n"
-        << "  --aov START END         Average over velocity (channels)\n"
-        << "  --aot START END         Average over time (epochs)\n"
+        << "  --aov START END | all   Average over velocity (channels)\n"
+        << "  --aot START END | all   Average over time (epochs)\n"
         << "  --flagged_files FILE    Flagged observations list (default: flagged_obs.dat)\n"
+        << "  -v, --version           Show the application version\n"
         << "  -h, --help              Show this help\n\n"
         << "Operations are independent and may be repeated.\n\n"
         << "Examples:\n"

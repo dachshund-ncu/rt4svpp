@@ -55,21 +55,14 @@ make "INSTALL_ROOT=$STAGE" install
 BIN="$STAGE/usr/bin/rt4sv++"
 install -Dm644 LICENSE.md "$STAGE/usr/share/doc/rt4svpp/copyright"
 install -Dm644 packaging/GPL-3.0.txt "$STAGE/usr/share/doc/rt4svpp/GPL-3.0.txt"
+install -Dm644 images/lucide/LICENSE "$STAGE/usr/share/doc/rt4svpp/Lucide.txt"
 test -x "$BIN" || { echo "Not installed: $BIN" >&2; exit 1; }
 
-# Install the real Deathstaradder icon alongside a desktop launcher.
-# Override the discovered image if necessary:
-# RT4SVPP_ICON=images/deathstaradder.png ./packaging/build.sh ubuntu 24.04
-if [[ -n "${RT4SVPP_ICON:-}" ]]; then
-  ICON_SOURCE="${RT4SVPP_ICON#./}"
-else
-  ICON_SOURCE="$(find . -type f \
-    \( -iname '*deathstaradder*.png' -o -iname '*deathstaradder*.svg' \) \
-    -print -quit)"
-fi
+# Use the same scalable launcher asset as the application unless overridden.
+ICON_SOURCE="${RT4SVPP_ICON:-images/deathstaradder.svg}"
+ICON_SOURCE="${ICON_SOURCE#./}"
 if [[ ! -f "$ICON_SOURCE" ]]; then
-  echo "Deathstaradder icon not found: ${ICON_SOURCE:-<no matching .png/.svg file>}" >&2
-  echo 'Put deathstaradder.png or deathstaradder.svg in your repo, or set RT4SVPP_ICON.' >&2
+  echo "Launcher icon not found: $ICON_SOURCE" >&2
   exit 1
 fi
 ICON_EXT="${ICON_SOURCE##*.}"
@@ -132,6 +125,7 @@ elif [[ "$RT4SVPP_DISTRO" == fedora ]]; then
   cp "$BIN" "$TOP/SOURCES/rt4sv++"
   cp LICENSE.md "$TOP/SOURCES/LICENSE.md"
   cp packaging/GPL-3.0.txt "$TOP/SOURCES/GPL-3.0.txt"
+  cp images/lucide/LICENSE "$TOP/SOURCES/Lucide.txt"
   cp "$STAGE/usr/share/applications/rt4svpp.desktop" "$TOP/SOURCES/rt4svpp.desktop"
   cp "$STAGE$ICON_INSTALL_DIR/rt4svpp.$ICON_EXT" "$TOP/SOURCES/rt4svpp.$ICON_EXT"
   cat > "$TOP/SPECS/rt4svpp.spec" <<'SPEC'
@@ -148,6 +142,7 @@ Source1: rt4svpp.desktop
 Source2: rt4svpp.%{_icon_ext}
 Source3: LICENSE.md
 Source4: GPL-3.0.txt
+Source5: Lucide.txt
 Requires: qt6-qtsvg
 
 %description
@@ -164,10 +159,12 @@ install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/%{_icon_size}/ap
 
 install -Dm644 %{SOURCE3} %{buildroot}%{_licensedir}/rt4svpp/LICENSE.md
 install -Dm644 %{SOURCE4} %{buildroot}%{_licensedir}/rt4svpp/GPL-3.0.txt
+install -Dm644 %{SOURCE5} %{buildroot}%{_licensedir}/rt4svpp/Lucide.txt
 
 %files
 %license %{_licensedir}/rt4svpp/LICENSE.md
 %license %{_licensedir}/rt4svpp/GPL-3.0.txt
+%license %{_licensedir}/rt4svpp/Lucide.txt
 %{_bindir}/rt4sv++
 %{_datadir}/applications/rt4svpp.desktop
 %{_datadir}/icons/hicolor/%{_icon_size}/apps/rt4svpp.%{_icon_ext}

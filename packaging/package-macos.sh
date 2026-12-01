@@ -28,6 +28,7 @@ notices="$app/Contents/Resources/licenses"
 mkdir -p "$notices"
 cp LICENSE.md "$notices/RT4SVPP.txt"
 cp packaging/GPL-3.0.txt "$notices/"
+cp images/lucide/LICENSE "$notices/Lucide.txt"
 # Include notices and record the exact Homebrew kegs for third-party source lookup.
 dependencies=$(brew deps --installed --union qtbase qtsvg ccfits cfitsio)
 printf '%s\n' qtbase qtsvg ccfits cfitsio "$dependencies" | sort -u |

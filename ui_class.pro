@@ -36,7 +36,10 @@ SOURCES += \
     data/extractlcs.cpp \
     UI/contentviewer.cpp \
     interface/cli.cpp \
-    interface/cli_runner.cpp
+    interface/cli_runner.cpp \
+    interface/session.cpp \
+    UI/welcome_widget.cpp \
+    UI/action_icon.cpp
 
 HEADERS += \
     UI/custom_ui_elements.h \
@@ -59,7 +62,10 @@ HEADERS += \
     UI/rms_selector.h \
     UI/contentviewer.h \
     interface/cli.h \
-    interface/cli_runner.h
+    interface/cli_runner.h \
+    interface/session.h \
+    UI/welcome_widget.h \
+    UI/action_icon.h
 
 RESOURCES += \
     resources.qrc
@@ -92,4 +98,12 @@ QMAKE_CXXFLAGS_RELEASE += -O3
 unix:!macx {
     QMAKE_LFLAGS_RELEASE += -flto
     QMAKE_CXXFLAGS_RELEASE += -flto
+}
+
+# Build the offscreen session regression harness against the same widgets.
+contains(CONFIG, session_tests) {
+    TARGET = test-sessions
+    QT += testlib
+    SOURCES -= main.cpp
+    SOURCES += tests/test_sessions.cpp
 }
