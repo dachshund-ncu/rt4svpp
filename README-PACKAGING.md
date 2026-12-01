@@ -149,47 +149,26 @@ Local actionlint and all three regression suites passed on Fedora 44. The downlo
 Hosted runs were triggered by pushes to the CI branch. Manual dispatch becomes available once the workflows are on the default branch. Version-tag inputs were checked locally. Interactive checks on separate clean Windows and macOS installations, including Gatekeeper treatment of quarantined downloads, remain unverified.
 
 
-### Draft releases
+### Release assets
 
-The **Draft release** workflow owns all version tag triggers. It accepts two- or three-part numeric tags such as `v1.51` or `1.51.1`. Prepare the executable version in `main.cpp` before an approved tag is pushed. The workflow checks that the tag version matches `RT4SV_VERSION` before calling the three existing build workflows. Each target checks the packaged executable's reported version. The Linux checks also compare the DEB or RPM version metadata, including the package revision.
+The **Release assets** workflow runs for two- or three-part numeric tags such as `v1.51` or `1.51.1`. Before calling the three package workflows, it reads `RT4SV_VERSION` from `main.cpp` and checks that any tag matches it. Each target checks the packaged executable's reported version. The Linux checks also compare the DEB or RPM version metadata, including the package revision.
 
-The draft job starts only after all eight build and test jobs and asset assembly succeed. Assembly requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the tagged commit. The resulting 16 files have unique names and are covered by `SHA256SUMS`. Only the draft job can write release data. A maintainer publishes the draft separately after reviewing the assets and checking `sha256sum -c SHA256SUMS` in the download directory.
+To start a run manually once the workflow is on the default branch, open **Actions**, select **Release assets**, and choose **Run workflow**. The build uses the application version and commit from the selected ref.
 
-Concurrent workflow runs for the same tag are serialized. A rerun reuses byte-identical uploads and fills in missing assets. If asset upload stops early, the draft stays unpublished. Rerun failed jobs while the workflow artifacts are still available to resume with the same bytes. A later rebuild can differ byte-for-byte. If a draft has conflicting assets or a failed upload left an incomplete asset, review the draft before rerunning. The workflow leaves existing assets and published releases untouched. Wait for the workflow to succeed before publishing the draft.
+Assembly starts after all eight targets pass their package checks. It requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the built commit. The workflow succeeds once all 16 files and their `SHA256SUMS` manifest are available in the single `release-assets` artifact.
 
 ### Publishing a new release
 
 1. Switch to `main` and pull the latest changes.
 2. Update `RT4SV_VERSION` in `main.cpp` and the default package version in `packaging/build.sh`. Commit and push the changes.
-3. Create and push a matching version tag:
+3. Create and push a matching version tag.
 
    ```sh
    git tag -a v1.52 -m "RT4SV++ 1.52"
    git push origin v1.52
    ```
 
-4. Monitor the automated release workflow:
+4. In GitHub **Actions**, open the successful **Release assets** run for the tag. Under **Artifacts**, download and extract `release-assets`. Confirm that it contains eight binary packages, eight corresponding source archives, and `SHA256SUMS`. Run `sha256sum -c SHA256SUMS` from the extracted directory.
+5. In the repository's **Releases** page, select **Draft a new release** and choose the existing tag. Enter the title and release notes, attach the 17 extracted files individually, and select **Publish release**. [GitHub release instructions](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#creating-a-release)
 
-   ```sh
-   gh run list --workflow release.yml
-   gh run watch RUN_ID --exit-status
-   ```
-
-5. Once the workflow succeeds, review the draft release:
-
-   ```sh
-   gh release view v1.52 --web
-   ```
-
-   Verify all eight binary packages, eight corresponding source archives,
-   and `SHA256SUMS`. Download the assets and verify their checksums with
-   `sha256sum -c SHA256SUMS`.
-
-6. Publish the release:
-
-   ```sh
-   gh release edit v1.52 --draft=false --latest
-   ```
-
-No manual package building or artifact uploading is required.
 Replace `1.52` with the intended release version throughout.

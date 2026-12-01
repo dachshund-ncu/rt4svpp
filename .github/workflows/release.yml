@@ -1,5 +1,6 @@
-name: Draft release
+name: Release assets
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v[0-9]+.[0-9]+'
@@ -11,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: draft-release-${{ github.ref }}
+  group: release-assets-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -25,11 +26,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - run: bash packaging/ci-version.sh
       - id: version
         run: |
-          bash packaging/ci-version.sh
-          version=${GITHUB_REF_NAME#v}
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version=$RT4SVPP_VERSION" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   linux:
@@ -60,27 +60,8 @@ jobs:
           COMMIT: ${{ needs.version.outputs.commit }}
       - uses: actions/upload-artifact@v7
         with:
-          name: draft-release-assets
+          name: release-assets
           path: build/release-output/
           if-no-files-found: error
           overwrite: true
           retention-days: ${{ vars.RT4SVPP_ARTIFACT_RETENTION_DAYS || 14 }}
-
-  draft:
-    needs: [version, assemble]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: draft-release-assets
-          path: build/release-output
-      - run: bash packaging/draft-release.sh build/release-output
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_COMMIT: ${{ needs.version.outputs.commit }}
