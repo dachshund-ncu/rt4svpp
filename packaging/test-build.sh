@@ -24,7 +24,8 @@ mkdir "$results/updates"
 (
   cd "$results/updates"
   "${RT4SVPP_QMAKE:-qmake6}" "$update_project"
-  if [[ "$OSTYPE" == msys* ]]; then
+  if [[ -n "${MSYSTEM:-}" || "${OS:-}" == Windows_NT ||
+        "$OSTYPE" == cygwin* || "$OSTYPE" == msys* || "$OSTYPE" == mingw* ]]; then
     # qmake's Windows test wrapper runs a bare executable name through sh.
     "${RT4SVPP_MAKE:-make}" -j2
     ./test-updates.exe
