@@ -86,6 +86,19 @@ Open multiple observations:
 rt4sv++ --input observations/*.fits
 ```
 
+### Update notifications
+
+By default, the desktop app checks GitHub Releases in the background on startup
+if at least 24 hours have passed since its last attempt. Use **Advanced →
+Automatically check for updates** to turn this off, or **Advanced → Check for
+updates…** to check on demand. Manual checks report the outcome. Startup checks
+only notify you when a newer stable release is available.
+
+The notification shows both versions. **Open release page** opens GitHub in
+your default browser. **Skip this release** hides future startup notifications
+for that version, and you can still find it with a manual check. RT4SV++ leaves
+downloads and installation to you. Headless commands run without update checks.
+
 ### Welcome screen and recent sessions
 
 Launching RT4SV++ without inputs opens the welcome screen, which displays the
@@ -302,7 +315,7 @@ rt4sv++ sample_data/lista
 RT4SV++ requires:
 
 - A C++17-compatible compiler (GCC or Clang)
-- Qt 6 Core, GUI, Widgets, and Print Support, with SVG support
+- Qt 6 Core, GUI, Widgets, Print Support, SVG, and Network with TLS support
 - qmake6
 - CCfits
 - CFITSIO
@@ -325,7 +338,8 @@ sudo apt install \
   qmake6 \
   libqt6svg6-dev \
   libccfits-dev \
-  libcfitsio-dev
+  libcfitsio-dev \
+  ca-certificates
 ```
 
 Package availability may vary depending on the distribution version and enabled repositories.
@@ -342,7 +356,8 @@ sudo dnf install \
   qt6-qtbase-devel \
   qt6-qtsvg-devel \
   CCfits-devel \
-  cfitsio-devel
+  cfitsio-devel \
+  ca-certificates
 ```
 
 ### Compilation
@@ -395,6 +410,10 @@ After building the application, check help and version and process two sample FI
 ```
 
 The velocity average should contain two data rows and the time average should contain 2,048.
+
+Run `bash packaging/test-build.sh` for the parser, numerical, observation and
+update suites. Update tests use mocked responses and temporary settings, so they
+run offline.
 
 ## Project structure
 

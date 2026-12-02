@@ -1,4 +1,4 @@
-QT += core gui widgets svg
+QT += core gui widgets svg network
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets printsupport
 TARGET = rt4sv++
 
@@ -21,7 +21,7 @@ QMAKE_SUBSTITUTES += rt4sv_version.h.in
 CONFIG += no_include_pwd
 INCLUDEPATH = $$OUT_PWD $$PWD $$INCLUDEPATH
 DEPENDPATH = $$OUT_PWD $$DEPENDPATH
-DISTFILES += VERSION rt4sv_version.h.in
+DISTFILES += VERSION rt4sv_version.h.in tests/update_tests.pro tests/test_updates.cpp
 
 QTPLUGIN += svg
 
@@ -57,6 +57,8 @@ SOURCES += \
     interface/cli.cpp \
     interface/cli_runner.cpp \
     interface/session.cpp \
+    interface/update_checker.cpp \
+    UI/update_notifications.cpp \
     UI/welcome_widget.cpp \
     UI/action_icon.cpp
 
@@ -83,6 +85,8 @@ HEADERS += \
     interface/cli.h \
     interface/cli_runner.h \
     interface/session.h \
+    interface/update_checker.h \
+    UI/update_notifications.h \
     UI/welcome_widget.h \
     UI/action_icon.h
 

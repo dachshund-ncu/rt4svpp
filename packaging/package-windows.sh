@@ -29,7 +29,7 @@ mkdir -p "$work/app" dist
   qmake6 ../../../ui_class.pro "CCFITS_PREFIX=$CCFITS_PREFIX"
   mingw32-make -j2
 )
-bash packaging/test-build.sh
+RT4SVPP_MAKE=mingw32-make bash packaging/test-build.sh
 
 name="rt4svpp-${RT4SVPP_VERSION}-windows-x86_64"
 stage="$work/$name"
@@ -38,6 +38,7 @@ cp "$work/app/release/rt4sv++.exe" "$stage/"
 windeployqt6 --release --no-translations --no-compiler-runtime --dir "$(cygpath -m "$stage")" \
   "$(cygpath -m "$stage/rt4sv++.exe")"
 test -f "$stage/platforms/qwindows.dll"
+test -f "$stage/tls/qschannelbackend.dll"
 printf "[Paths]\nPrefix = .\nPlugins = .\n" > "$stage/qt.conf"
 mkdir "$stage/licenses"
 cp LICENSE.md "$stage/licenses/RT4SVPP.txt"

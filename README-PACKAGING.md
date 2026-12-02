@@ -116,12 +116,13 @@ gh run download RUN_ID --dir artifacts/RUN_ID
 
 ### Build dependencies and checks
 
-All targets build C++17 with Qt6 Widgets and PrintSupport, Qt SVG, qmake, CCfits, and CFITSIO. Python 3 runs the installed-package smoke tests.
+All targets build C++17 with Qt6 Widgets, PrintSupport, SVG, and Network, plus qmake, CCfits, and CFITSIO. Python 3 runs the installed-package smoke tests.
 
 - **Linux.** The workflow invokes the Podman wrapper above. Set `RT4SVPP_VERIFY=1` to run the regression suites and install and exercise the package inside a fresh target distribution container. Set `RT4SVPP_JOBS` to change the default two compiler jobs.
 - **Windows.** Use an MSYS2 UCRT64 shell and the UCRT64 GCC, Make, CMake, Ninja, pkgconf, Python, Qt6 Base/SVG and CFITSIO packages. The Windows script builds the checksummed CCfits 2.7 archive with the same GCC. For a local run use `bash packaging/package-windows.sh`. The script deploys Qt with `windeployqt6`, checks recursive PE imports, and runs tests from the extracted archive with the Windows system directory as the executable search path.
 - **macOS.** Install Xcode command-line tools and native Homebrew packages `qtbase qtsvg ccfits cfitsio pkgconf`. Run `bash packaging/package-macos.sh`. The script deploys Qt with `macdeployqt`, checks Mach-O architectures and library references, and runs the executable from a mounted, read-only DMG.
-- All jobs run the parser, numerical and observation suites. The package smoke test checks version, help, averaging row counts, rejection of invalid ranges before export, Unicode FITS paths, and GUI platform plugin startup. Windows and macOS use their native Qt platform plugins. Linux uses offscreen Qt. Use the workflow logs and the dependency manifests in the archives to identify tooling and dependency versions. Package repositories and hosted runner images receive updates, so reruns can select newer dependencies and need not yield byte-identical binaries.
+- Linux packages depend on the distribution's CA certificates for GitHub HTTPS. The Windows ZIP includes Qt's Schannel plugin, and the macOS DMG includes Qt's Secure Transport plugin.
+- All jobs run the parser, numerical, observation and update suites. The update suite uses mocked responses and requires no GitHub connection. The package smoke test checks version, help, averaging row counts, rejection of invalid ranges before export, Unicode FITS paths, and GUI platform plugin startup. Windows and macOS use their native Qt platform plugins. Linux uses offscreen Qt. Use the workflow logs and the dependency manifests in the archives to identify tooling and dependency versions. Package repositories and hosted runner images receive updates, so reruns can select newer dependencies and need not yield byte-identical binaries.
 
 ### Check on a clean installation
 

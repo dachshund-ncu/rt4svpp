@@ -95,6 +95,7 @@ private slots:
     {
         QSettings settings("NCU", "RT4SV++");
         settings.clear();
+        settings.setValue("Updates/automatic", false);
     }
 
     void definitionsAndHistory()
@@ -152,6 +153,35 @@ private slots:
         QCOMPARE(session_history::read().front().inputType, InputType::Files);
         session_history::remove(entry.id);
         QVERIFY(session_history::read().empty());
+    }
+
+    void updateMenuPreference()
+    {
+        const auto checkActions = [](body& window, bool expected) {
+            QAction* automatic = nullptr;
+            QAction* manual = nullptr;
+            for (auto* action : window.advancedM->actions()) {
+                if (action->text() == QStringLiteral("Automatically check for updates"))
+                    automatic = action;
+                if (action->text() == QStringLiteral("Check for updates…"))
+                    manual = action;
+            }
+            QVERIFY(automatic);
+            QVERIFY(automatic->isCheckable());
+            QCOMPARE(automatic->isChecked(), expected);
+            QVERIFY(manual);
+            QVERIFY(manual->isEnabled());
+            automatic->trigger();
+        };
+        {
+            body window;
+            checkActions(window, false);
+        }
+        {
+            body window;
+            checkActions(window, true);
+        }
+        QVERIFY(!QSettings("NCU", "RT4SV++").value("Updates/automatic").toBool());
     }
 
     void pathContextAndInvalidEntries()

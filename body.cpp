@@ -1,4 +1,5 @@
 ﻿#include "body.h"
+#include "UI/update_notifications.h"
 #include "interface/cli_runner.h"
 #include <QScopedValueRollback>
 #include <QObject>
@@ -495,6 +496,8 @@ void body::makeActions()
     connect(exportSettingsAction, &QAction::triggered, this, &body::showExportSettings);
     advancedM->addSeparator();
     advancedM->addAction(setRmsChannelsA);
+    advancedM->addSeparator();
+    new UpdateNotifications(*this, *advancedM, QCoreApplication::applicationVersion());
     advancedM->addSeparator();
     advancedM->addAction(tr("Help…"), this, &body::showShortcutHelp);
     advancedM->addAction(tr("About…"), this, &body::showAbout);

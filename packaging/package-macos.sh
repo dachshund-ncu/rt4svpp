@@ -19,10 +19,11 @@ mkdir -p "$work" dist
     "QMAKE_RPATHDIR+=$qt_svg/lib"
   make -j2
 )
-bash packaging/test-build.sh
+RT4SVPP_QMAKE="$qt/bin/qmake" bash packaging/test-build.sh
 
 app="$work/rt4sv++.app"
 "$qt/bin/macdeployqt" "$app" -verbose=2 -no-codesign
+test -f "$app/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
 python3 packaging/macos-runtime.py "$app" "$(brew --prefix)" "$architecture"
 notices="$app/Contents/Resources/licenses"
 mkdir -p "$notices"

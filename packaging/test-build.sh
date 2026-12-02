@@ -10,6 +10,7 @@ if [[ -n "${CCFITS_PREFIX:-}" ]]; then
   ccfits_flags=(-I"$CCFITS_PREFIX/include" -L"$CCFITS_PREFIX/lib")
 fi
 compiler="${CXX:-c++}"
+update_project="$PWD/tests/update_tests.pro"
 set -x
 "$compiler" -std=c++17 -Wall -Wextra tests/test_cli.cpp interface/cli.cpp -o "$results/test_cli"
 "$results/test_cli"
@@ -19,3 +20,9 @@ for suite in numerical observations; do
 done
 "$results/test_numerical" "$results/numerical"
 "$results/test_observations" sample_data "$results/observations"
+mkdir "$results/updates"
+(
+  cd "$results/updates"
+  "${RT4SVPP_QMAKE:-qmake6}" "$update_project"
+  "${RT4SVPP_MAKE:-make}" -j2 check
+)
