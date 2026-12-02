@@ -185,6 +185,7 @@ void heat_map_widget::setToolbarIcons(bool darkMode)
     yUpBorder->setIcon(actionIcon("arrow-up-to-line", darkMode));
     xDownBorder->setIcon(actionIcon("arrow-left-to-line", darkMode));
     xUpBorder->setIcon(actionIcon("arrow-right-to-line", darkMode));
+    resetZoomAction->setIcon(actionIcon("maximize", darkMode));
     flag->setIcon(actionIcon("flag", darkMode));
     rotate->setIcon(actionIcon("rotate-ccw", darkMode));
     rotate_minus->setIcon(actionIcon("rotate-cw", darkMode));
@@ -206,6 +207,8 @@ void heat_map_widget::setButtonsProperties()
     yUpBorder->setText(tr("Set upper velocity limit"));
     xDownBorder->setText(tr("Set first epoch"));
     xUpBorder->setText(tr("Set last epoch"));
+    resetZoomAction->setText(tr("Reset zoom"));
+    resetZoomAction->setToolTip(tr("Reset zoom to the configured epoch and velocity bounds"));
     rotate->setText(tr("Rotate selected spectrum"));
     rotate_minus->setText(tr("Rotate selected spectrum in the opposite direction"));
 
@@ -278,7 +281,7 @@ void heat_map_widget::placeWidgets()
         toolsLayout->addWidget(group);
     };
     addToolGroup({Ibut, Vbut, LHCbut, RHCbut}, nullptr, Qt::ToolButtonTextOnly);
-    addToolGroup({yDownBorder, yUpBorder, xDownBorder, xUpBorder});
+    addToolGroup({yDownBorder, yUpBorder, xDownBorder, xUpBorder, resetZoomAction});
     addToolGroup({rotate, rotate_minus}, numberOfRotatedChannelsSpinBox);
     addToolGroup({recreateIButton, flag});
     addToolGroup({saveEdition, makeLcsButton, makeSpectrumButton});
@@ -348,6 +351,7 @@ void heat_map_widget::managePlottables()
     heatMap->setInterpolate(false);
     heatMap->setTightBoundary(false);
     heatMapPlot->setCursor(QCursor(Qt::CrossCursor));
+    heatMapPlot->installEventFilter(this);
     setColorGradient(QCPColorGradient::gpJet);
     // ----------------
 
@@ -465,6 +469,7 @@ void heat_map_widget::connectForAxis()
     });
     connect(heatMapPlot, &QCustomPlot::mousePress, this, &heat_map_widget::pressMap);
     connect(heatMapPlot, &QWidget::customContextMenuRequested, this, &heat_map_widget::showSpectrumMenu);
+    connect(resetZoomAction, &QAction::triggered, this, &heat_map_widget::resetZoom);
 
     // -- zasięgi --
     // skróty
@@ -506,6 +511,56 @@ void heat_map_widget::connectForAxis()
     QObject::connect(prevEpochKey, SIGNAL(activated()), this, SLOT(prevEpoch()));
     QObject::connect(nextChanKey, SIGNAL(activated()), this, SLOT(nextChan()));
     QObject::connect(prevChanKey, SIGNAL(activated()), this, SLOT(prevChan()));
+}
+
+bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched != heatMapPlot)
+        return QWidget::eventFilter(watched, event);
+
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick: {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        if (mouse->button() == Qt::MiddleButton && firstPlotDone &&
+            QRectF(heatMapPlot->axisRect()->rect()).contains(mouse->position())) {
+            lastPanPosition = mouse->position();
+            panning = true;
+            heatMapPlot->setCursor(Qt::ClosedHandCursor);
+            return true;
+        }
+        break;
+    }
+    case QEvent::MouseMove:
+        if (panning) {
+            const auto position = static_cast<QMouseEvent*>(event)->position();
+            auto* xAxis = heatMapPlot->xAxis;
+            auto* yAxis = heatMapPlot->yAxis;
+            xAxis->moveRange(xAxis->pixelToCoord(lastPanPosition.x()) - xAxis->pixelToCoord(position.x()));
+            yAxis->moveRange(yAxis->pixelToCoord(lastPanPosition.y()) - yAxis->pixelToCoord(position.y()));
+            lastPanPosition = position;
+            heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
+            return true;
+        }
+        break;
+    case QEvent::MouseButtonRelease:
+        if (panning && static_cast<QMouseEvent*>(event)->button() == Qt::MiddleButton) {
+            panning = false;
+            heatMapPlot->setCursor(Qt::CrossCursor);
+            return true;
+        }
+        break;
+    case QEvent::Hide:
+    case QEvent::UngrabMouse:
+        if (panning) {
+            panning = false;
+            heatMapPlot->setCursor(Qt::CrossCursor);
+        }
+        break;
+    default:
+        break;
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void heat_map_widget::pressMap(QMouseEvent* event)
@@ -758,10 +813,8 @@ void heat_map_widget::rebuildHeatMap(bool resetAxes)
     cells->setRange(epochRange, velocityRange);
     fillHeatMapCells(0, rozmiarX);
 
-    if (resetAxes) {
-        heatMap->rescaleKeyAxis();
-        heatMap->rescaleValueAxis();
-    }
+    if (resetAxes)
+        heatMap->rescaleAxes();
     refreshSelection(xIndex, yIndex, true);
     setDownPolButtons();
     colorRangeDirty = true;
@@ -840,6 +893,16 @@ void heat_map_widget::setMaxEpochOnHeatMap()
     maxObsNumber = xIndex;
     rozmiarX = maxObsNumber - minObsNumber + 1;
     rebuildHeatMap(true);
+}
+
+void heat_map_widget::resetZoom()
+{
+    if (!firstPlotDone)
+        return;
+
+    heatMap->rescaleAxes();
+    colorRangeDirty = true;
+    heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
 }
 
 void heat_map_widget::resetHeatMap()

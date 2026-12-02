@@ -1,6 +1,7 @@
 """Assemble the exact package matrix and corresponding source archives."""
 import argparse
 import hashlib
+import re
 from pathlib import Path
 import shutil
 import tarfile
@@ -15,6 +16,13 @@ def main():
     args = parser.parse_args()
 
     version = args.version
+    if not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", version):
+        parser.error("Expected a two- or three-part numeric version")
+    version_file = Path(__file__).resolve().parents[1] / "VERSION"
+    version_bytes = version_file.read_bytes()
+    valid_contents = {version.encode("ascii") + ending for ending in (b"", b"\n", b"\r\n")}
+    if version_bytes not in valid_contents:
+        parser.error(f"Version {version} conflicts with {version_file}")
     prefix = f"rt4svpp-{version}"
     packages = {
         f"linux-ubuntu-{release}-x86_64": f"rt4svpp_{version}-1_ubuntu{release}_amd64.deb"
@@ -35,7 +43,7 @@ def main():
     assets = {}
     for target, package in packages.items():
         directory = args.artifacts / f"{prefix}-{target}"
-        source = directory / "rt4svpp-source.tar.gz"
+        source = directory / f"{prefix}-source.tar.gz"
         if {entry.name for entry in directory.iterdir()} != {package, source.name}:
             raise RuntimeError(f"Expected {package} and {source.name} in {directory}")
         for path in (directory / package, source):
@@ -44,6 +52,9 @@ def main():
         with tarfile.open(source, "r:gz") as archive:
             if archive.pax_headers.get("comment") != args.commit:
                 raise RuntimeError(f"Source archive does not match {args.commit}: {source}")
+            version_member = archive.getmember("rt4svpp/VERSION")
+            if not version_member.isfile() or archive.extractfile(version_member).read() not in valid_contents:
+                raise RuntimeError(f"Source archive VERSION does not match {version_file}: {source}")
         assets[package] = directory / package
         assets[f"{prefix}-{target}-source.tar.gz"] = source
 

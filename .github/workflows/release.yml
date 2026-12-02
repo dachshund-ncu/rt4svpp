@@ -60,7 +60,7 @@ jobs:
           COMMIT: ${{ needs.version.outputs.commit }}
       - uses: actions/upload-artifact@v7
         with:
-          name: release-assets
+          name: release-assets-${{ needs.version.outputs.version }}
           path: build/release-output/
           if-no-files-found: error
           overwrite: true

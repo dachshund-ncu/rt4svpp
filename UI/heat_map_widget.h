@@ -155,6 +155,11 @@ public slots:
 
 
 private:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void resetZoom();
+    QAction* resetZoomAction = new QAction(this);
+    bool panning = false;
+    QPointF lastPanPosition;
     void setButtonsProperties();
     void processTextEdits();
     void placeWidgets();

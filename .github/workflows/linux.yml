@@ -37,7 +37,7 @@ jobs:
           DISTRO_RELEASE: ${{ matrix.release }}
         run: ./packaging/build.sh "$DISTRO" "$DISTRO_RELEASE"
       - name: Archive corresponding application source
-        run: git archive --format=tar.gz --prefix=rt4svpp/ -o dist/rt4svpp-source.tar.gz HEAD
+        run: git archive --format=tar.gz --prefix=rt4svpp/ -o "dist/rt4svpp-${RT4SVPP_VERSION}-source.tar.gz" HEAD
       - uses: actions/upload-artifact@v7
         with:
           name: rt4svpp-${{ env.RT4SVPP_VERSION }}-linux-${{ matrix.distro }}-${{ matrix.release }}-x86_64

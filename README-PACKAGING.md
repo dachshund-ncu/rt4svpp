@@ -26,11 +26,7 @@ To build all targets sequentially:
 ./packaging/build.sh all
 ```
 
-The package version defaults to `1.51`. Set `RT4SVPP_VERSION` to override it with a numeric, dot-separated version. The executable gets its version from `main.cpp`, so update it there when preparing a release.
-
-```bash
-RT4SVPP_VERSION=1.51.1 ./packaging/build.sh ubuntu 24.04
-```
+The root `VERSION` file supplies the application and package version. It contains one numeric version with two or three dot-separated components. Packaging rejects a missing or invalid file and any supplied `RT4SVPP_VERSION` that differs from it.
 
 Builds copy the current working tree, including uncommitted changes, from a read-only mount into the container. Packages are written to `dist/`.
 
@@ -39,14 +35,16 @@ Builds copy the current working tree, including uncommitted changes, from a read
 Install the package built for the target distribution and release. This example uses Ubuntu 24.04.
 
 ```bash
-sudo apt install ./dist/rt4svpp_1.51-1_ubuntu24.04_amd64.deb
+version=$(bash packaging/read-version.sh)
+sudo apt install "./dist/rt4svpp_${version}-1_ubuntu24.04_amd64.deb"
 rt4sv++ --version
 ```
 
 For Fedora 44, use the corresponding RPM. Fedora 45 builds use the `.fc45` suffix.
 
 ```bash
-sudo dnf install ./dist/rt4svpp-1.51-1.fc44.x86_64.rpm
+version=$(bash packaging/read-version.sh)
+sudo dnf install "./dist/rt4svpp-${version}-1.fc44.x86_64.rpm"
 rt4sv++ --version
 ```
 
@@ -102,7 +100,7 @@ The build container checks `--version` and `--help`. Before a release, verify in
 | Windows portable package | Windows 10 (1903 or later) and Windows 11 on x86-64 | Portable ZIP with a console-capable executable and Qt platform plugins |
 | macOS disk images | Apple Silicon and Intel, built on macOS 15 | Architecture-specific DMG with an ad-hoc-signed application bundle |
 
-The package workflows support manual dispatch once GitHub registers them on the default branch. They also run for changes on `ci/cross-platform-packaging`. They reuse the application version from `main.cpp`. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day artifact retention period within the repository's allowed range.
+The package workflows support manual dispatch once GitHub registers them on the default branch. They also run for changes on `ci/cross-platform-packaging`. They read the application version from `VERSION`. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day artifact retention period within the repository's allowed range.
 
 In GitHub, open **Actions**, select a workflow, and choose **Run workflow**. The commands below use an authenticated GitHub CLI.
 
@@ -121,8 +119,8 @@ gh run download RUN_ID --dir artifacts/RUN_ID
 All targets build C++17 with Qt6 Widgets and PrintSupport, Qt SVG, qmake, CCfits, and CFITSIO. Python 3 runs the installed-package smoke tests.
 
 - **Linux.** The workflow invokes the Podman wrapper above. Set `RT4SVPP_VERIFY=1` to run the regression suites and install and exercise the package inside a fresh target distribution container. Set `RT4SVPP_JOBS` to change the default two compiler jobs.
-- **Windows.** Use an MSYS2 UCRT64 shell and the UCRT64 GCC, Make, CMake, Ninja, pkgconf, Python, Qt6 Base/SVG and CFITSIO packages. The Windows script builds the checksummed CCfits 2.7 archive with the same GCC. For a local run use `RT4SVPP_VERSION=1.51 bash packaging/package-windows.sh`. The script deploys Qt with `windeployqt6`, checks recursive PE imports, and runs tests from the extracted archive with the Windows system directory as the executable search path.
-- **macOS.** Install Xcode command-line tools and native Homebrew packages `qtbase qtsvg ccfits cfitsio pkgconf`. Run `RT4SVPP_VERSION=1.51 bash packaging/package-macos.sh`. The script deploys Qt with `macdeployqt`, checks Mach-O architectures and library references, and runs the executable from a mounted, read-only DMG.
+- **Windows.** Use an MSYS2 UCRT64 shell and the UCRT64 GCC, Make, CMake, Ninja, pkgconf, Python, Qt6 Base/SVG and CFITSIO packages. The Windows script builds the checksummed CCfits 2.7 archive with the same GCC. For a local run use `bash packaging/package-windows.sh`. The script deploys Qt with `windeployqt6`, checks recursive PE imports, and runs tests from the extracted archive with the Windows system directory as the executable search path.
+- **macOS.** Install Xcode command-line tools and native Homebrew packages `qtbase qtsvg ccfits cfitsio pkgconf`. Run `bash packaging/package-macos.sh`. The script deploys Qt with `macdeployqt`, checks Mach-O architectures and library references, and runs the executable from a mounted, read-only DMG.
 - All jobs run the parser, numerical and observation suites. The package smoke test checks version, help, averaging row counts, rejection of invalid ranges before export, Unicode FITS paths, and GUI platform plugin startup. Windows and macOS use their native Qt platform plugins. Linux uses offscreen Qt. Use the workflow logs and the dependency manifests in the archives to identify tooling and dependency versions. Package repositories and hosted runner images receive updates, so reruns can select newer dependencies and need not yield byte-identical binaries.
 
 ### Check on a clean installation
@@ -151,24 +149,23 @@ Hosted runs were triggered by pushes to the CI branch. Manual dispatch becomes a
 
 ### Release assets
 
-The **Release assets** workflow runs for two- or three-part numeric tags such as `v1.51` or `1.51.1`. Before calling the three package workflows, it reads `RT4SV_VERSION` from `main.cpp` and checks that any tag matches it. Each target checks the packaged executable's reported version. The Linux checks also compare the DEB or RPM version metadata, including the package revision.
+The **Release assets** workflow runs for two- or three-part numeric tags such as `v1.51` or `1.51.1`. Before calling the three package workflows, it reads `VERSION` from the selected ref and checks that any tag matches it after stripping the optional `v`. Each target checks the packaged executable's reported version. The Linux checks also compare the DEB or RPM version metadata, including the package revision.
 
 To start a run manually once the workflow is on the default branch, open **Actions**, select **Release assets**, and choose **Run workflow**. The build uses the application version and commit from the selected ref.
 
-Assembly starts after all eight targets pass their package checks. It requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the built commit. The workflow succeeds once all 16 files and their `SHA256SUMS` manifest are available in the single `release-assets` artifact.
+Assembly starts after all eight targets pass their package checks. It requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the built commit and contains the matching `VERSION` file. The workflow succeeds once all 16 files and their `SHA256SUMS` manifest are available in the single `release-assets-<version>` artifact.
 
 ### Publishing a new release
 
 1. Switch to `main` and pull the latest changes.
-2. Update `RT4SV_VERSION` in `main.cpp` and the default package version in `packaging/build.sh`. Commit and push the changes.
+2. Update the root `VERSION` file. Commit and push the change.
 3. Create and push a matching version tag.
 
    ```sh
-   git tag -a v1.52 -m "RT4SV++ 1.52"
-   git push origin v1.52
+   version=$(bash packaging/read-version.sh) &&
+     git tag -a "v$version" -m "RT4SV++ $version" &&
+     git push origin "v$version"
    ```
 
-4. In GitHub **Actions**, open the successful **Release assets** run for the tag. Under **Artifacts**, download and extract `release-assets`. Confirm that it contains eight binary packages, eight corresponding source archives, and `SHA256SUMS`. Run `sha256sum -c SHA256SUMS` from the extracted directory.
+4. In GitHub **Actions**, open the successful **Release assets** run for the tag. Under **Artifacts**, download and extract `release-assets-<version>`. Confirm that it contains eight binary packages, eight corresponding source archives, and `SHA256SUMS`. Run `sha256sum -c SHA256SUMS` from the extracted directory.
 5. In the repository's **Releases** page, select **Draft a new release** and choose the existing tag. Enter the title and release notes, attach the 17 extracted files individually, and select **Publish release**. [GitHub release instructions](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#creating-a-release)
-
-Replace `1.52` with the intended release version throughout.

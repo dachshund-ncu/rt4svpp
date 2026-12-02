@@ -3,7 +3,6 @@ set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/dist"
-VERSION="${RT4SVPP_VERSION:-1.53}"
 
 usage() {
   cat <<'HELP'
@@ -15,7 +14,6 @@ Usage:
   ./packaging/build.sh fedora 45
   ./packaging/build.sh all
 
-Optional: RT4SVPP_VERSION=1.51 ./packaging/build.sh ubuntu 24.04
 Outputs: dist/*.deb and dist/*.rpm
 HELP
 }
@@ -35,6 +33,8 @@ case "$DISTRO:$RELEASE" in
   ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|fedora:44|fedora:45) ;;
   *) echo "Unsupported build target: $DISTRO $RELEASE" >&2; usage; exit 2 ;;
 esac
+
+VERSION=$(bash "$ROOT/packaging/read-version.sh")
 
 if [[ "$(uname -m)" != x86_64 ]]; then
   echo 'This initial packaging setup targets x86_64 hosts only.' >&2

@@ -1,0 +1,6 @@
+#pragma once
+
+#ifdef RT4SV_VERSION
+#error RT4SV_VERSION is defined by the repository VERSION file
+#endif
+#define RT4SV_VERSION \"$$app_version\"

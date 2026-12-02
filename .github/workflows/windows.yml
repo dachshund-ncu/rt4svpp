@@ -40,7 +40,7 @@ jobs:
         run: bash packaging/package-windows.sh
       - name: Archive corresponding application source
         shell: bash
-        run: git archive --format=tar.gz --prefix=rt4svpp/ -o dist/rt4svpp-source.tar.gz HEAD
+        run: git archive --format=tar.gz --prefix=rt4svpp/ -o "dist/rt4svpp-${RT4SVPP_VERSION}-source.tar.gz" HEAD
       - uses: actions/upload-artifact@v7
         with:
           name: rt4svpp-${{ env.RT4SVPP_VERSION }}-windows-x86_64

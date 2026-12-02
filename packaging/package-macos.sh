@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
-: "${RT4SVPP_VERSION:?}"
-[[ "$RT4SVPP_VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+RT4SVPP_VERSION=$(bash packaging/read-version.sh)
+export RT4SVPP_VERSION
 architecture=$(uname -m)
 [[ "$architecture" == arm64 || "$architecture" == x86_64 ]]
 export CXX=clang++

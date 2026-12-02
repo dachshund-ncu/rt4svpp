@@ -24,6 +24,7 @@ object_script.*.Debug
 moc_*.cpp
 moc_*.h
 qrc_*.cpp
+/rt4sv_version.h
 ui_*.h
 *.qmlc
 *.jsc

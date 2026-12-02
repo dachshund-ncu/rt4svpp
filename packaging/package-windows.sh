@@ -2,8 +2,8 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 [[ "${MSYSTEM:-}" == UCRT64 ]]
-: "${RT4SVPP_VERSION:?}"
-[[ "$RT4SVPP_VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+RT4SVPP_VERSION=$(bash packaging/read-version.sh)
+export RT4SVPP_VERSION
 export CXX=g++
 export PYTHONUTF8=1
 work="$PWD/build/windows"

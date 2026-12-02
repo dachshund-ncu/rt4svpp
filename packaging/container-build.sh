@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-: "${RT4SVPP_VERSION:?}"
+RT4SVPP_VERSION=$(bash "$(dirname "$0")/read-version.sh")
 : "${RT4SVPP_DISTRO:?}"
 : "${RT4SVPP_RELEASE:?}"
 
@@ -38,12 +38,18 @@ tar --exclude='./.git' \
     --exclude='./rt4sv++' \
     -cf - . | tar -xf - -C /tmp/rt4svpp-src
 cd /tmp/rt4svpp-src
+RT4SVPP_VERSION=$(RT4SVPP_VERSION="$RT4SVPP_VERSION" bash packaging/read-version.sh)
 
 printf '\n==> Qt version: '
 qmake6 -query QT_VERSION
 qmake6 ui_class.pro 'CONFIG+=release'
 make -j"${RT4SVPP_JOBS:-2}"
-./rt4sv++ --version
+reported_version=$(./rt4sv++ --version)
+if [[ "$reported_version" != "RT4SV++ version: $RT4SVPP_VERSION" ]]; then
+  echo "Unexpected executable version: $reported_version" >&2
+  exit 1
+fi
+printf '%s\n' "$reported_version"
 ./rt4sv++ --help
 if [[ "${RT4SVPP_VERIFY:-0}" == 1 ]]; then
   bash packaging/test-build.sh

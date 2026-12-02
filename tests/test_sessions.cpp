@@ -14,6 +14,7 @@
 #include <QTabBar>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 
 namespace {
@@ -430,6 +431,91 @@ private slots:
         QCOMPARE(tree->topLevelItem(0)->text(1), QString("Dynamic pattern"));
     }
 
+    void dynamicSpectrumNavigation_data()
+    {
+        QTest::addColumn<bool>("darkMode");
+        QTest::newRow("light") << false;
+        QTest::newRow("dark") << true;
+    }
+
+    void dynamicSpectrumNavigation()
+    {
+        QFETCH(bool, darkMode);
+        QSettings settings("NCU", "RT4SV++");
+        settings.setValue("Appearance/darkMode", darkMode);
+        settings.setValue("DynamicSpectrum/logScale", darkMode);
+        body window;
+        window.resize(1024, 600);
+        const auto session = definition(QDir(fixtures_).absolutePath(), InputType::Files,
+                                        {earlyFixture.toStdString(), nextFixture.toStdString(),
+                                         lateFixture.toStdString()});
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(session);
+        auto* view = window.dynspecWidget;
+        view->choosePolLHC();
+        view->setMapPressed(1, 150);
+        view->setMinEpochOnHeatMap();
+        view->setMinVelOnHeatMap();
+        view->dataTable->setNormalizationCoeffs(151, 175);
+        view->normalizationB = true;
+        view->updateHeatMap();
+        QCoreApplication::processEvents();
+
+        auto* plot = view->heatMapPlot;
+        const auto epochs = plot->xAxis->range();
+        const auto velocities = plot->yAxis->range();
+        const auto fullColors = view->heatMap->dataRange();
+        plot->xAxis->setRange(1.0, 1.35);
+        plot->yAxis->setRange(velocities.center() - velocities.size() / 4,
+                              velocities.center() + velocities.size() / 4);
+        plot->replot();
+        const auto zoomedEpochs = plot->xAxis->range();
+        const auto zoomedVelocities = plot->yAxis->range();
+        const auto zoomedColors = view->heatMap->dataRange();
+        const auto rect = plot->axisRect()->rect();
+        const auto start = rect.topRight() + QPoint(-2, rect.height() / 2);
+        const auto end = start + QPoint(-rect.width() * 3 / 4, rect.height() / 5);
+        QTest::mousePress(plot, Qt::MiddleButton, Qt::NoModifier, start);
+        QCOMPARE(plot->cursor().shape(), Qt::ClosedHandCursor);
+        QMouseEvent move(QEvent::MouseMove, end, plot->mapToGlobal(end),
+                         Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(plot, &move);
+        QVERIFY(plot->xAxis->range().lower > zoomedEpochs.lower);
+        QVERIFY(plot->yAxis->range().lower > zoomedVelocities.lower);
+        QTRY_VERIFY(view->heatMap->dataRange() != zoomedColors);
+        QTest::mouseRelease(plot, Qt::MiddleButton, Qt::NoModifier, end);
+        QCOMPARE(plot->cursor().shape(), Qt::CrossCursor);
+        QCOMPARE(view->xIndex, 1UL);
+        QCOMPARE(view->yIndex, 150UL);
+
+        QToolButton* reset = nullptr;
+        for (auto* button : view->spectrumTools->findChildren<QToolButton*>()) {
+            if (button->text() == QStringLiteral("Reset zoom"))
+                reset = button;
+        }
+        QVERIFY(reset);
+        QVERIFY(!reset->icon().isNull());
+        QVERIFY(!reset->toolTip().isEmpty());
+        QTest::mouseClick(reset, Qt::LeftButton);
+        QCOMPARE(plot->xAxis->range(), epochs);
+        QCOMPARE(plot->yAxis->range(), velocities);
+        QTRY_COMPARE(view->heatMap->dataRange(), fullColors);
+        QCOMPARE(view->minObsNumber, 1UL);
+        QCOMPARE(view->minRangeVelIndex, 150UL);
+        QCOMPARE(view->xIndex, 1UL);
+        QCOMPARE(view->yIndex, 150UL);
+        QVERIFY(view->polLHC);
+        QVERIFY(view->normalizationB);
+
+        const auto center = plot->axisRect()->rect().center();
+        QWheelEvent wheel(center, plot->mapToGlobal(center), QPoint(), QPoint(0, 120),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(plot, &wheel);
+        QVERIFY(plot->xAxis->range().size() < epochs.size());
+        QVERIFY(plot->yAxis->range().size() < velocities.size());
+        QTest::mouseClick(plot, Qt::LeftButton, Qt::NoModifier, center);
+        QVERIFY(view->yIndex > 150UL);
+    }
+
     void initialSpectrumGeometry_data()
     {
         QTest::addColumn<QSize>("windowSize");
@@ -709,9 +795,8 @@ private:
     {
         auto* item = tree->topLevelItem(0);
         QVERIFY(item);
-        const auto center = tree->visualItemRect(item).center();
-        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, center);
-        QTest::mouseDClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+        tree->setCurrentItem(item);
+        QTest::keyClick(tree, Qt::Key_Return);
     }
 
     const QString launchDirectory_ = QDir::currentPath();
