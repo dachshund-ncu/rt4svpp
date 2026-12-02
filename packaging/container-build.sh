@@ -64,6 +64,22 @@ install -Dm644 packaging/GPL-3.0.txt "$STAGE/usr/share/doc/rt4svpp/GPL-3.0.txt"
 install -Dm644 images/lucide/LICENSE "$STAGE/usr/share/doc/rt4svpp/Lucide.txt"
 test -x "$BIN" || { echo "Not installed: $BIN" >&2; exit 1; }
 
+APP_NAME='RT4SV++'
+SUMMARY='Inspect and analyze radio telescope spectra'
+DESCRIPTION_INTRO='RT4SV++ is a scientific application for inspecting, visualizing, and
+analyzing radio telescope spectra, including observations from the 32 m
+radio telescope operated by the Institute of Astronomy at Nicolaus
+Copernicus University (NCU) in Toruń, Poland.'
+DESCRIPTION_FEATURES='The graphical interface displays dynamic spectra, individual spectra,
+and light curves, and supports polarization and variability analysis.
+Headless batch processing averages spectra over velocity or time.'
+# The author, project contact and homepage are listed in the About dialog.
+AUTHOR='Michał Durjasz'
+PROJECT_CONTACT="$AUTHOR <md@astro.umk.pl>"
+PROJECT_URL='https://github.com/dachshund-ncu/rt4svpp'
+BINARY_LICENSE='GPL-3.0-or-later'
+APPSTREAM_ID='io.github.dachshund_ncu.rt4svpp'
+
 # Use the same scalable launcher asset as the application unless overridden.
 ICON_SOURCE="${RT4SVPP_ICON:-images/deathstaradder.svg}"
 ICON_SOURCE="${ICON_SOURCE#./}"
@@ -80,34 +96,63 @@ case "$ICON_EXT" in
 esac
 install -Dm644 "$ICON_SOURCE" "$STAGE$ICON_INSTALL_DIR/rt4svpp.$ICON_EXT"
 printf '==> Installing icon %s as %s\n' "$ICON_SOURCE" "$ICON_INSTALL_DIR/rt4svpp.$ICON_EXT"
-mkdir -p "$STAGE/usr/share/applications"
-cat > "$STAGE/usr/share/applications/rt4svpp.desktop" <<'DESKTOP'
+mkdir -p "$STAGE/usr/share/applications" "$STAGE/usr/share/metainfo"
+cat > "$STAGE/usr/share/applications/rt4svpp.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=RT4SV++
-Comment=NCU radio telescope spectra visualizer
+Name=$APP_NAME
+GenericName=Radio Telescope Spectra Analyzer
+Comment=$SUMMARY
 Exec=rt4sv++ %F
+TryExec=rt4sv++
 Icon=rt4svpp
 Terminal=false
-Categories=Science;Education;
+Categories=Science;Astronomy;DataVisualization;
+Keywords=radio astronomy;spectroscopy;spectra;polarization;FITS;AVR;
 DESKTOP
+
+cat > "$STAGE/usr/share/metainfo/$APPSTREAM_ID.metainfo.xml" <<METAINFO
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>$APPSTREAM_ID</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>$BINARY_LICENSE</project_license>
+  <name>$APP_NAME</name>
+  <summary>$SUMMARY</summary>
+  <!-- Ubuntu 22.04 ships AppStream 0.15, which reads developer_name. -->
+  <developer_name>$AUTHOR</developer_name>
+  <description>
+    <p>$DESCRIPTION_INTRO</p>
+    <p>$DESCRIPTION_FEATURES</p>
+  </description>
+  <launchable type="desktop-id">rt4svpp.desktop</launchable>
+  <url type="homepage">$PROJECT_URL</url>
+  <url type="bugtracker">$PROJECT_URL/issues</url>
+  <content_rating type="oars-1.1" />
+</component>
+METAINFO
 
 if [[ "$RT4SVPP_DISTRO" == ubuntu ]]; then
   # dpkg-shlibdeps inspects the real ELF rather than guessing Qt/CCfits versions.
   mkdir -p debian
-  cat > debian/control <<'CONTROL'
+  cat > debian/control <<CONTROL
 Source: rt4svpp
 Section: science
 Priority: optional
-Maintainer: RT4SV++ maintainers <noreply@github.com>
+Maintainer: $PROJECT_CONTACT
+Homepage: $PROJECT_URL
 Standards-Version: 4.6.0
 
 Package: rt4svpp
 Architecture: any
-Description: Radio telescope spectra visualizer
+Description: $SUMMARY
 CONTROL
   DEPS="$(dpkg-shlibdeps -O -e"$BIN" | sed -n 's/^shlibs:Depends=//p')"
   if [[ -z "$DEPS" ]]; then echo 'dpkg-shlibdeps returned no dependencies' >&2; exit 1; fi
+  # Estimate installed KiB as dpkg-gencontrol does, before adding control files.
+  INSTALLED_SIZE=$(find "$STAGE" -printf '%y %s\n' |
+    awk '$1 == "f" || $1 == "l" { size += int(($2 + 1023) / 1024); next }
+         { size++ } END { print size }')
   mkdir -p "$STAGE/DEBIAN"
   cat > "$STAGE/DEBIAN/control" <<CONTROL
 Package: rt4svpp
@@ -115,11 +160,15 @@ Version: ${RT4SVPP_VERSION}-1
 Section: science
 Priority: optional
 Architecture: amd64
-Maintainer: RT4SV++ maintainers <noreply@github.com>
-Depends: $DEPS, qt6-qpa-plugins, libqt6svg6, ca-certificates
+Maintainer: $PROJECT_CONTACT
+Homepage: $PROJECT_URL
+Installed-Size: $INSTALLED_SIZE
+Depends: $DEPS, qt6-qpa-plugins, ca-certificates, hicolor-icon-theme
 Recommends: qt6-wayland
-Description: Radio telescope spectra visualizer
- RT4SV++ GUI and CLI for NCU 32-m telescope FITS observations.
+Description: $SUMMARY
+$(sed 's/^/ /' <<< "$DESCRIPTION_INTRO")
+ .
+$(sed 's/^/ /' <<< "$DESCRIPTION_FEATURES")
 CONTROL
   OUTFILE="/out/rt4svpp_${RT4SVPP_VERSION}-1_ubuntu${RT4SVPP_RELEASE}_amd64.deb"
   dpkg-deb --build --root-owner-group "$STAGE" "$OUTFILE"
@@ -134,14 +183,17 @@ elif [[ "$RT4SVPP_DISTRO" == fedora ]]; then
   cp images/lucide/LICENSE "$TOP/SOURCES/Lucide.txt"
   cp "$STAGE/usr/share/applications/rt4svpp.desktop" "$TOP/SOURCES/rt4svpp.desktop"
   cp "$STAGE$ICON_INSTALL_DIR/rt4svpp.$ICON_EXT" "$TOP/SOURCES/rt4svpp.$ICON_EXT"
-  cat > "$TOP/SPECS/rt4svpp.spec" <<'SPEC'
+  cp "$STAGE/usr/share/metainfo/$APPSTREAM_ID.metainfo.xml" "$TOP/SOURCES/"
+  cat > "$TOP/SPECS/rt4svpp.spec" <<SPEC
 %global debug_package %{nil}
 Name: rt4svpp
 Version: %{_version}
 Release: 1%{?dist}
-Summary: Radio telescope spectra visualizer
-License: GPL-3.0-or-later
-URL: https://github.com/dachshund-ncu/rt4svpp
+Summary: $SUMMARY
+License: $BINARY_LICENSE AND MIT AND ISC
+URL: $PROJECT_URL
+Vendor: $APP_NAME project
+Packager: $PROJECT_CONTACT
 BuildArch: x86_64
 Source0: rt4sv++
 Source1: rt4svpp.desktop
@@ -149,11 +201,15 @@ Source2: rt4svpp.%{_icon_ext}
 Source3: LICENSE.md
 Source4: GPL-3.0.txt
 Source5: Lucide.txt
+Source6: $APPSTREAM_ID.metainfo.xml
 Requires: qt6-qtsvg
 Requires: ca-certificates
+Requires: hicolor-icon-theme
 
 %description
-RT4SV++ GUI and CLI for NCU 32-m telescope FITS observations.
+$DESCRIPTION_INTRO
+
+$DESCRIPTION_FEATURES
 
 %prep
 
@@ -163,6 +219,7 @@ RT4SV++ GUI and CLI for NCU 32-m telescope FITS observations.
 install -Dm755 %{SOURCE0} %{buildroot}%{_bindir}/rt4sv++
 install -Dm644 %{SOURCE1} %{buildroot}%{_datadir}/applications/rt4svpp.desktop
 install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/%{_icon_size}/apps/rt4svpp.%{_icon_ext}
+install -Dm644 %{SOURCE6} %{buildroot}%{_datadir}/metainfo/$APPSTREAM_ID.metainfo.xml
 
 install -Dm644 %{SOURCE3} %{buildroot}%{_licensedir}/rt4svpp/LICENSE.md
 install -Dm644 %{SOURCE4} %{buildroot}%{_licensedir}/rt4svpp/GPL-3.0.txt
@@ -175,6 +232,7 @@ install -Dm644 %{SOURCE5} %{buildroot}%{_licensedir}/rt4svpp/Lucide.txt
 %{_bindir}/rt4sv++
 %{_datadir}/applications/rt4svpp.desktop
 %{_datadir}/icons/hicolor/%{_icon_size}/apps/rt4svpp.%{_icon_ext}
+%{_datadir}/metainfo/$APPSTREAM_ID.metainfo.xml
 SPEC
   # RPM permits only numeric, dot-separated Version fields in this workflow.
   if [[ "$ICON_EXT" == svg ]]; then ICON_SIZE=scalable; else ICON_SIZE=256x256; fi

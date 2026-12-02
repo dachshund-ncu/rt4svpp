@@ -30,6 +30,16 @@ The root `VERSION` file supplies the application and package version. It contain
 
 Builds copy the current working tree, including uncommitted changes, from a read-only mount into the container. Packages are written to `dist/`.
 
+## Linux package metadata
+
+Both formats use the package name `rt4svpp`. The DEB targets `amd64` and appends revision `-1` to the upstream version. The RPM targets `x86_64` and uses release `1%{?dist}`, which gives `1.fc44` on Fedora 44. The upstream version always comes from the root `VERSION` file.
+
+`packaging/container-build.sh` shares the summary, description and URL across the DEB, RPM and AppStream metadata. The About dialog credits Michał Durjasz, whose name appears in AppStream, and lists the project contact used for DEB `Maintainer` and RPM `Packager`. The RPM identifies the RT4SV++ project as its vendor. The description identifies NCU's Institute of Astronomy as the telescope operator. The GitHub repository serves as the project homepage and source repository. [RT4SV++ on GitHub](https://github.com/dachshund-ncu/rt4svpp)
+
+The DEB uses section `science`. Both packages use the desktop entry's Science, Astronomy and Data Visualization categories for desktop and software-center classification. Fedora uses AppStream and the desktop entry for this classification. [Fedora RPM group guidance](https://fedoraproject.org/wiki/RPMGroups), [Freedesktop category registry](https://specifications.freedesktop.org/menu/latest/additional-category-registry.html)
+
+The DEB records an estimated `Installed-Size` in KiB from the staged payload. RPM records the installed size in bytes and the sizes of individual files. The DEB computes ELF dependencies with `dpkg-shlibdeps`, and RPM uses its automatic ELF dependency generator. These account for Qt 6, CCfits, CFITSIO, and the system libraries used by the executable. The packages also require the hicolor icon theme, CA certificates and Qt SVG support. The DEB requires the Qt platform plugins and recommends `qt6-wayland`. Fedora obtains the platform plugins through the Qt GUI library package.
+
 ## Install and test
 
 Install the package built for the target distribution and release. This example uses Ubuntu 24.04.
@@ -58,16 +68,56 @@ mkdir -p build/package-smoke
   --aot all)
 ```
 
+For a build and clean-container installation check, run the matching build with
+`RT4SVPP_VERIFY=1`. The verification prints the native package metadata,
+payload listing and resolved libraries, checks the launcher and installed
+icon, and runs the CLI and offscreen GUI smoke test. To inspect the packages
+directly, use the tools for each format.
+
+```bash
+version=$(bash packaging/read-version.sh)
+deb="dist/rt4svpp_${version}-1_ubuntu24.04_amd64.deb"
+rpm="dist/rt4svpp-${version}-1.fc44.x86_64.rpm"
+dpkg-deb --info "$deb"
+dpkg-deb --contents "$deb"
+rpm -qip "$rpm"
+rpm -qplv "$rpm"
+rpm -qp --requires "$rpm"
+```
+
+On the installed system, `desktop-file-utils` and AppStream provide the metadata validators.
+
+```bash
+desktop-file-validate /usr/share/applications/rt4svpp.desktop
+appstreamcli validate --no-net /usr/share/metainfo/io.github.dachshund_ncu.rt4svpp.metainfo.xml
+```
+
+On 2 December 2026, the Ubuntu 24.04 DEB and Fedora 44 RPM built for
+RT4SV++ 1.53 passed native inspection, clean-container installation, and CLI
+and offscreen GUI checks. Ubuntu 22.04's validators also accepted the desktop
+entry and metainfo.
+
 ## What the packages contain
 
 - `/usr/bin/rt4sv++`
 - `/usr/share/applications/rt4svpp.desktop`
-- The scalable Deathstaradder application icon under `/usr/share/icons/hicolor/`
+- `/usr/share/metainfo/io.github.dachshund_ncu.rt4svpp.metainfo.xml`, which points to the installed desktop launcher
+- The scalable Deathstaradder icon at `/usr/share/icons/hicolor/scalable/apps/rt4svpp.svg`
+- The license and third-party notices under `/usr/share/doc/rt4svpp/` for DEB and `/usr/share/licenses/rt4svpp/` for RPM
+
+The executable is distributed under GPL-3.0-or-later as described in
+[`LICENSE.md`](LICENSE.md). The RPM license expression also records the MIT
+and ISC terms that apply to other packaged material. Both formats ship the
+project license notice, the full GPL 3 text, and the Lucide and Feather notices.
+AppStream records the executable's license and the MIT license for the metainfo.
+The metainfo uses `developer_name` for Ubuntu 22.04's AppStream reader.
 
 RT4SV++ uses `images/deathstaradder.svg` as its application icon and on the
 welcome screen. Linux packages install the same image as the desktop entry's
 icon. Set `RT4SVPP_ICON` to a repository-relative SVG or PNG path to override
-the Linux launcher asset.
+the Linux launcher asset. A PNG override is installed as
+`/usr/share/icons/hicolor/256x256/apps/rt4svpp.png`. Use a 256 × 256 PNG for
+that slot. The launcher uses the theme icon name `rt4svpp` for either format.
 
 ### UI icon source
 
@@ -87,10 +137,6 @@ ZIP, and DMG packaging scripts include the [Lucide and Feather notices](images/l
 | Widget controls | Legacy dropdown chevrons and check mark | Lucide chevrons and check |
 
 The official NCU logo appears in the institutional branding in the menu bar.
-
-The DEB uses `dpkg-shlibdeps` to calculate shared-library dependencies. The RPM uses automatic ELF dependency extraction. APT and DNF install the system libraries, including Qt 6, CCfits, and CFITSIO, as needed.
-
-The build container checks `--version` and `--help`. Before a release, verify installation and GUI startup on a clean system for each target.
 
 ## GitHub Actions packages
 
