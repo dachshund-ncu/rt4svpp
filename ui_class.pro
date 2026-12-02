@@ -4,7 +4,7 @@ TARGET = rt4sv++
 
 TEMPLATE = app
 
-version_file = $$PWD/VERSION
+version_file = $$PWD/VERSION.txt
 !exists($$version_file): error(Missing $$version_file)
 raw_version = $$cat($$version_file, blob)
 !contains(raw_version, "^[0-9]+[.][0-9]+([.][0-9]+)?(\\r?\\n)?\\z"): error(Invalid $$version_file)
@@ -13,7 +13,7 @@ defined(VERSION, var):!equals(VERSION, $$app_version): error(Qmake VERSION confl
 packages_version = $$(RT4SVPP_VERSION)
 !isEmpty(packages_version):!equals(packages_version, $$app_version): error(RT4SVPP_VERSION conflicts with $$version_file)
 VERSION = $$app_version
-# Regenerate the Makefile and header when VERSION changes. Only sources
+# Regenerate the Makefile and header when VERSION.txt changes. Only sources
 # that include the generated header need recompiling.
 QMAKE_INTERNAL_INCLUDED_FILES += $$version_file
 QMAKE_SUBSTITUTES += rt4sv_version.h.in
@@ -21,7 +21,7 @@ QMAKE_SUBSTITUTES += rt4sv_version.h.in
 CONFIG += no_include_pwd
 INCLUDEPATH = $$OUT_PWD $$PWD $$INCLUDEPATH
 DEPENDPATH = $$OUT_PWD $$DEPENDPATH
-DISTFILES += VERSION rt4sv_version.h.in tests/update_tests.pro tests/test_updates.cpp
+DISTFILES += VERSION.txt rt4sv_version.h.in tests/update_tests.pro tests/test_updates.cpp
 
 QTPLUGIN += svg
 

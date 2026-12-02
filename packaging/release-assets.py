@@ -18,7 +18,7 @@ def main():
     version = args.version
     if not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", version):
         parser.error("Expected a two- or three-part numeric version")
-    version_file = Path(__file__).resolve().parents[1] / "VERSION"
+    version_file = Path(__file__).resolve().parents[1] / "VERSION.txt"
     version_bytes = version_file.read_bytes()
     valid_contents = {version.encode("ascii") + ending for ending in (b"", b"\n", b"\r\n")}
     if version_bytes not in valid_contents:
@@ -52,9 +52,9 @@ def main():
         with tarfile.open(source, "r:gz") as archive:
             if archive.pax_headers.get("comment") != args.commit:
                 raise RuntimeError(f"Source archive does not match {args.commit}: {source}")
-            version_member = archive.getmember("rt4svpp/VERSION")
+            version_member = archive.getmember(f"rt4svpp/{version_file.name}")
             if not version_member.isfile() or archive.extractfile(version_member).read() not in valid_contents:
-                raise RuntimeError(f"Source archive VERSION does not match {version_file}: {source}")
+                raise RuntimeError(f"Source archive version does not match {version_file}: {source}")
         assets[package] = directory / package
         assets[f"{prefix}-{target}-source.tar.gz"] = source
 

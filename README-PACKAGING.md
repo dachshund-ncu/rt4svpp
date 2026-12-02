@@ -26,13 +26,13 @@ To build all targets sequentially:
 ./packaging/build.sh all
 ```
 
-The root `VERSION` file supplies the application and package version. It contains one numeric version with two or three dot-separated components. Packaging rejects a missing or invalid file and any supplied `RT4SVPP_VERSION` that differs from it.
+The root `VERSION.txt` file supplies the application and package version. It contains one numeric version with two or three dot-separated components. Packaging rejects a missing or invalid file and any supplied `RT4SVPP_VERSION` that differs from it. The `.txt` extension prevents the filename from shadowing the C++ standard header `<version>` on case-insensitive filesystems.
 
 Builds copy the current working tree, including uncommitted changes, from a read-only mount into the container. Packages are written to `dist/`.
 
 ## Linux package metadata
 
-Both formats use the package name `rt4svpp`. The DEB targets `amd64` and appends revision `-1` to the upstream version. The RPM targets `x86_64` and uses release `1%{?dist}`, which gives `1.fc44` on Fedora 44. The upstream version always comes from the root `VERSION` file.
+Both formats use the package name `rt4svpp`. The DEB targets `amd64` and appends revision `-1` to the upstream version. The RPM targets `x86_64` and uses release `1%{?dist}`, which gives `1.fc44` on Fedora 44. The upstream version always comes from the root `VERSION.txt` file.
 
 `packaging/container-build.sh` shares the summary, description and URL across the DEB, RPM and AppStream metadata. The About dialog credits Michał Durjasz, whose name appears in AppStream, and lists the project contact used for DEB `Maintainer` and RPM `Packager`. The RPM identifies the RT4SV++ project as its vendor. The description identifies NCU's Institute of Astronomy as the telescope operator. The GitHub repository serves as the project homepage and source repository. [RT4SV++ on GitHub](https://github.com/dachshund-ncu/rt4svpp)
 
@@ -146,7 +146,7 @@ The official NCU logo appears in the institutional branding in the menu bar.
 | Windows portable package | Windows 10 (1903 or later) and Windows 11 on x86-64 | Portable ZIP with a console-capable executable and Qt platform plugins |
 | macOS disk images | Apple Silicon and Intel, built on macOS 15 | Architecture-specific DMG with an ad-hoc-signed application bundle |
 
-The package workflows support manual dispatch once GitHub registers them on the default branch. They also run for changes on `ci/cross-platform-packaging`. They read the application version from `VERSION`. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day artifact retention period within the repository's allowed range.
+The package workflows support manual dispatch once GitHub registers them on the default branch. They also run for changes on `ci/cross-platform-packaging`. They read the application version from `VERSION.txt`. Set the Actions repository variable `RT4SVPP_ARTIFACT_RETENTION_DAYS` to override the 14-day artifact retention period within the repository's allowed range.
 
 In GitHub, open **Actions**, select a workflow, and choose **Run workflow**. The commands below use an authenticated GitHub CLI.
 
@@ -196,16 +196,16 @@ Hosted runs were triggered by pushes to the CI branch. Manual dispatch becomes a
 
 ### Release assets
 
-The **Release assets** workflow runs for two- or three-part numeric tags such as `v1.51` or `1.51.1`. Before calling the three package workflows, it reads `VERSION` from the selected ref and checks that any tag matches it after stripping the optional `v`. Each target checks the packaged executable's reported version. The Linux checks also compare the DEB or RPM version metadata, including the package revision.
+The **Release assets** workflow runs for two- or three-part numeric tags such as `v1.51` or `1.51.1`. Before calling the three package workflows, it reads `VERSION.txt` from the selected ref and checks that any tag matches it after stripping the optional `v`. Each target checks the packaged executable's reported version. The Linux checks also compare the DEB or RPM version metadata, including the package revision.
 
 To start a run manually once the workflow is on the default branch, open **Actions**, select **Release assets**, and choose **Run workflow**. The build uses the application version and commit from the selected ref.
 
-Assembly starts after all eight targets pass their package checks. It requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the built commit and contains the matching `VERSION` file. The workflow succeeds once all 16 files and their `SHA256SUMS` manifest are available in the single `release-assets-<version>` artifact.
+Assembly starts after all eight targets pass their package checks. It requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the built commit and contains the matching `VERSION.txt` file. The workflow succeeds once all 16 files and their `SHA256SUMS` manifest are available in the single `release-assets-<version>` artifact.
 
 ### Publishing a new release
 
 1. Switch to `main` and pull the latest changes.
-2. Update the root `VERSION` file. Commit and push the change.
+2. Update the root `VERSION.txt` file. Commit and push the change.
 3. Create and push a matching version tag.
 
    ```sh

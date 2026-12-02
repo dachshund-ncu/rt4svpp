@@ -54,9 +54,9 @@ jobs:
         with:
           pattern: rt4svpp-*
           path: build/release-input
-      - run: python3 packaging/release-assets.py "$VERSION" "$COMMIT" build/release-input build/release-output
+      - run: python3 packaging/release-assets.py "$RT4SVPP_VERSION" "$COMMIT" build/release-input build/release-output
         env:
-          VERSION: ${{ needs.version.outputs.version }}
+          RT4SVPP_VERSION: ${{ needs.version.outputs.version }}
           COMMIT: ${{ needs.version.outputs.commit }}
       - uses: actions/upload-artifact@v7
         with:
