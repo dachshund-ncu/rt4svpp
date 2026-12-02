@@ -9,6 +9,7 @@
 #include <QMenu>
 #include <QProcess>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTabBar>
 #include <QTest>
@@ -427,6 +428,163 @@ private slots:
         choose("Use *.fits as a dynamic pattern");
         QCOMPARE(session_history::read().front().inputType, InputType::Pattern);
         QCOMPARE(tree->topLevelItem(0)->text(1), QString("Dynamic pattern"));
+    }
+
+    void initialSpectrumGeometry_data()
+    {
+        QTest::addColumn<QSize>("windowSize");
+        QTest::addColumn<bool>("logarithmic");
+        QTest::newRow("compact-linear") << QSize(1024, 600) << false;
+        QTest::newRow("wide-logarithmic") << QSize(1440, 900) << true;
+    }
+
+    void initialSpectrumGeometry()
+    {
+        QFETCH(QSize, windowSize);
+        QFETCH(bool, logarithmic);
+        QSettings("NCU", "RT4SV++").setValue("DynamicSpectrum/logScale", logarithmic);
+        body window;
+        window.resize(windowSize);
+        QCoreApplication::processEvents();
+
+        const auto session = definition(QDir(fixtures_).absolutePath(), InputType::Files,
+                                        {earlyFixture.toStdString(), nextFixture.toStdString()});
+        auto* welcome = window.findChild<WelcomeWidget*>();
+        auto* view = window.dynspecWidget;
+        auto* map = view->heatMapPlot;
+        emit welcome->sessionRequested(session);
+
+        const auto checkViewport = [](QCustomPlot* plot) {
+            QVERIFY(plot->isVisible());
+            QCOMPARE(plot->viewport(), plot->rect());
+            QCOMPARE(plot->bufferDevicePixelRatio(), plot->devicePixelRatioF());
+            if (plot->axisRectCount())
+                QVERIFY2(plot->rect().contains(plot->axisRect()->rect()),
+                         qPrintable(plot->xAxis->label()));
+        };
+
+        // Grab before draining queued replots to exercise the first paint.
+        const auto firstMap = map->grab().toImage();
+        QVERIFY(!firstMap.isNull());
+        checkViewport(map);
+        QVERIFY(view->heatMap->dataRange().upper > view->heatMap->dataRange().lower);
+        QCOMPARE(view->heatMap->dataScaleType(),
+                 logarithmic ? QCPAxis::stLogarithmic : QCPAxis::stLinear);
+        QCoreApplication::processEvents();
+        QCOMPARE(firstMap, map->grab().toImage());
+        for (auto* plot : {view->colorbarWidget, view->spectrumPlot, view->lcsPlot})
+            checkViewport(plot);
+
+        const auto keyRange = map->xAxis->range();
+        const auto velocityRange = map->yAxis->range();
+        const auto colorRange = view->heatMap->dataRange();
+        window.display_single_spectrum();
+        auto* single = window.ssWidget->findChild<QCustomPlot*>();
+        QVERIFY(single);
+        single->grab();
+        checkViewport(single);
+        window.open_rms_section_slot();
+        for (auto* plot : {window.rms_sec_w->RmsVsTime, window.rms_sec_w->tsysVsTime,
+                           window.rms_sec_w->intVsTime}) {
+            plot->grab();
+            checkViewport(plot);
+        }
+        window.resize(windowSize + QSize(37, 43));
+        QCoreApplication::processEvents();
+        window.display_dynamic_spectrum();
+        const auto returnedMap = map->grab().toImage();
+        QVERIFY(!returnedMap.isNull());
+        checkViewport(map);
+        QVERIFY(map->xAxis->range() == keyRange);
+        QVERIFY(map->yAxis->range() == velocityRange);
+        QVERIFY(view->heatMap->dataRange() == colorRange);
+
+        // Model a screen change between buffer preparation and the next paint.
+        // The current frame must contain the map even when its buffers were invalidated.
+        QCoreApplication::processEvents();
+        const auto currentFrame = map->grab().toImage();
+        map->setBufferDevicePixelRatio(map->devicePixelRatioF() + 0.5);
+        QCOMPARE(map->grab().toImage(), currentFrame);
+        checkViewport(map);
+    }
+
+    void singleSpectrumActivation_data()
+    {
+        QTest::addColumn<QSize>("windowSize");
+        QTest::newRow("compact") << QSize(1024, 600);
+        QTest::newRow("wide") << QSize(1440, 900);
+    }
+
+    void singleSpectrumActivation()
+    {
+        QFETCH(QSize, windowSize);
+        body window;
+        window.resize(windowSize);
+        QCoreApplication::processEvents();
+
+        const auto session = definition(QDir(fixtures_).absolutePath(), InputType::Files,
+                                        {earlyFixture.toStdString(), nextFixture.toStdString()});
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(session);
+
+        auto* view = window.ssWidget;
+        auto* plot = view->SingleSpectrumWidget;
+        QSignalSpy replots(plot, &QCustomPlot::afterReplot);
+        emit window.dynspecWidget->addSpectrumRequested(0, Lhc);
+        emit window.dynspecWidget->addSpectrumRequested(1, Rhc);
+        QCoreApplication::processEvents();
+        QVERIFY(!view->isVisible());
+        QCOMPARE(replots.count(), 0);
+
+        window.display_single_spectrum();
+        QVERIFY(view->isVisible());
+        QCOMPARE(replots.count(), 1);
+        QCOMPARE(plot->viewport(), plot->rect());
+        QVERIFY(plot->rect().contains(plot->axisRect()->rect()));
+        QCOMPARE(plot->bufferDevicePixelRatio(), plot->devicePixelRatioF());
+        QCOMPARE(plot->graphCount(), 2);
+        QCOMPARE(plot->graph(0)->dataCount(), 2048);
+        QVERIFY(plot->graph(0)->name().endsWith("LHC"));
+        QVERIFY(plot->graph(1)->name().endsWith("RHC"));
+        for (int i = 0; i < 2; ++i)
+            QVERIFY(view->listOfObservations->item(i)->background().style() != Qt::NoBrush);
+        const auto firstFrame = plot->grab().toImage();
+        QCoreApplication::processEvents();
+        QCOMPARE(replots.count(), 1);
+        QCOMPARE(plot->grab().toImage(), firstFrame);
+
+        const QCPRange selectedVelocity(-10, 10);
+        const QCPRange selectedFlux(-1, 100);
+        plot->xAxis->setRange(selectedVelocity);
+        plot->yAxis->setRange(selectedFlux);
+        view->listOfObservations->setCurrentRow(0);
+        view->displayPlotOnSingleSpectrum->click();
+        view->displayPlotOnSingleSpectrum->click();
+        QCOMPARE(replots.count(), 1);
+        QCoreApplication::processEvents();
+        QCOMPARE(replots.count(), 2);
+        QCOMPARE(plot->graphCount(), 4);
+        QCOMPARE(plot->xAxis->range(), selectedVelocity);
+        QCOMPARE(plot->yAxis->range(), selectedFlux);
+
+        window.display_dynamic_spectrum();
+        window.display_single_spectrum();
+        QCOMPARE(replots.count(), 2);
+        QCOMPARE(plot->xAxis->range(), selectedVelocity);
+        QCOMPARE(plot->yAxis->range(), selectedFlux);
+        QCOMPARE(view->listOfObservations->currentRow(), 0);
+
+        window.display_dynamic_spectrum();
+        window.resize(windowSize + QSize(37, 43));
+        QCoreApplication::processEvents();
+        QCOMPARE(replots.count(), 2);
+        window.display_single_spectrum();
+        QCOMPARE(replots.count(), 3);
+        QCOMPARE(plot->viewport(), plot->rect());
+        QVERIFY(plot->rect().contains(plot->axisRect()->rect()));
+        QCOMPARE(plot->xAxis->range(), selectedVelocity);
+        QCOMPARE(plot->yAxis->range(), selectedFlux);
+        QCoreApplication::processEvents();
+        QCOMPARE(replots.count(), 3);
     }
 
     void themesAndScreenshots()

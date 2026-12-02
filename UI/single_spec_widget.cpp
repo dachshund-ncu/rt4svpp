@@ -12,6 +12,21 @@ class SingleSpectrumPlot final : public QCustomPlot
 public:
     using QCustomPlot::QCustomPlot;
 
+    void prepareForDisplay(bool contentChanged)
+    {
+        const bool geometryChanged = viewport() != rect();
+        const double ratio = devicePixelRatioF();
+        const bool scaleChanged = !qFuzzyCompare(ratio, bufferDevicePixelRatio());
+        if (geometryChanged)
+            setViewport(rect());
+        if (scaleChanged)
+            setBufferDevicePixelRatio(ratio);
+
+        // Consume any resize replot as part of the same activation refresh.
+        if (contentChanged || geometryChanged || scaleChanged || mReplotQueued)
+            replot(rpQueuedRefresh);
+    }
+
 protected:
     void wheelEvent(QWheelEvent* event) override
     {
@@ -59,7 +74,6 @@ single_spec_widget::single_spec_widget(spectral_container * dataTable)
     placeEverythingTogether();
     connectEv();
     setUpGraphs();
-    this->setGeometry(300,300, 1260, 720);
 }
 
 void single_spec_widget::setUpButtons()
@@ -152,10 +166,9 @@ void single_spec_widget::showEvent(QShowEvent* event)
         rescaleGraph(SingleSpectrumWidget);
         fitPending = false;
     }
-    if (refreshPending) {
-        refreshPending = false;
-        SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
-    }
+    const bool contentChanged = refreshPending;
+    refreshPending = false;
+    static_cast<SingleSpectrumPlot*>(SingleSpectrumWidget)->prepareForDisplay(contentChanged);
 }
 
 void single_spec_widget::styleSpectrum(QCPGraph* graph, std::size_t index) const

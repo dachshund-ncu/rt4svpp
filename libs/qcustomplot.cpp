@@ -15122,17 +15122,25 @@ void QCustomPlot::replot(QCustomPlot::RefreshPriority refreshPriority)
     if (!mReplotQueued)
     {
       mReplotQueued = true;
-      QTimer::singleShot(0, this, SLOT(replot()));
+      QTimer::singleShot(0, this, [this] {
+        if (mReplotQueued)
+          replot();
+      });
     }
     return;
   }
   
-  if (mReplotting) // incase signals loop back to replot slot
+  replotInternal(refreshPriority, false);
+}
+
+void QCustomPlot::replotInternal(QCustomPlot::RefreshPriority refreshPriority, bool duringPaint)
+{
+  if (mReplotting) // in case signals loop back to replot slot
     return;
   mReplotting = true;
   mReplotQueued = false;
   emit beforeReplot();
-  
+
 # if QT_VERSION < QT_VERSION_CHECK(4, 8, 0)
   QTime replotTimer;
   replotTimer.start();
@@ -15149,10 +15157,13 @@ void QCustomPlot::replot(QCustomPlot::RefreshPriority refreshPriority)
   foreach (QSharedPointer<QCPAbstractPaintBuffer> buffer, mPaintBuffers)
     buffer->setInvalidated(false);
   
-  if ((refreshPriority == rpRefreshHint && mPlottingHints.testFlag(QCP::phImmediateRefresh)) || refreshPriority==rpImmediateRefresh)
-    repaint();
-  else
-    update();
+  if (!duringPaint)
+  {
+    if ((refreshPriority == rpRefreshHint && mPlottingHints.testFlag(QCP::phImmediateRefresh)) || refreshPriority==rpImmediateRefresh)
+      repaint();
+    else
+      update();
+  }
   
 # if QT_VERSION < QT_VERSION_CHECK(4, 8, 0)
   mReplotTime = replotTimer.elapsed();
@@ -15470,7 +15481,9 @@ void QCustomPlot::paintEvent(QPaintEvent *event)
 {
   Q_UNUSED(event)
   
-  // detect if the device pixel ratio has changed (e.g. moving window between different DPI screens), and adapt buffers if necessary:
+  // Finish pending plot work before drawing the current frame. The paint event
+  // can arrive before the queued replot, including on the first exposure.
+  bool needsReplot = mReplotQueued;
 #ifdef QCP_DEVICEPIXELRATIO_SUPPORTED
 #  ifdef QCP_DEVICEPIXELRATIO_FLOAT
   double newDpr = devicePixelRatioF();
@@ -15480,10 +15493,11 @@ void QCustomPlot::paintEvent(QPaintEvent *event)
   if (!qFuzzyCompare(mBufferDevicePixelRatio, newDpr))
   {
     setBufferDevicePixelRatio(newDpr);
-    replot(QCustomPlot::rpQueuedRefresh);
-    return;
+    needsReplot = true;
   }
 #endif
+  if (needsReplot)
+    replotInternal(rpQueuedRefresh, true);
   
   QCPPainter painter(this);
   if (painter.isActive())

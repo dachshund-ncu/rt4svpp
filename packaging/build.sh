@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/dist"
-VERSION="${RT4SVPP_VERSION:-1.52}"
+VERSION="${RT4SVPP_VERSION:-1.53}"
 
 usage() {
   cat <<'HELP'

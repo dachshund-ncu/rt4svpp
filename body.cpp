@@ -374,7 +374,6 @@ void body::showView(QWidget* view)
             grid->addWidget(displayedView, 0, 0, 9, 6);
         else
             grid->addWidget(displayedView, 0, 1, 9, 5);
-        displayedView->show();
     }
 
     left_hand_list->setVisible(displayedView != welcome);
@@ -393,6 +392,8 @@ void body::showView(QWidget* view)
         tab = vbox_mainw::RmsSection;
     left_hand_list->setActiveView(tab);
     updateBar();
+    if (displayedView)
+        displayedView->show();
 }
 
 void body::createMenuEntries()

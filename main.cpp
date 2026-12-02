@@ -22,7 +22,7 @@
 #include "interface/cli.h"
 #include "interface/cli_runner.h"
 
-#define RT4SV_VERSION "1.52"
+#define RT4SV_VERSION "1.53"
 
 int main(int argc, char* argv[])
 {
