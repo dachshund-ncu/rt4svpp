@@ -44,6 +44,9 @@ void export_dynamic_spectrum_widget::setUpWidgets(const char* name)
     layout->setContentsMargins(20, 16, 20, 16);
     layout->setSpacing(12);
     layout->addWidget(heading);
+    auto* explanation=new QLabel(tr("The rectangular export requires identical native velocity grids for the selected epochs."),this);
+    explanation->setWordWrap(true);
+    layout->addWidget(explanation);
     layout->addLayout(form);
     layout->addLayout(buttons);
 }

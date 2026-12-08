@@ -71,7 +71,7 @@ protected:
             return;
         }
         const int first = vbox_mainw::DynamicSpectrum;
-        const int last = vbox_mainw::RmsSection;
+        const int last = vbox_mainw::LightCurve;
         const int current = currentIndex();
         const int next = current == vbox_mainw::NoView
             ? (key == Qt::Key_Down ? first : last)
@@ -94,7 +94,7 @@ vbox_mainw::vbox_mainw(QWidget* parent)
     tabs->setIconSize(QSize(25, 25));
     tabs->setFocusPolicy(Qt::TabFocus);
 
-    const QString names[] = {tr("Dynamic spectrum"), tr("Single spectrum"), tr("RMS section")};
+    const QString names[] = {tr("Dynamic spectrum"), tr("Single spectrum"), tr("RMS section"), tr("Light curve")};
     for (const auto& name : names) {
         const int index = tabs->addTab(QString());
         tabs->setAccessibleTabName(index, name);
@@ -142,5 +142,6 @@ void vbox_mainw::darthMode(bool enabled)
     tabs->setTabIcon(DynamicSpectrum, actionIcon("grid-3x3", enabled, accent));
     tabs->setTabIcon(SingleSpectrum, actionIcon("chart-line", enabled, accent));
     tabs->setTabIcon(RmsSection, actionIcon("chart-scatter", enabled, accent));
+    tabs->setTabIcon(LightCurve, actionIcon("chart-no-axes-combined", enabled, accent));
     quitButton->setIcon(actionIcon("log-out", enabled));
 }

@@ -26,6 +26,8 @@ DISTFILES += VERSION.txt rt4sv_version.h.in tests/update_tests.pro tests/test_up
 QTPLUGIN += svg
 
 SOURCES += \
+    UI/time_series_widget.cpp \
+    data/time_series_analysis.cpp \
     UI/varcoefscalcwidget.cpp \
     body.cpp \
     data/calibration.cpp \
@@ -49,7 +51,10 @@ SOURCES += \
     UI/export_dynamic_spectrum_widget.cpp \
     UI/calsection.cpp \
     UI/heat_map_widget.cpp \
+    UI/scientific_color_map.cpp \
     UI/single_spec_widget.cpp \
+    UI/light_curve_widget.cpp \
+    UI/export_destination.cpp \
     UI/rms_sec_widget.cpp \
     UI/rms_selector.cpp \
     data/extractlcs.cpp \
@@ -63,11 +68,16 @@ SOURCES += \
     UI/action_icon.cpp
 
 HEADERS += \
+    UI/light_curve_plot.h \
+    UI/time_series_widget.h \
+    data/time_series_analysis.h \
+    data/velocity_grid.h \
     UI/custom_ui_elements.h \
     UI/varcoefscalcwidget.h \
     body.h \
     data/export_table.h \
     data/observation.h \
+    data/spectral_storage.h \
     data/observation_flags.h \
     data/observation_io.h \
     data/spectral_analysis.h \
@@ -78,7 +88,10 @@ HEADERS += \
     UI/export_dynamic_spectrum_widget.h \
     UI/calsection.h \
     UI/heat_map_widget.h \
+    UI/scientific_color_map.h \
     UI/single_spec_widget.h \
+    UI/light_curve_widget.h \
+    UI/export_destination.h \
     UI/rms_sec_widget.h \
     UI/rms_selector.h \
     UI/contentviewer.h \
@@ -129,4 +142,16 @@ contains(CONFIG, session_tests) {
     QT += testlib
     SOURCES -= main.cpp
     SOURCES += tests/test_sessions.cpp
+}
+
+contains(CONFIG, modernization_benchmark) {
+    TARGET = modernization-benchmark
+    SOURCES -= main.cpp
+    SOURCES += tests/modernization_benchmark.cpp
+}
+
+contains(CONFIG, modernization_session_benchmark) {
+    TARGET = modernization-session-benchmark
+    SOURCES -= main.cpp
+    SOURCES += tests/modernization_session_benchmark.cpp
 }

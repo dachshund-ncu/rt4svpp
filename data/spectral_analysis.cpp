@@ -120,14 +120,32 @@ void validateObservation(const Observation& observation)
 
     const auto& velocity = observation.velocityKmPerSecond;
     const bool ascending = velocity.front() < velocity.back();
+    const auto firstSpacing = std::abs(velocity[1]-velocity[0]);
+    double previousEdge = velocity[0] + (ascending ? -firstSpacing : firstSpacing)/2;
+    if (!std::isfinite(previousEdge))
+        throw std::invalid_argument("Invalid spectral bin endpoint.");
     for (std::size_t channel = 0; channel < count; ++channel) {
         if (observation.channels[channel] != channel + 1 ||
             (channel > 0 && (ascending ? velocity[channel] <= velocity[channel - 1]
                                        : velocity[channel] >= velocity[channel - 1])))
             throw std::invalid_argument("Observation axes must have ordered, distinct channel centres.");
+        if (channel > 0) {
+            const double low = std::min(velocity[channel-1],velocity[channel]);
+            const double high = std::max(velocity[channel-1],velocity[channel]);
+            const double edge = low+(high-low)/2;
+            if (!std::isfinite(edge) || (ascending ? edge<=previousEdge : edge>=previousEdge))
+                throw std::invalid_argument("Invalid or overlapping native spectral bin edges.");
+            previousEdge = edge;
+        }
     }
+    const auto lastSpacing = std::abs(velocity[count-1]-velocity[count-2]);
+    const double lastEdge = velocity[count-1]+(ascending ? lastSpacing : -lastSpacing)/2;
+    if (!std::isfinite(lastEdge) || (ascending ? lastEdge<=previousEdge : lastEdge>=previousEdge))
+        throw std::invalid_argument("Invalid spectral bin endpoint.");
     for (const auto& flux : observation.flux) {
-        if (flux.size() != count || !finite(flux))
+        if (flux.size() != count || !flux.visit([](const auto& row) {
+                return std::none_of(row.begin(),row.end(),[](auto value){return std::isinf(value);});
+            }))
             throw std::invalid_argument("Invalid polarization samples or incompatible observation dimensions.");
     }
     if (!finite(observation.rms) ||
@@ -145,25 +163,37 @@ void validateObservation(const Observation& observation)
         throw std::invalid_argument("Invalid observation metadata.");
 }
 
-double rms(const std::vector<double>& flux, const RmsWindows& windows)
+bool hasMissingSamples(const Observation& observation)
 {
-    double sum = 0.;
-    for (std::size_t window = 0; window < 4; window += 2) {
-        for (int channel = windows[window] - 1; channel < windows[window + 1]; ++channel)
-            sum += flux[channel] * flux[channel];
-    }
-    const int count = (windows[1] - windows[0] + 1) + (windows[3] - windows[2] + 1);
-    if (std::isfinite(sum))
-        return std::sqrt(sum / (count - 1));
+    return std::any_of(observation.flux.begin(),observation.flux.end(),[](const auto& samples) {
+        return samples.visit([](const auto& row) {
+            return std::any_of(row.begin(),row.end(),[](auto value){return !std::isfinite(value);});
+        });
+    });
+}
 
-    // Scale before accumulating when a finite sample squared exceeds double.
-    double scaledNorm = 0.;
-    const auto scale = std::sqrt(static_cast<double>(count - 1));
-    for (std::size_t window = 0; window < 4; window += 2) {
-        for (int channel = windows[window] - 1; channel < windows[window + 1]; ++channel)
-            scaledNorm = std::hypot(scaledNorm, flux[channel] / scale);
-    }
-    return scaledNorm;
+double rms(const SampleRow& samples, const RmsWindows& windows)
+{
+    return samples.visit([&](const auto& row) {
+        const auto valueAt = [&](int channel) { return static_cast<double>(row[channel]); };
+        double sum = 0.;
+        for (std::size_t window = 0; window < 4; window += 2) {
+            for (int channel = windows[window] - 1; channel < windows[window + 1]; ++channel)
+                sum += valueAt(channel) * valueAt(channel);
+        }
+        const int count = (windows[1] - windows[0] + 1) + (windows[3] - windows[2] + 1);
+        if (std::isfinite(sum))
+            return std::sqrt(sum / (count - 1));
+
+        // Scale before accumulating when a finite sample squared exceeds double.
+        double scaledNorm = 0.;
+        const auto scale = std::sqrt(static_cast<double>(count - 1));
+        for (std::size_t window = 0; window < 4; window += 2) {
+            for (int channel = windows[window] - 1; channel < windows[window + 1]; ++channel)
+                scaledNorm = std::hypot(scaledNorm, valueAt(channel) / scale);
+        }
+        return scaledNorm;
+    });
 }
 
 double mean(const std::vector<double>& flux, int first, int last)
@@ -173,7 +203,15 @@ double mean(const std::vector<double>& flux, int first, int last)
     return std::accumulate(flux.begin() + (first - 1), flux.begin() + last, 0.) / (last - first + 1);
 }
 
-double integrate(const std::vector<double>& axis, const std::vector<double>& flux, int first, int last)
+double mean(const SampleRow& flux, int first, int last)
+{
+    return flux.visit([&](const auto& row) {
+        if (first == last) return static_cast<double>(row[first - 1]);
+        return std::accumulate(row.begin() + first - 1, row.begin() + last, 0.0) / (last - first + 1);
+    });
+}
+
+double integrate(const std::vector<double>& axis, const SampleRow& flux, int first, int last)
 {
     if (axis.size() != flux.size())
         throw std::invalid_argument("Spectrum and velocity axis have different channel counts.");
@@ -204,13 +242,15 @@ double integrationNoise(const std::vector<double>& axis, double rms, int first, 
 void deriveStokes(Observation& observation)
 {
     const auto count = observation.flux[Lhc].size();
-    observation.flux[StokesI].resize(count);
-    observation.flux[StokesV].resize(count);
+    auto& intensity = observation.flux[StokesI].writable();
+    auto& circular = observation.flux[StokesV].writable();
+    intensity.resize(count);
+    circular.resize(count);
     for (std::size_t channel = 0; channel < count; ++channel) {
         const double left = observation.flux[Lhc][channel];
         const double right = observation.flux[Rhc][channel];
-        observation.flux[StokesI][channel] = (left + right) / 2.;
-        observation.flux[StokesV][channel] = (right - left) / 2.;
+        intensity[channel] = (left + right) / 2.;
+        circular[channel] = (right - left) / 2.;
     }
     observation.fitsStokesEdited = false;
 }
@@ -245,8 +285,10 @@ TimeAverage averageOverTime(const std::vector<Observation>& observations, int fi
         double sumSquares = 0.;
         for (int epoch = first; epoch < last; ++epoch) {
             const auto& observation = observations[epoch];
-            for (std::size_t channel = 0; channel < count; ++channel)
-                flux[channel] += observation.flux[pol][channel];
+            observation.flux[pol].visit([&](const auto& row) {
+                for (std::size_t channel = 0; channel < count; ++channel)
+                    flux[channel] += static_cast<double>(row[channel]);
+            });
             sumSquares += observation.rms[pol] * observation.rms[pol];
         }
         for (auto& sample : flux)

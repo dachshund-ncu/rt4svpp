@@ -11,6 +11,8 @@ SelectionKind selectionKind(const std::filesystem::path& path);
 std::vector<std::filesystem::path> resolveInputs(
     const std::vector<std::filesystem::path>& selection,
     SelectionKind kind = SelectionKind::Automatic);
+// Parallel reads are permitted only with a reentrant CFITSIO runtime.
+bool supportsParallelReads();
 Observation read(const std::filesystem::path& path);
 void write(Observation& observation);
 

@@ -18,11 +18,15 @@
 #include "UI/calsection.h"
 #include "UI/heat_map_widget.h"
 #include "UI/single_spec_widget.h"
+#include "UI/light_curve_widget.h"
 #include "UI/rms_sec_widget.h"
 #include "UI/varcoefscalcwidget.h"
 #include "UI/rms_selector.h"
 #include "UI/custom_ui_elements.h"
 #include <QRect>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QListWidget>
 #include "UI/welcome_widget.h"
 
 using namespace std;
@@ -43,11 +47,11 @@ public:
     // NEW STUFF
     // ------------------------------
     vbox_mainw * left_hand_list = new vbox_mainw(this);
-    integrate_widget * intWidget = new integrate_widget(this, "Integrate (channels)", "Integrate");
-    integrate_widget * averOverVelocityWidget = new integrate_widget(this, "Aver Over Velocity (channels)", "Aver over velocity");
+    integrate_widget * intWidget = new integrate_widget(this, "Integrate (matching grids, channels)", "Integrate");
+    integrate_widget * averOverVelocityWidget = new integrate_widget(this, "Averaging Over Velocity", "Aver over velocity");
     integrate_widget * averOverTimeWidget = new integrate_widget(this, "Aver over Time (epochs)", "Aver over time");
-    integrate_widget * normalizationSelector = new integrate_widget(this, "Normalization channels", "Normalization");
-    integrate_widget * lcsExtractorWidget = new integrate_widget(this, "Extraction channels", "Extract LC");
+    integrate_widget * normalizationSelector = new integrate_widget(this, "Normalization (local channels)", "Normalization");
+    integrate_widget * lcsExtractorWidget = new integrate_widget(this, "Peak extraction (matching grids)", "Extract LC");
     varCoefsCalcWidget * SpectralIndexWidget = new varCoefsCalcWidget(this, "Variability coefficients (epochs)", "Var. coeffs");
     export_dynamic_spectrum_widget * exDynspWidget = new export_dynamic_spectrum_widget(this, "Export Dynamic Spectrum");
     calsection * calibrateWidget = new calsection(this, "Calibrate");
@@ -58,7 +62,14 @@ public:
     // -- do single spectrum --
     single_spec_widget * ssWidget = new single_spec_widget(&dataTable);
     // -- do RMS section --
+    light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable);
     Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable);
+    QComboBox* aovMode = nullptr;
+    QSpinBox* aovReference = nullptr;
+    QLineEdit* aovLower = nullptr;
+    QLineEdit* aovUpper = nullptr;
+    QLabel* aovReferenceLabel = nullptr;
+    QListWidget* aovIntervals = nullptr;
     // -- menu --
     rms_selector * selectorOfRMS = new rms_selector(this);
     // END OF NEW STUFF
@@ -91,7 +102,9 @@ public:
     QMenu * advancedM = new QMenu(tr("&Advanced"));
     QMenu * dynSpecM = new QMenu(tr("&Dynamic spectrum"));
     QMenu * singSpecM = new QMenu(tr("&Single spectrum"));
+    QMenu* lightCurveM = new QMenu(tr("&Light curve"));
     QMenu * rmsSecM = new QMenu(tr("&RMS section"));
+    QMenu * helpM = new QMenu(tr("&Help"));
     // actions
     // FILE
     QAction * loadAVRFile = new QAction(filesM);
@@ -101,6 +114,7 @@ public:
     // ADVANCED
     QAction * openDynamicSpectrumA = new QAction(advancedM);
     QAction * openSingleSpectrumA = new QAction(advancedM);
+    QAction * openLightCurveA = new QAction(advancedM);
     QAction * openRmsSectionA = new QAction(advancedM);
     QAction * openIntegrationA = new QAction(advancedM);
     QAction * openAverOverVelA = new QAction(advancedM);
@@ -158,6 +172,16 @@ public:
     // -------------------------------------
 
 private:
+    struct AovInterval {
+        double lower, upper;
+        int reference = 0, first = 0, last = 0;
+    };
+    std::vector<AovInterval> pendingAovIntervals;
+    AovInterval currentAovInterval() const;
+    std::vector<spectral_container::VelocityAverage> aovResults() const;
+    void setupAovForm();
+    void updateAovReference();
+
     void createMenuEntries();
     void updateBar();
     void makeActions();
@@ -234,6 +258,7 @@ private:
     void showAbout();
     WelcomeWidget* welcome = nullptr;
     QAction* backToWelcome = nullptr;
+    QAction* closeSessionAction = nullptr;
     QWidget* displayedView = nullptr;
     QWidget* resumableView = nullptr;
     std::optional<Session> currentSession;
@@ -241,6 +266,7 @@ private:
     bool loading = false;
     QString sessionDirectory() const;
     void showWelcome();
+    void closeSession();
     void openObservationList();
     void openDirectoryPattern();
     void showView(QWidget* view);
@@ -250,7 +276,8 @@ private:
     void refreshLoadedDataset();
     bool runLoading(
         const std::function<void(
-            const spectral_container::ProgressCallback&
+            const spectral_container::ProgressCallback&,
+            const spectral_container::CancelCallback&
         )>& loader
     );
     

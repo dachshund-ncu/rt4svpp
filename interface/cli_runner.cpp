@@ -78,10 +78,41 @@ std::vector<CliOptions::Range> prepareRanges(
     return resolved;
 }
 
+// The GUI restoration path borrows a staged dataset with desktop settings.
+// Restore all four settings on success, write failure or cancellation.
+class BatchExportSettings {
+public:
+    BatchExportSettings(spectral_container& data, const CliOptions& options)
+        : data_(data), format_(data.getExportFormat()), separator_(data.getCsvSeparator()),
+          iso_(data.includesIsoTime()), velocity_(data.includesVelocityInfo())
+    {
+        using Format = spectral_container::ExportFormat;
+        data_.setExportFormat(options.exportFormat == "csv" ? Format::Csv :
+                              options.exportFormat == "txt" ? Format::Text : Format::Legacy,
+                              options.csvSeparator());
+        data_.setIncludeIsoTime(options.includeIsoTime);
+        data_.setIncludeVelocityInfo(options.includeVelocityInfo);
+    }
+
+    ~BatchExportSettings()
+    {
+        data_.setExportFormat(format_, separator_);
+        data_.setIncludeIsoTime(iso_);
+        data_.setIncludeVelocityInfo(velocity_);
+    }
+
+private:
+    spectral_container& data_;
+    spectral_container::ExportFormat format_;
+    char separator_;
+    bool iso_, velocity_;
+};
+
 } // namespace
 
-void CliRunner::process(spectral_container& data, const CliOptions& options, std::ostream& output)
+void CliRunner::process(spectral_container& data, const CliOptions& options, std::ostream& output, const std::function<void()>& checkpoint)
 {
+    options.validateExportOptions();
     const auto nEpochs = data.size();
     const auto nChannels = data.commonChannelCount();
     // Resolve ALL and validate every requested range.
@@ -101,8 +132,11 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
     for (const auto& [first, last] : aotRanges)
         data.validateCommonGrid(first, last);
 
+    const BatchExportSettings settings(data, options);
+
     // Average over velocity (channels).
     for (const auto& [first, last] : aovRanges) {
+        if (checkpoint) checkpoint();
 
         output << "AOV: channels "
                   << first << " -> " << last << '\n';
@@ -110,7 +144,7 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
         data.averageOverVelocity4Pols(
             first,
             last,
-            false
+            data.includesIsoTime()
         );
 
         output << "Output: "
@@ -121,6 +155,7 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
 
     // Average over time (epochs).
     for (const auto& [first, last] : aotRanges) {
+        if (checkpoint) checkpoint();
 
         output << "AOT: epochs "
                   << first << " -> " << last << '\n';

@@ -5,6 +5,8 @@
 #include <fitsio.h>
 
 #include <algorithm>
+#include <thread>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -104,6 +106,143 @@ void alterFits(const fs::path& path, long rows, double velocity, const char* dat
     checkFitsStatus(status ? status : closeStatus);
 }
 
+void setUnitCards(const fs::path& path, const char* left, const char* right, const char* fallback)
+{
+    fitsfile* fits = nullptr;
+    int status = 0;
+    fits_open_diskfile(&fits, path.u8string().c_str(), READWRITE, &status);
+    checkFitsStatus(status);
+    fits_movabs_hdu(fits, 2, nullptr, &status);
+    if (left)
+        fits_update_key(fits, TSTRING, "TUNIT1", const_cast<char*>(left), nullptr, &status);
+    if (right)
+        fits_update_key(fits, TSTRING, "TUNIT2", const_cast<char*>(right), nullptr, &status);
+    if (fallback)
+        fits_update_key(fits, TSTRING, "BUNIT", const_cast<char*>(fallback), nullptr, &status);
+    int closeStatus = 0;
+    fits_close_file(fits, &closeStatus);
+    checkFitsStatus(status ? status : closeStatus);
+}
+
+void testUnits(const fs::path& root, const fs::path& original)
+{
+    const auto dir = root / "units";
+    fs::create_directory(dir);
+    auto fixture = [&](const char* name, const char* left, const char* right, const char* fallback = nullptr) {
+        const auto path = dir / name;
+        fs::copy_file(original, path);
+        setUnitCards(path, left, right, fallback);
+        return path.u8string();
+    };
+    const auto kelvin = fixture("kelvin.fits", "K", "K");
+    const auto jy = fixture("jy.fits", "Jy", "Jy");
+    const auto fallback = fixture("fallback.fits", " ", nullptr, "K");
+    const auto conflicting = fixture("conflicting.fits", "K", "Jy");
+    const auto partial = fixture("partial.fits", "K", nullptr);
+    spectral_container data;
+    data.setLoadConfiguration({4,1});
+    data.load({original.u8string()});
+    require(data.intensityUnit().empty(), "Undeclared unit inferred");
+    const auto reference = data.observation(0);
+    data.load({kelvin, fallback}, dir, "flagged_obs.dat", observation_io::SelectionKind::Automatic);
+    require(data.intensityUnit() == "K", "FITS K or fallback lost");
+    require(data.observation(0).flux == reference.flux && data.observation(0).rms == reference.rms,
+            "Unit declaration changed scientific data");
+    data.setExportFormat(spectral_container::ExportFormat::Csv, ';');
+    data.averageOverVelocity4Pols(100, 110, true);
+    require(readFile(data.getAverOverVelFileName(100,110)).find("I (K);I_error (K)") != std::string::npos,
+            "AOV units missing");
+    data.integrate4Pols(100, 110, true);
+    require(readFile(data.getIntegrationFileName(100,110)).find("I (K km/s)") != std::string::npos,
+            "Integration units missing");
+    data.setExportFormat(spectral_container::ExportFormat::Text, ',');
+    data.saveSpectrum(1);
+    require(readFile(data.getFileNameForAsciiSave(1)).find("# Intensity unit: K") != std::string::npos,
+            "Spectrum unit missing");
+    expectError([&] { data.load({kelvin, jy}); }, "Incompatible intensity units");
+    expectError([&] { data.load({kelvin, original.u8string()}); }, "Incompatible intensity units");
+    expectError([&] { data.load({conflicting}); }, "Incompatible polarization intensity units");
+    expectError([&] { data.load({partial}); }, "Incompatible polarization intensity units");
+    require(data.intensityUnit() == "K" && data.size() == 2, "Failed load replaced active data");
+    data.load({jy});
+    require(data.intensityUnit() == "Jy" && data.observation(0).flux == reference.flux, "Jy data changed");
+}
+
+void testPrecisionStorage(const fs::path& root, const fs::path& original)
+{
+    const auto compact = observation_io::read(original);
+    require(compact.flux[Lhc].compact() && compact.flux[Rhc].compact() &&
+            !compact.flux[StokesI].compact() && !compact.flux[StokesV].compact(),
+            "Native E storage policy failed");
+    require(compact.flux[Lhc].storageBytes() == 2048 * sizeof(float),
+            "Native E samples are not compact");
+    auto shifted = compact;
+    shifted.flux[Lhc].writable()[100] += 1e-12;
+    require(!shifted.flux[Lhc].compact() && shifted.flux[Lhc][100] != compact.flux[Lhc][100],
+            "Edit did not promote precision");
+    const auto wide = root / "wide-precision.fits";
+    fs::copy_file(original, wide);
+    fitsfile* handle = nullptr;
+    int status = 0;
+    fits_open_diskfile(&handle, wide.u8string().c_str(), READWRITE, &status);
+    checkFitsStatus(status);
+    fits_movabs_hdu(handle, 2, nullptr, &status);
+    // Replace Pol 1 with a native D column, retaining all metadata.
+    std::vector<double> samples(2048);
+    fits_read_col(handle, TDOUBLE, 1, 1, 1, 2048, nullptr, samples.data(), nullptr, &status);
+    samples[100] += 1e-9;
+    fits_delete_col(handle, 1, &status);
+    fits_insert_col(handle, 1, const_cast<char*>("Pol 1"), const_cast<char*>("D"), &status);
+    fits_write_col(handle, TDOUBLE, 1, 1, 1, 2048, samples.data(), &status);
+    int closeStatus = 0;
+    fits_close_file(handle, &closeStatus);
+    checkFitsStatus(status ? status : closeStatus);
+    const auto precise = observation_io::read(wide);
+    require(!precise.flux[Lhc].compact() && precise.flux[Lhc][1947] == samples[100],
+            "Native Float64 lost precision");
+    const auto scaled = root / "scaled-precision.fits";
+    fs::copy_file(original, scaled);
+    status = 0;
+    fits_open_diskfile(&handle, scaled.u8string().c_str(), READWRITE, &status);
+    checkFitsStatus(status);
+    fits_movabs_hdu(handle, 2, nullptr, &status);
+    double scale = 1.000000001;
+    fits_update_key(handle, TDOUBLE, "TSCAL1", &scale, nullptr, &status);
+    closeStatus = 0;
+    fits_close_file(handle, &closeStatus);
+    checkFitsStatus(status ? status : closeStatus);
+    const auto physical = observation_io::read(scaled);
+    require(!physical.flux[Lhc].compact() && physical.flux[Lhc][100] == compact.flux[Lhc][100]*scale,
+            "Scaled E physical values lost precision");
+    spectral_container data;
+    data.load({original.u8string(), wide.u8string(), scaled.u8string()});
+    require(&data.observation(0).channels.values() == &data.observation(1).channels.values() &&
+            &data.observation(0).velocityKmPerSecond.values() == &data.observation(1).velocityKmPerSecond.values(),
+            "Exact grids are not shared");
+}
+
+void testSnapshotExports(const fs::path& root, const fs::path& original)
+{
+    const auto dir = root / "snapshot-exports";
+    fs::create_directory(dir);
+    spectral_container data;
+    data.load({original.u8string()}, dir, "flagged_obs.dat", observation_io::SelectionKind::Automatic);
+    data.setExportFormat(spectral_container::ExportFormat::Csv, ';');
+    const auto capture = data.averageOverVelocity(100, 110);
+    data.averageOverVelocity4Pols(100, 110, true);
+    const auto automatic = readFile(data.getAverOverVelFileName(100, 110));
+    const auto custom = (dir / "custom.csv").u8string();
+    data.exportVelocityAverage(capture, true, custom);
+    require(readFile(custom) == automatic, "Explicit destination changed export data");
+    data.rotate(1);
+    data.exportVelocityAverage(capture, true, custom);
+    require(readFile(custom) == automatic, "Collected result changed after edit");
+    const auto spectrum = (dir / "custom-spectrum.csv").u8string();
+    data.averOverTime4Pols(1, 1, spectrum);
+    require(fs::exists(spectrum) && !fs::exists(data.getAverOverTimeFileName(1, 1)),
+            "Export ignored explicit path");
+}
+
 void makeMissingFitsSample(const fs::path& path)
 {
     fitsfile* fits = nullptr;
@@ -111,7 +250,7 @@ void makeMissingFitsSample(const fs::path& path)
     fits_open_diskfile(&fits, path.u8string().c_str(), READWRITE, &status);
     checkFitsStatus(status);
     fits_movabs_hdu(fits, 2, nullptr, &status);
-    fits_write_col_null(fits, 1, 100, 1, 1, &status);
+    fits_write_col_null(fits, 1, 149, 1, 1, &status);
     int closeStatus = 0;
     fits_close_file(fits, &closeStatus);
     checkFitsStatus(status ? status : closeStatus);
@@ -400,6 +539,168 @@ void testCalibration(const fs::path& root)
     require(data.hasEdits() && readFile(avr) == bytes, "A failed staged AVR write changed the original file");
 }
 
+void compareRecords(const Observation& a, const Observation& b)
+{
+    require(a.absolutePath == b.absolutePath && a.filename == b.filename &&
+            a.fileTime == b.fileTime && a.fileSize == b.fileSize && a.format == b.format &&
+            a.properties() == b.properties() && a.jd == b.jd && a.mjd == b.mjd &&
+            a.decimalYear == b.decimalYear && a.dateTime == b.dateTime &&
+            a.intensityUnit == b.intensityUnit &&
+            a.systemTemperature == b.systemTemperature && a.azimuth == b.azimuth &&
+            a.elevation == b.elevation && a.zenithDistance == b.zenithDistance &&
+            a.restFrequencyMHz == b.restFrequencyMHz && a.bandwidthMHz == b.bandwidthMHz &&
+            a.systemicVelocityKmPerSecond == b.systemicVelocityKmPerSecond &&
+            a.equinox == b.equinox && a.frequencyBeginMHz == b.frequencyBeginMHz &&
+            a.frequencyEndMHz == b.frequencyEndMHz &&
+            a.dopplerSunKmPerSecond == b.dopplerSunKmPerSecond &&
+            a.dopplerObserverKmPerSecond == b.dopplerObserverKmPerSecond &&
+            a.dopplerTotalKmPerSecond == b.dopplerTotalKmPerSecond &&
+            a.channels == b.channels && a.velocityKmPerSecond == b.velocityKmPerSecond &&
+            a.flux == b.flux && a.rms == b.rms && a.normalization == b.normalization,
+            "Parallel decode changed scientific record or ordering");
+    for (std::size_t pol = 0; pol < polarizationCount; ++pol)
+        require(a.flux[pol].compact() == b.flux[pol].compact(), "Parallel storage precision changed");
+}
+
+void testLegacyNumericKeywords(const fs::path& root, const fs::path& original)
+{
+    const auto path = root/"numeric-keywords.fits";
+    fs::copy_file(original,path);
+    fitsfile* file = nullptr;
+    int status = 0;
+    fits_open_diskfile(&file,path.u8string().c_str(),READWRITE,&status);
+    checkFitsStatus(status);
+    fits_movabs_hdu(file,2,nullptr,&status);
+    int source = 123456789;
+    double molecule = 12.345678912;
+    char velocity[] = "-3.125";
+    fits_update_key(file,TINT,"OBJECT",&source,nullptr,&status);
+    fits_update_key(file,TDOUBLE,"MOLECULE",&molecule,nullptr,&status);
+    fits_update_key(file,TSTRING,"VSYS",velocity,nullptr,&status);
+    int closeStatus = 0;
+    fits_close_file(file,&closeStatus);
+    checkFitsStatus(status ? status : closeStatus);
+    const auto record = observation_io::read(path);
+    // Reference values measured against the unchanged CCfits reader.
+    require(record.source == "123456789" && record.molecule == "12.3457" &&
+            record.systemicVelocityKmPerSecond == -3.125,
+            "Legacy FITS keyword conversion changed");
+}
+
+void testParallelLoading(const fs::path& root, const fs::path& early, const fs::path& late)
+{
+    const auto avr = root / "parallel.avr";
+    makeAvr(avr);
+    const auto flags = root / "parallel.flags";
+    writeFile(flags, "tied.fits\n");
+    const std::vector<fs::path> profiles{late, early, root/"wide-precision.fits", root/"scaled-precision.fits",
+        root/"short.fits", root/"shifted.fits", avr, root/"tied.fits"};
+    std::vector<std::string> inputs;
+    for (int repeat = 0; repeat < 12; ++repeat)
+        for (const auto& path : profiles) inputs.push_back(path.u8string());
+    spectral_container sequential, parallel;
+    sequential.setLoadConfiguration({1,1});
+    parallel.setLoadConfiguration({4,3});
+    auto run = [&](spectral_container& data, spectral_container::ProgressCallback progress) {
+        data.load(inputs, root, flags.u8string(), observation_io::SelectionKind::Files, progress);
+    };
+    run(sequential, spectral_container::ProgressCallback{});
+    std::size_t last = 0;
+    const auto coordinator = std::this_thread::get_id();
+    run(parallel, [&](std::size_t done, std::size_t total) {
+        require(std::this_thread::get_id() == coordinator, "Progress ran on a decoder thread");
+        require(total == inputs.size() && done >= last && done <= total, "Nonmonotonic progress");
+        last = done;
+    });
+    require(last == inputs.size() && parallel.size() == sequential.size() &&
+        parallel.commonChannelCount() == 64 && parallel.rmsWindows() == sequential.rmsWindows(),
+        "Parallel membership or RMS windows changed");
+    if (observation_io::supportsParallelReads() && std::thread::hardware_concurrency() >= 2)
+        require(parallel.lastLoadMetrics().workers >= 2, "Reentrant runtime did not use multiple workers");
+    else
+        require(parallel.lastLoadMetrics().workers == 1, "Unsafe runtime did not fall back");
+    for (std::size_t i = 0; i < parallel.size(); ++i) {
+        compareRecords(sequential.observation(i), parallel.observation(i));
+        for (std::size_t j = 0; j < i; ++j) {
+            const auto& a = parallel.observation(i);
+            const auto& b = parallel.observation(j);
+            if (a.velocityKmPerSecond == b.velocityKmPerSecond)
+                require(&a.velocityKmPerSecond.values() == &b.velocityKmPerSecond.values(),
+                        "Worker axes were not deduplicated");
+        }
+    }
+
+    // Same-grid scientific exports use the unchanged algorithms and exact rows.
+    inputs.clear();
+    for (int i = 0; i < 20; ++i) inputs.push_back((i%2 ? early : late).u8string());
+    const auto aDir = root/"sequential-exports", bDir = root/"parallel-exports";
+    fs::create_directory(aDir); fs::create_directory(bDir);
+    auto exportAll = [&](spectral_container& data, const fs::path& dir) {
+        data.load(inputs, dir, flags.u8string(), observation_io::SelectionKind::Files);
+        data.setExportFormat(spectral_container::ExportFormat::Csv, ';');
+        data.averageOverVelocity4Pols(100,110,true);
+        data.averOverTime4Pols(1,20);
+        data.integrate4Pols(100,110,true);
+        data.spectralIndex4Pol(1,20,.1);
+        data.saveDynamicSpectrumToFile(1,20,100,110,true);
+    };
+    exportAll(sequential,aDir); exportAll(parallel,bDir);
+    for (const auto& file : fs::directory_iterator(aDir))
+        require(readFile(file.path()) == readFile(bDir/file.path().filename()), "Parallel export differs");
+    const auto prior = parallel.observation(0);
+    const auto priorSize = parallel.size();
+    // Earlier input failure wins even if a later worker fails first.
+    const auto missing = root/"missing.fits";
+    const auto bad = root/"bad.fits";
+    inputs.assign(64, early.u8string());
+    inputs[7] = missing.u8string();
+    inputs[9] = bad.u8string();
+    parallel.setLoadConfiguration({4,2});
+    for (int i = 0; i < 4; ++i)
+        expectError([&] { parallel.load(inputs,root,flags.u8string(),observation_io::SelectionKind::Files); }, missing.u8string());
+    require(parallel.size() == priorSize, "Failed parallel load published partial records");
+    compareRecords(prior, parallel.observation(0));
+
+    auto resourceCount = [](const fs::path& path) {
+        if (!fs::is_directory(path)) return std::size_t{0};
+        return static_cast<std::size_t>(std::distance(fs::directory_iterator(path), fs::directory_iterator{}));
+    };
+    const auto fds = resourceCount("/proc/self/fd"), threads = resourceCount("/proc/self/task");
+    inputs.assign(1024,early.u8string());
+    bool cancelled = false;
+    last = 0;
+    const auto start = std::chrono::steady_clock::now();
+    expectError([&] {
+        parallel.load(inputs,root,flags.u8string(),observation_io::SelectionKind::Files,
+            [&](std::size_t done, std::size_t total) {
+                require(done >= last && done < total, "Cancelled load reported completion");
+                last = done;
+                if (done > 0) cancelled = true;
+            }, [&] { return cancelled; });
+    }, "cancelled");
+    require(last > 0 && last < inputs.size() && parallel.size() == priorSize,
+            "Cancellation did not preserve existing dataset");
+    compareRecords(prior,parallel.observation(0));
+    // Legacy throwing callback must also stop the decoder pool and join.
+    expectError([&] {
+        parallel.load(inputs,root,flags.u8string(),observation_io::SelectionKind::Files,
+            [](std::size_t done, std::size_t) { if (done) throw std::runtime_error("interrupted"); });
+    }, "interrupted");
+    require(resourceCount("/proc/self/fd") == fds && resourceCount("/proc/self/task") == threads,
+            "Cancellation leaked file descriptors or threads");
+    inputs.resize(128);
+    for (int repeat = 0; repeat < 3; ++repeat) {
+        parallel.load(inputs,root,flags.u8string(),observation_io::SelectionKind::Files);
+        require(parallel.size() == inputs.size(), "Repeat load lost records");
+        parallel = parallel.emptyWithCurrentSettings(true);
+        require(parallel.empty() && resourceCount("/proc/self/fd") == fds &&
+                resourceCount("/proc/self/task") == threads, "Repeat load/close leaked workers or handles");
+    }
+    std::cout << "Parallel loading equivalence and lifecycle passed; cancellation elapsed "
+              << std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()
+              << " ms, reentrant=" << observation_io::supportsParallelReads() << '\n';
+}
+
 void testExportErrors(const fs::path& root, const fs::path& early)
 {
     spectral_container fromDisk;
@@ -437,8 +738,13 @@ int main(int argc, char** argv)
         const auto late = output / fs::u8path(u8"cepa-\u0141.fits");
         fs::copy_file(fixtures / early.filename(), early);
         fs::copy_file(fixtures / lateFixture, late);
+        testUnits(output, early);
+        testPrecisionStorage(output, early);
+        testSnapshotExports(output, early);
         testLoading(output, early, late);
         testGrids(output, early, late);
+        testLegacyNumericKeywords(output, early);
+        testParallelLoading(output, early, late);
         testWriteBack(output, early, late);
         testCalibration(output);
         testExportErrors(output, early);

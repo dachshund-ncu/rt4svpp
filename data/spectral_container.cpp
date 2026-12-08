@@ -5,6 +5,15 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <map>
+#include <tuple>
+#include <thread>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <chrono>
+#include <exception>
+#include <limits>
 
 namespace {
 
@@ -21,6 +30,206 @@ spectral_container::RmsWindows defaultRmsWindows(std::size_t channelCount)
     const int first = std::max(1, static_cast<int>(channelCount * 100 / 2048));
     const int last = std::clamp(static_cast<int>(channelCount * 400 / 2048), first, count / 2);
     return {first, last, count + 1 - last, count + 1 - first};
+}
+
+void validateIntensityUnits(const std::vector<Observation>& observations)
+{
+    if (observations.empty())
+        return;
+    const auto& first = observations.front();
+    for (const auto& record : observations) {
+        if (record.intensityUnit != first.intensityUnit)
+            throw std::invalid_argument("Incompatible intensity units: " + first.filename +
+                " (" + (first.intensityUnit.empty() ? "undeclared" : first.intensityUnit) + ") and " +
+                record.filename + " (" + (record.intensityUnit.empty() ? "undeclared" : record.intensityUnit) + ")");
+    }
+}
+
+// Reuse exact immutable coordinates, not merely tolerance-compatible ones.
+class AxisPool {
+public:
+    void intern(Observation& record)
+    {
+        const auto size = record.channels.size();
+        auto [channel, inserted] = channels.try_emplace(size, record.channels);
+        if (!inserted) record.channels = channel->second;
+        // Endpoint key is only a lookup accelerator; equality of the complete
+        // native double axis is required before sharing.
+        auto& candidates = velocities[{size, record.velocityKmPerSecond.front(),
+                                      record.velocityKmPerSecond.back()}];
+        for (const auto& candidate : candidates) {
+            if (record.velocityKmPerSecond == candidate) {
+                record.velocityKmPerSecond = candidate;
+                return;
+            }
+        }
+        candidates.push_back(record.velocityKmPerSecond);
+    }
+private:
+    std::map<std::size_t, SharedAxis> channels;
+    std::map<std::tuple<std::size_t, double, double>, std::vector<SharedAxis>> velocities;
+};
+
+using Clock = std::chrono::steady_clock;
+double elapsedMs(Clock::time_point start)
+{
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+void checkCancelled(const spectral_container::CancelCallback& cancelled)
+{
+    if (cancelled && cancelled())
+        throw std::runtime_error("Observation loading cancelled");
+}
+
+std::pair<std::size_t, std::size_t> loadingPolicy(
+    spectral_container::LoadConfiguration configuration, std::size_t count)
+{
+    const auto hardware = std::thread::hardware_concurrency();
+    // Conservative cap; explicit benchmark requests are bounded as well.
+    const auto limit = std::max<std::size_t>(1, std::min<std::size_t>(hardware, 16));
+    const auto batch = std::clamp<std::size_t>(configuration.batchSize ? configuration.batchSize : 8, 1, 4096);
+    // Small loads do not amortize pool startup. For automatic loads leave
+    // roughly a third of logical CPU capacity for the GUI and other work;
+    // medium datasets cap at 8, large ones at 12 (measured diminishing returns).
+    const auto budget = std::max<std::size_t>(1, static_cast<std::size_t>(hardware) * 2 / 3);
+    const auto automatic = count < 64 ? std::size_t{1} :
+        std::min<std::size_t>(budget, count < 768 ? 8 : 12);
+    auto workers = configuration.workers ? configuration.workers : automatic;
+    workers = std::min({workers, limit, std::max<std::size_t>(1, (count + batch - 1) / batch)});
+    if (!observation_io::supportsParallelReads()) workers = 1;
+    return {workers, batch};
+}
+
+// Workers own their decode handles and local axis pools. Slots are in input
+// order, independent of completion order. The coordinator alone invokes
+// callbacks and publishes the result, after every worker has joined.
+void decodeObservations(const std::vector<fs::path>& paths,
+                        const std::vector<std::size_t>& admitted,
+                        std::vector<Observation>& loaded,
+                        spectral_container::LoadMetrics& metrics,
+                        const spectral_container::ProgressCallback& progress,
+                        const spectral_container::CancelCallback& cancelled)
+{
+    const auto start = Clock::now();
+    const auto flagged = paths.size() - admitted.size();
+    std::size_t reported = 0;
+    auto report = [&](std::size_t completed) {
+        // Reserve the final progress value for successful validation.
+        const auto count = std::min(flagged + completed, paths.size() - 1);
+        if (progress && count > reported) {
+            progress(count, paths.size());
+            reported = count;
+        }
+    };
+    if (metrics.workers == 1) {
+        AxisPool axes;
+        // Retain the legacy path-by-path progress order, including flags.
+        std::size_t recordIndex = 0;
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            checkCancelled(cancelled);
+            if (recordIndex < admitted.size() && admitted[recordIndex] == i) {
+                auto record = observation_io::read(paths[i]);
+                axes.intern(record);
+                loaded[recordIndex++] = std::move(record);
+            }
+            const auto count = std::min(i + 1, paths.size() - 1);
+            if (progress && count > reported) {
+                progress(count, paths.size());
+                reported = count;
+            }
+        }
+        metrics.decodeMs = metrics.workerElapsedMs = elapsedMs(start);
+        return;
+    }
+
+    std::atomic<std::size_t> next{0}, completed{0}, earliestFailure{admitted.size()};
+    std::atomic<std::size_t> active{metrics.workers};
+    std::atomic<bool> stop{false};
+    std::mutex mutex;
+    std::condition_variable finished;
+    struct WorkerResult {
+        std::size_t failedIndex = std::numeric_limits<std::size_t>::max();
+        std::exception_ptr error;
+        double elapsed = 0;
+    };
+    std::vector<WorkerResult> results(metrics.workers);
+    std::vector<std::thread> threads;
+    threads.reserve(metrics.workers);
+    auto join = [&] {
+        for (auto& thread : threads)
+            if (thread.joinable()) thread.join();
+    };
+    try {
+        for (std::size_t worker = 0; worker < metrics.workers; ++worker) {
+            threads.emplace_back([&, worker] {
+                const auto started = Clock::now();
+                auto& result = results[worker];
+                AxisPool axes;
+                while (!stop.load()) {
+                    const auto first = next.fetch_add(metrics.batchSize);
+                    if (first >= admitted.size() || first >= earliestFailure.load())
+                        break;
+                    const auto end = std::min(first + metrics.batchSize, admitted.size());
+                    for (auto index = first; index < end; ++index) {
+                        if (stop.load() || index >= earliestFailure.load()) break;
+                        try {
+                            auto record = observation_io::read(paths[admitted[index]]);
+                            axes.intern(record);
+                            loaded[index] = std::move(record);
+                            ++completed;
+                        } catch (...) {
+                            result.failedIndex = index;
+                            result.error = std::current_exception();
+                            auto previous = earliestFailure.load();
+                            while (index < previous && !earliestFailure.compare_exchange_weak(previous, index)) {}
+                            break;
+                        }
+                    }
+                    if (result.error) break;
+                }
+                result.elapsed = elapsedMs(started);
+                // Only one notification per worker, not per decoded file.
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    --active;
+                }
+                finished.notify_one();
+            });
+        }
+        metrics.launchMs = elapsedMs(start);
+        while (active.load()) {
+            checkCancelled(cancelled);
+            report(completed.load());
+            std::unique_lock<std::mutex> lock(mutex);
+            finished.wait_for(lock, std::chrono::milliseconds(5), [&] { return active.load() == 0; });
+        }
+        join();
+        checkCancelled(cancelled);
+    } catch (...) {
+        stop.store(true);
+        join();
+        throw;
+    }
+    metrics.decodeMs = elapsedMs(start);
+    const WorkerResult* failed = nullptr;
+    for (const auto& result : results) {
+        metrics.workerElapsedMs += result.elapsed;
+        if (result.error && (!failed || result.failedIndex < failed->failedIndex))
+            failed = &result;
+    }
+    if (failed) std::rethrow_exception(failed->error);
+    report(completed.load());
+
+    const auto mergeStart = Clock::now();
+    // Worker-local sharing avoids retaining one duplicate axis per file.
+    // Re-intern in input order so final identity/sharing is deterministic.
+    AxisPool axes;
+    for (auto& record : loaded) {
+        checkCancelled(cancelled);
+        axes.intern(record);
+    }
+    metrics.mergeMs = elapsedMs(mergeStart);
 }
 
 std::size_t sortAndFindCommonWidth(std::vector<Observation>& observations)
@@ -43,28 +252,31 @@ spectral_container::spectral_container(std::vector<Observation> observations, fs
     : observations_(std::move(observations)),
       exportDirectory_(fs::absolute(exportDirectory).lexically_normal().u8string())
 {
+    AxisPool axes;
     for (auto& observation : observations_) {
         spectral_analysis::validateObservation(observation);
+        axes.intern(observation);
         observation.normalization.fill(1.);
         observation.samplesEdited = false;
         observation.fitsStokesEdited = false;
     }
     if (empty())
         return;
+    validateIntensityUnits(observations_);
     sourceName_ = observations_.back().source;
     commonChannelCount_ = sortAndFindCommonWidth(observations_);
     rmsWindows_ = defaultRmsWindows(commonChannelCount_);
 }
 
-void spectral_container::load(const std::vector<std::string>& inputs, ProgressCallback progress)
+void spectral_container::load(const std::vector<std::string>& inputs, ProgressCallback progress, CancelCallback cancelled)
 {
     load(inputs, fs::current_path(), flaggedFilename_, observation_io::SelectionKind::Automatic,
-         std::move(progress));
+         std::move(progress), std::move(cancelled));
 }
 
 void spectral_container::load(const std::vector<std::string>& inputs, const fs::path& workingDirectory,
                               const std::string& flaggedFilename, observation_io::SelectionKind kind,
-                              ProgressCallback progress)
+                              ProgressCallback progress, CancelCallback cancelled)
 {
     if (!workingDirectory.is_absolute() || !fs::is_directory(workingDirectory))
         throw std::runtime_error("Cannot open working directory: " + workingDirectory.u8string());
@@ -80,12 +292,12 @@ void spectral_container::load(const std::vector<std::string>& inputs, const fs::
     }
     const auto flags = flaggedFilename == observation_flags::defaultFilename ? flaggedFilename :
                        (workingDirectory / fs::u8path(flaggedFilename)).lexically_normal().u8string();
-    loadSelection(std::move(selection), workingDirectory.u8string(), flags, kind, progress);
+    loadSelection(std::move(selection), workingDirectory.u8string(), flags, kind, progress, cancelled);
 }
 
-void spectral_container::reload(ProgressCallback progress)
+void spectral_container::reload(ProgressCallback progress, CancelCallback cancelled)
 {
-    loadSelection(inputSelection_, exportDirectory_, flaggedFilename_, selectionKind_, progress);
+    loadSelection(inputSelection_, exportDirectory_, flaggedFilename_, selectionKind_, progress, cancelled);
 }
 
 spectral_container spectral_container::emptyWithCurrentSettings(bool keepRmsWindows) const
@@ -94,55 +306,71 @@ spectral_container spectral_container::emptyWithCurrentSettings(bool keepRmsWind
     if (keepRmsWindows)
         result.customRmsWindows_ = customRmsWindows_;
     result.calibration_ = calibration_;
+    result.loadConfiguration_ = loadConfiguration_;
     result.setExportFormat(exportFormat_, csvSeparator_);
     result.setIncludeIsoTime(includeIsoTime_);
+    result.setIncludeVelocityInfo(includeVelocityInfo_);
     return result;
 }
 
 void spectral_container::loadSelection(std::vector<fs::path> selection, std::string exportDirectory,
                                        std::string flaggedFilename, observation_io::SelectionKind kind,
-                                       const ProgressCallback& progress)
+                                       const ProgressCallback& progress, const CancelCallback& cancelled)
 {
+    const auto start = Clock::now();
+    LoadMetrics metrics;
+    checkCancelled(cancelled);
     auto paths = observation_io::resolveInputs(selection, kind);
     auto flagFile = observation_flags::resolve(flaggedFilename, paths.front());
     for (const auto& path : paths) {
+        checkCancelled(cancelled);
         std::error_code error;
         if (path == flagFile || fs::equivalent(path, flagFile, error))
             throw std::runtime_error("Flag file refers to an input observation: " + flagFile.u8string());
     }
     const auto flags = observation_flags::read(flagFile, flaggedFilename == observation_flags::defaultFilename);
 
-    std::vector<Observation> loaded;
-    loaded.reserve(paths.size());
-    if (progress)
-        progress(0, paths.size());
+    std::vector<std::size_t> admitted;
+    admitted.reserve(paths.size());
     for (std::size_t index = 0; index < paths.size(); ++index) {
-        const auto& path = paths[index];
-        if (!flags.count(path.filename().u8string()))
-            loaded.push_back(observation_io::read(path));
-        if (progress)
-            progress(index + 1, paths.size());
+        checkCancelled(cancelled);
+        if (!flags.count(paths[index].filename().u8string())) admitted.push_back(index);
     }
-    if (loaded.empty())
+    metrics.admitted = admitted.size();
+    std::tie(metrics.workers, metrics.batchSize) = loadingPolicy(loadConfiguration_, admitted.size());
+    metrics.resolutionMs = elapsedMs(start);
+    if (progress) progress(0, paths.size());
+    if (admitted.empty())
         throw std::runtime_error("All selected observations are flagged in " + flagFile.u8string());
-
+    std::vector<Observation> loaded(admitted.size());
+    decodeObservations(paths, admitted, loaded, metrics, progress, cancelled);
+    checkCancelled(cancelled);
+    const auto finalizeStart = Clock::now();
+    validateIntensityUnits(loaded);
     auto source = loaded.back().source;
     const auto width = sortAndFindCommonWidth(loaded);
     const auto windows = customRmsWindows_.value_or(defaultRmsWindows(width));
     for (auto& observation : loaded) {
+        checkCancelled(cancelled);
         try {
             spectral_analysis::validateRmsWindows(windows, observation.channels.size());
             for (std::size_t pol = 0; pol < polarizationCount; ++pol)
                 observation.rms[pol] = spectral_analysis::rms(observation.flux[pol], windows);
             if (std::any_of(observation.rms.begin(), observation.rms.end(),
                             [](double rms) { return !std::isfinite(rms); }))
-                throw std::invalid_argument("RMS overflow.");
+                throw std::invalid_argument("Invalid polarization samples in RMS windows or RMS overflow.");
         } catch (const std::exception& error) {
             throw std::runtime_error(observation.absolutePath + ": " + error.what());
         }
     }
 
+    checkCancelled(cancelled);
+    if (progress) progress(paths.size(), paths.size());
+    checkCancelled(cancelled);
+    metrics.finalizeMs = elapsedMs(finalizeStart);
+    metrics.totalMs = elapsedMs(start);
     observations_ = std::move(loaded);
+    lastLoadMetrics_ = metrics;
     commonChannelCount_ = width;
     sourceName_ = std::move(source);
     exportDirectory_ = std::move(exportDirectory);
@@ -214,7 +442,7 @@ void spectral_container::setRmsWindows(const RmsWindows& windows)
         for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
             errors[index][pol] = spectral_analysis::rms(observation(index).flux[pol], windows);
             if (!std::isfinite(errors[index][pol]))
-                throw std::invalid_argument("RMS overflow for " + observation(index).filename);
+                throw std::invalid_argument("Missing sample in RMS windows or RMS overflow for " + observation(index).filename);
         }
     }
     rmsWindows_ = windows;

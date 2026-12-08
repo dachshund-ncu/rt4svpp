@@ -299,3 +299,22 @@ QDialog#sessionDialog QLineEdit:focus,
 QDialog#sessionDialog QPlainTextEdit:focus {
     border-color: #C2185B;
 }
+
+/* Native analysis-sidebar controls use the common Material input/table roles. */
+QWidget#timeSeriesAnalysis QLineEdit {
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 6px;
+    min-height: 17px;
+}
+QTableView#periodogramPeaks {
+    border: 1px solid transparent;
+    border-radius: 5px;
+    selection-background-color: #C2185B;
+    selection-color: white;
+}
+QTableView#periodogramPeaks QHeaderView::section {
+    border: none;
+    padding: 4px;
+    font-weight: 600;
+}

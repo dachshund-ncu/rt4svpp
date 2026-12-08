@@ -160,6 +160,10 @@ QJsonObject encode(const Session& session)
         {"resolvedFiles", QJsonArray::fromStringList(session.resolvedFiles)},
         {"flaggedFile", QString::fromStdString(session.options.flaggedFile)},
         {"aov", encodeRanges(session.options.aovOperations)}, {"aot", encodeRanges(session.options.aotOperations)},
+        {"exportFormat", QString::fromStdString(session.options.exportFormat)},
+        {"delimiter", QString::fromStdString(session.options.delimiter)},
+        {"includeIsoTime", session.options.includeIsoTime},
+        {"includeVelocityInfo", session.options.includeVelocityInfo},
         {"lastOpened", session.lastOpened.toString(Qt::ISODateWithMs)}, {"observationCount", session.observationCount}
     };
 }
@@ -182,6 +186,23 @@ Session decode(const QJsonObject& object)
     session.options.flaggedFile = object.value("flaggedFile").toString().toStdString();
     session.options.aovOperations = decodeRanges(object.value("aov"));
     session.options.aotOperations = decodeRanges(object.value("aot"));
+    // Version 1 entries written before CLI export options default to DAT.
+    const auto readString = [&](const char* key, std::string& target) {
+        if (!object.contains(key)) return;
+        if (!object.value(key).isString())
+            throw std::invalid_argument("Invalid session export option");
+        target = object.value(key).toString().toStdString();
+    };
+    const auto readBool = [&](const char* key, bool& target) {
+        if (!object.contains(key)) return;
+        if (!object.value(key).isBool())
+            throw std::invalid_argument("Invalid session export option");
+        target = object.value(key).toBool();
+    };
+    readString("exportFormat", session.options.exportFormat);
+    readString("delimiter", session.options.delimiter);
+    readBool("includeIsoTime", session.options.includeIsoTime);
+    readBool("includeVelocityInfo", session.options.includeVelocityInfo);
     session.lastOpened = QDateTime::fromString(object.value("lastOpened").toString(), Qt::ISODateWithMs);
     session.observationCount = object.value("observationCount").toInt();
     if (session.id.isEmpty() || !session.lastOpened.isValid() || session.observationCount < 1 ||
@@ -225,6 +246,10 @@ bool sameDefinition(const Session& left, const Session& right)
     return left.inputType == right.inputType && left.workingDirectory == right.workingDirectory &&
            left.options.aovOperations == right.options.aovOperations &&
            left.options.aotOperations == right.options.aotOperations && flagPath(left) == flagPath(right) &&
+           left.options.exportFormat == right.options.exportFormat &&
+           left.options.csvSeparator() == right.options.csvSeparator() &&
+           left.options.includeIsoTime == right.options.includeIsoTime &&
+           left.options.includeVelocityInfo == right.options.includeVelocityInfo &&
            effectiveInputs(left) == effectiveInputs(right);
 }
 } // namespace
@@ -239,6 +264,7 @@ Session Session::fromArguments(const CliOptions& options)
 
 void Session::validate() const
 {
+    options.validateExportOptions();
     if (!validPath(workingDirectory) || !QDir::isAbsolutePath(workingDirectory))
         throw std::invalid_argument("The session needs an absolute working directory.");
     const auto inputs = inputsOf(*this);
@@ -264,7 +290,8 @@ void Session::validate() const
         throw std::invalid_argument("Invalid averaging range. Use all or two ordered positive bounds.");
 }
 
-void Session::load(spectral_container& data, const spectral_container::ProgressCallback& progress)
+void Session::load(spectral_container& data, const spectral_container::ProgressCallback& progress,
+                   const spectral_container::CancelCallback& cancelled)
 {
     validate();
     const auto cwd = fs::u8path(workingDirectory.toStdString());
@@ -274,6 +301,7 @@ void Session::load(spectral_container& data, const spectral_container::ProgressC
     auto type = inputType;
     std::vector<std::string> paths;
     for (const auto& path : effectiveInputs(*this)) {
+        if (cancelled && cancelled()) throw std::runtime_error("Observation loading cancelled");
         const QFileInfo input(path);
         const bool pattern = inputType == InputType::Pattern ||
                              (inputType == InputType::Automatic && !input.isFile());
@@ -294,7 +322,7 @@ void Session::load(spectral_container& data, const spectral_container::ProgressC
     }
 
     data.load(paths, cwd, options.flaggedFile,
-              type == InputType::List ? SelectionKind::List : SelectionKind::Files, progress);
+              type == InputType::List ? SelectionKind::List : SelectionKind::Files, progress, cancelled);
     QStringList resolved;
     for (const auto& path : data.resolvedInputs())
         resolved.append(QString::fromStdString(path.u8string()));

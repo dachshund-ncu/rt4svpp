@@ -14,6 +14,20 @@ class spectral_container
 public:
     enum class ExportFormat { Legacy, Text, Csv };
     using ProgressCallback = std::function<void(std::size_t current, std::size_t total)>;
+    // Callbacks run only on the coordinating loader thread.
+    using CancelCallback = std::function<bool()>;
+    struct LoadConfiguration {
+        std::size_t workers = 0;   // zero: measured automatic policy
+        std::size_t batchSize = 0; // zero: automatic
+    };
+    struct LoadMetrics {
+        std::size_t workers = 1, batchSize = 1, admitted = 0;
+        double resolutionMs = 0, decodeMs = 0, workerElapsedMs = 0,
+               launchMs = 0, mergeMs = 0, finalizeMs = 0, totalMs = 0;
+    };
+    void setLoadConfiguration(LoadConfiguration configuration) { loadConfiguration_ = configuration; }
+    const LoadConfiguration& loadConfiguration() const { return loadConfiguration_; }
+    const LoadMetrics& lastLoadMetrics() const { return lastLoadMetrics_; }
     using RmsWindows = spectral_analysis::RmsWindows;
     using PolarizationSeries = spectral_analysis::PolarizationSeries;
 
@@ -28,14 +42,15 @@ public:
     const Observation& observation(std::size_t index) const { return observations_.at(index); }
     const std::vector<Observation>& observations() const { return observations_; }
     const std::string& sourceName() const { return sourceName_; }
+    std::string intensityUnit() const { return empty() ? std::string{} : observation(0).intensityUnit; }
     const RmsWindows& rmsWindows() const { return rmsWindows_; }
     bool canReload() const { return !inputSelection_.empty(); }
 
-    void load(const std::vector<std::string>& inputs, ProgressCallback progress = {});
+    void load(const std::vector<std::string>& inputs, ProgressCallback progress = {}, CancelCallback cancelled = {});
     void load(const std::vector<std::string>& inputs, const std::filesystem::path& workingDirectory,
               const std::string& flaggedFilename, observation_io::SelectionKind kind,
-              ProgressCallback progress = {});
-    void reload(ProgressCallback progress = {});
+              ProgressCallback progress = {}, CancelCallback cancelled = {});
+    void reload(ProgressCallback progress = {}, CancelCallback cancelled = {});
     const std::vector<std::filesystem::path>& resolvedInputs() const { return resolvedInputs_; }
     spectral_container emptyWithCurrentSettings(bool keepRmsWindows) const;
     void setFlaggedFile(const std::string& filename);
@@ -51,31 +66,63 @@ public:
     char getCsvSeparator() const { return csvSeparator_; }
     void setIncludeIsoTime(bool enabled) { includeIsoTime_ = enabled; }
     bool includesIsoTime() const { return includeIsoTime_; }
+    void setIncludeVelocityInfo(bool enabled) { includeVelocityInfo_ = enabled; }
+    bool includesVelocityInfo() const { return includeVelocityInfo_; }
 
     void validateChannelRange(int first, int last) const;
     void validateEpochRange(int first, int last) const;
     void validateCommonGrid(int first, int last) const;
-    void integrate4Pols(int first, int last, bool includeIsoTime) const;
+    void integrate4Pols(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
     PolarizationSeries getIntegrate(int first, int last) const;
     std::string getIntegrationFileName(int first, int last) const;
-    void averageOverVelocity4Pols(int first, int last, bool includeIsoTime) const;
+    struct NativeSelection {
+        int first = 0, last = 0, count = 0; // one-based; zero means no coverage
+        double minimum = 0, maximum = 0, mean = 0;
+    };
+    struct VelocityAverageEpoch {
+        double mjd, decimalYear;
+        std::string isoTime;
+        std::array<double, polarizationCount> flux, rms;
+        std::string observationPath;
+        std::size_t observationNumber = 0;
+        NativeSelection native;
+    };
+    struct VelocityAverage {
+        int first, last;
+        double lowerVelocity, upperVelocity, centralVelocity;
+        std::string intensityUnit;
+        std::vector<VelocityAverageEpoch> epochs;
+        enum class Mode { LegacyChannels, NearestVelocity, VelocityInterval };
+        Mode mode = Mode::LegacyChannels;
+        std::string referencePath;
+        int referenceEpoch = 0;
+    };
+    VelocityAverage averageOverVelocity(int first, int last) const;
+    VelocityAverage lightCurveAtVelocity(double velocity, int referenceEpoch = 0, int referenceChannel = 0) const;
+    VelocityAverage averageVelocityInterval(double lower, double upper, int referenceEpoch = 0,
+                                             int first = 0, int last = 0) const;
+    VelocityAverage averageReferenceChannels(int epoch, int first, int last) const;
+    std::string getVelocityAverageFileName(const VelocityAverage& result) const;
+    void exportVelocityAverage(const VelocityAverage& result, bool includeIsoTime,
+                               const std::string& path = {}) const;
+    void averageOverVelocity4Pols(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
     std::string getAverOverVelFileName(int first, int last) const;
-    void averOverTime4Pols(int first, int last) const;
+    void averOverTime4Pols(int first, int last, const std::string& path = {}) const;
     std::string getAverOverTimeFileName(int first, int last) const;
     void saveDynamicSpectrumToFile(int firstEpoch, int lastEpoch, int firstChannel, int lastChannel,
-                                   bool includeIsoTime) const;
+                                   bool includeIsoTime, const std::string& path = {}) const;
     std::string getDynSpecFileName(int first, int last) const;
     void spectralIndex4Pol(int first, int last, double relativeError = 0.0) const;
     std::string getVIFileName(int first, int last) const;
     std::string getFIFileName(int first, int last) const;
     std::string getChi2RedFileName(int first, int last) const;
-    void extractLCS4Pol(int first, int last, bool includeIsoTime) const;
+    void extractLCS4Pol(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
     std::string getExtractedFileName(int first, int last) const;
-    void saveSpectrum(int epoch) const;
+    void saveSpectrum(int epoch, const std::string& path = {}) const;
     void saveAllSpectra() const;
     std::string getFileNameForAsciiSave(int epoch) const;
-    void exportRmsData() const;
-    void exportTsysData() const;
+    void exportRmsData(const std::string& path = {}) const;
+    void exportTsysData(const std::string& path = {}) const;
     std::string getFileNameForExportedRms() const;
     std::string getFileNameForExportedTsys() const;
 
@@ -94,7 +141,7 @@ public:
 private:
     void loadSelection(std::vector<std::filesystem::path> selection, std::string exportDirectory,
                        std::string flaggedFilename, observation_io::SelectionKind kind,
-                       const ProgressCallback& progress);
+                       const ProgressCallback& progress, const CancelCallback& cancelled);
     void refreshDerived(Observation& observation) const;
     std::string exportPath(const std::string& suffix) const;
 
@@ -110,15 +157,16 @@ private:
     }
 
     void saveIntegrationToFile(int first, int last, const PolarizationSeries& results,
-                               const PolarizationSeries& errors, bool includeIsoTime) const;
-    void saveAveragingToFile(int first, int last, const PolarizationSeries& results, bool includeIsoTime) const;
+                               const PolarizationSeries& errors, bool includeIsoTime, const std::string& path) const;
     void saveAverOverTime(int first, int last, const PolarizationSeries& results,
-                          const std::array<double, polarizationCount>& errors) const;
+                          const std::array<double, polarizationCount>& errors, const std::string& path) const;
     void saveVariabilitySpectrum(const std::string& path, const char* label, int first, int last,
                                  double relativeError, const PolarizationSeries& values) const;
     void saveExtractingToFile(int first, int last, const PolarizationSeries& results,
-                             const std::vector<double>& velocities, bool includeIsoTime) const;
+                             const std::vector<double>& velocities, bool includeIsoTime, const std::string& path) const;
 
+    LoadConfiguration loadConfiguration_;
+    LoadMetrics lastLoadMetrics_;
     std::vector<Observation> observations_;
     std::size_t commonChannelCount_ = 0;
     std::string sourceName_;
@@ -136,6 +184,7 @@ private:
     ExportFormat exportFormat_ = ExportFormat::Legacy;
     char csvSeparator_ = ',';
     bool includeIsoTime_ = false;
+    bool includeVelocityInfo_ = false;
 };
 
 #endif

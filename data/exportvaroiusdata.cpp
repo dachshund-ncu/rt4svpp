@@ -1,16 +1,20 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::exportRmsData() const
+void spectral_container::exportRmsData(const std::string& path) const
 {
     validateEpochRange(1, 1);
     // -- otwieramy plik --
-    ExportFile rmsValues(getFileNameForExportedRms());
+    ExportFile rmsValues(path.empty() ? getFileNameForExportedRms() : path);
     int columnw = 13;
     // -- piszemy nagłówek pliku --
     ExportTable table(rmsValues, exportSeparator());
+    const auto unit = intensityUnit();
+    table.intensityComment(unit);
     if (table.isCsv()) {
-        table.columns({"MJD", "RMS_I", "RMS_V", "RMS_LHC", "RMS_RHC"});
+        table.text("MJD");
+        for (const auto* column : {"RMS_I", "RMS_V", "RMS_LHC", "RMS_RHC"})
+            table.text(unit.empty() ? column : std::string(column) + " (" + unit + ")");
         table.endRow();
     } else {
         rmsValues << "# ----------------------------------------------" << std::endl;
@@ -36,11 +40,11 @@ void spectral_container::exportRmsData() const
     rmsValues.finish();
 }
 
-void spectral_container::exportTsysData() const
+void spectral_container::exportTsysData(const std::string& path) const
 {
     validateEpochRange(1, 1);
     // -- otwieramy plik --
-    ExportFile tsysValues(getFileNameForExportedTsys());
+    ExportFile tsysValues(path.empty() ? getFileNameForExportedTsys() : path);
     int columnw = 13;
     // -- piszemy nagłówek pliku --
     ExportTable table(tsysValues, exportSeparator());
