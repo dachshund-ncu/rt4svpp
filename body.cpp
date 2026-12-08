@@ -449,6 +449,7 @@ void body::createMenuEntries()
     superMegaMenuBar->addMenu(singSpecM);
     superMegaMenuBar->addMenu(rmsSecM);
     superMegaMenuBar->addMenu(lightCurveM);
+    superMegaMenuBar->addMenu(helpM);
 }
 
 void body::makeActions()
@@ -514,7 +515,7 @@ void body::makeActions()
     //advancedM->addAction(openCalibrateSectionA);
     advancedM->addSeparator();
     advancedM->addAction(darthModeA);
-    auto* colors = advancedM->addMenu(tr("Dynamic Spectrum Color Scale"));
+    auto* colors = new QMenu(tr("Color Scale"), dynSpecM);
     auto* colorChoices = new QActionGroup(colors);
     const auto savedColor = QSettings("NCU", "RT4SV++").value(dynamicColorGradientKey).toString();
     QAction* selectedColor = nullptr;
@@ -554,9 +555,8 @@ void body::makeActions()
     advancedM->addAction(setRmsChannelsA);
     advancedM->addSeparator();
     new UpdateNotifications(*this, *advancedM, QCoreApplication::applicationVersion());
-    advancedM->addSeparator();
-    advancedM->addAction(tr("Help…"), this, &body::showShortcutHelp);
-    advancedM->addAction(tr("About…"), this, &body::showAbout);
+    helpM->addAction(tr("Shortcuts"), this, &body::showShortcutHelp);
+    helpM->addAction(tr("About"), this, &body::showAbout);
     // -----------------------
     showIonDS->setText("Show I on dynamic spectrum");
     showVonDS->setText("Show V on dynamic spectrum");
@@ -598,6 +598,8 @@ void body::makeActions()
     dynSpecM->addAction(rotate_IVLR);
     dynSpecM->addSeparator();
     dynSpecM->addAction(resetDS);
+    dynSpecM->addSeparator();
+    dynSpecM->addMenu(colors);
     dynSpecM->addAction(logScale);
     dynSpecM->addSeparator();
     dynSpecM->addAction(normalize);

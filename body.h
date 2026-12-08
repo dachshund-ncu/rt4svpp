@@ -104,6 +104,7 @@ public:
     QMenu * singSpecM = new QMenu(tr("&Single spectrum"));
     QMenu* lightCurveM = new QMenu(tr("&Light curve"));
     QMenu * rmsSecM = new QMenu(tr("&RMS section"));
+    QMenu * helpM = new QMenu(tr("&Help"));
     // actions
     // FILE
     QAction * loadAVRFile = new QAction(filesM);

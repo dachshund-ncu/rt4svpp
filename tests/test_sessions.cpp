@@ -194,6 +194,130 @@ private slots:
         QVERIFY(!QSettings("NCU", "RT4SV++").value("Updates/automatic").toBool());
     }
 
+    void menuOrganization_data()
+    {
+        QTest::addColumn<bool>("darkMode");
+        QTest::newRow("light") << false;
+        QTest::newRow("dark") << true;
+    }
+
+    void menuOrganization()
+    {
+        QFETCH(bool, darkMode);
+        QSettings settings("NCU", "RT4SV++");
+        settings.setValue("Appearance/darkMode", darkMode);
+        const auto session = definition(QDir(fixtures_).absolutePath(), InputType::Files,
+                                        {earlyFixture.toStdString(), nextFixture.toStdString()});
+        const QStringList names = {"Jet", "Grayscale", "Thermal", "Polar", "Hot", "Cold"};
+        const QVector<QCPColorGradient::GradientPreset> presets = {
+            QCPColorGradient::gpJet, QCPColorGradient::gpGrayscale,
+            QCPColorGradient::gpThermal, QCPColorGradient::gpPolar,
+            QCPColorGradient::gpHot, QCPColorGradient::gpCold
+        };
+        const auto verifyGradient = [](body& window, QCPColorGradient::GradientPreset preset) {
+            QCPColorGradient expected(preset);
+            expected.setNanHandling(QCPColorGradient::nhTransparent);
+            QVERIFY(window.dynspecWidget->heatMap->gradient() == expected);
+            QVERIFY(window.dynspecWidget->colorbar->gradient() == expected);
+        };
+        {
+            body window;
+            auto* help = window.helpM;
+            QVERIFY(window.superMegaMenuBar->actions().contains(help->menuAction()));
+            QCOMPARE(help->actions().size(), 2);
+            QCOMPARE(help->actions().at(0)->text(), QString("Shortcuts"));
+            QCOMPARE(help->actions().at(1)->text(), QString("About"));
+            for (auto* action : window.advancedM->actions()) {
+                QVERIFY(!help->actions().contains(action));
+                QVERIFY(action->text() != "Help…");
+                QVERIFY(action->text() != "About…");
+                QVERIFY(action->text() != "Dynamic Spectrum Color Scale");
+                QVERIFY(action->text() != "Color Scale");
+            }
+
+            const auto verifyVisibility = [&](bool dynamicVisible) {
+                QVERIFY(help->menuAction()->isVisible());
+                QVERIFY(help->menuAction()->isEnabled());
+                for (auto* action : help->actions()) {
+                    QVERIFY(action->isEnabled());
+                    QVERIFY(action->isVisible());
+                }
+                QCOMPARE(window.dynSpecM->menuAction()->isVisible(), dynamicVisible);
+            };
+            const auto verifyDialog = [](QAction* action, const QString& title) {
+                QString actualTitle;
+                QTimer::singleShot(0, [&] {
+                    if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                        actualTitle = dialog->windowTitle();
+                        dialog->reject();
+                    }
+                });
+                action->trigger();
+                QCOMPARE(actualTitle, title);
+            };
+            verifyVisibility(false);
+            verifyDialog(help->actions().at(0), "Help — Sessions and keyboard shortcuts");
+            verifyDialog(help->actions().at(1), "About RT4SV++");
+
+            emit window.findChild<WelcomeWidget*>()->sessionRequested(session);
+            QVERIFY(window.dynspecWidget->isVisible());
+            verifyVisibility(true);
+            verifyDialog(help->actions().at(0), "Help — Sessions and keyboard shortcuts");
+            verifyDialog(help->actions().at(1), "About RT4SV++");
+
+            const auto dynamicActions = window.dynSpecM->actions();
+            const int logIndex = dynamicActions.indexOf(window.logScale);
+            QVERIFY(logIndex > 0);
+            auto* colors = dynamicActions.at(logIndex - 1)->menu();
+            QVERIFY(colors);
+            QCOMPARE(colors->title(), QString("Color Scale"));
+            QCOMPARE(colors->actions().size(), names.size());
+            QVERIFY(colors->actions().first()->isChecked());
+            for (int i = 0; i < names.size(); ++i) {
+                auto* action = colors->actions().at(i);
+                QCOMPARE(action->text(), names.at(i));
+                QVERIFY(action->isCheckable());
+                action->trigger();
+                for (auto* choice : colors->actions())
+                    QCOMPARE(choice->isChecked(), choice == action);
+                verifyGradient(window, presets.at(i));
+                QCOMPARE(settings.value("DynamicSpectrum/colorGradient").toString(), names.at(i));
+            }
+            window.logScale->trigger();
+            QVERIFY(window.logScale->isChecked());
+            QVERIFY(window.dynspecWidget->setLogScale->isChecked());
+            QCOMPARE(window.dynspecWidget->heatMap->dataScaleType(), QCPAxis::stLogarithmic);
+
+            window.openSingleSpectrumA->trigger();
+            QVERIFY(window.ssWidget->isVisible());
+            verifyVisibility(false);
+            window.openRmsSectionA->trigger();
+            QVERIFY(window.rms_sec_w->isVisible());
+            verifyVisibility(false);
+            window.openLightCurveA->trigger();
+            QVERIFY(window.lightCurveWidget->isVisible());
+            verifyVisibility(false);
+            auto* back = window.filesM->findChild<QAction*>("backToWelcome");
+            QVERIFY(back);
+            back->trigger();
+            QVERIFY(window.findChild<WelcomeWidget*>()->isVisible());
+            verifyVisibility(false);
+        }
+        {
+            body window;
+            emit window.findChild<WelcomeWidget*>()->sessionRequested(session);
+            QVERIFY(window.dynspecWidget->isVisible());
+            const auto actions = window.dynSpecM->actions();
+            auto* colors = actions.at(actions.indexOf(window.logScale) - 1)->menu();
+            QVERIFY(colors);
+            for (auto* action : colors->actions())
+                QCOMPARE(action->isChecked(), action->text() == "Cold");
+            verifyGradient(window, QCPColorGradient::gpCold);
+            QVERIFY(window.logScale->isChecked());
+            QCOMPARE(window.dynspecWidget->heatMap->dataScaleType(), QCPAxis::stLogarithmic);
+        }
+    }
+
     void pathContextAndInvalidEntries()
     {
         QTemporaryDir root;

@@ -137,7 +137,7 @@ spectrum edits. A failed opening leaves the active dataset available to resume.
 
 Use **Advanced → Export settings…** to choose fixed-width text (`.txt`) or CSV (`.csv`) with a comma or semicolon delimiter. **Include ISO time** adds a timestamp column to velocity averages, extracted light curves, integrated flux, and dynamic spectrum exports. The application saves these settings. New GUI configurations default to fixed-width text. Headless averaging writes fixed-width `.dat` files.
 
-Open **Advanced → Help…** for keyboard shortcuts or **Advanced → About…** for the application version.
+Open **Help → Shortcuts** for keyboard shortcuts or **Help → About** for the application version.
 
 ### Command-line mode
 
