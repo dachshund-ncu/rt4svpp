@@ -3,6 +3,9 @@
 #include "UI/export_destination.h"
 #include <fitsio.h>
 #include <QFileDialog>
+#include <QProgressBar>
+#include <thread>
+#include <map>
 #include <QToolTip>
 #include <QDialogButtonBox>
 #include <QLineEdit>
@@ -364,11 +367,20 @@ private slots:
         QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(1));
         auto* back = window.filesM->findChild<QAction*>("backToWelcome");
         back->trigger();
-        auto replacement = definition(root.path(), InputType::Files, std::vector<std::string>(1024, "next.fits"));
+        window.dynspecWidget->dataTable->setLoadConfiguration({4,8});
+        auto replacement = definition(root.path(), InputType::Files, std::vector<std::string>(4096, "next.fits"));
         bool observedDialog = false;
+        int previousProgress = 0;
+        bool monotonic = true;
         QTimer timer;
         connect(&timer, &QTimer::timeout, &window, [&] {
             if (auto* button = window.findChild<QPushButton*>("cancelObservationLoading")) {
+                auto* dialog = window.findChild<QDialog*>("observationLoading");
+                auto* bar = dialog ? dialog->findChild<QProgressBar*>() : nullptr;
+                if (!bar || bar->maximum() == 0 || bar->value() <= 0) return;
+                monotonic = monotonic && bar->value() >= previousProgress;
+                previousProgress = bar->value();
+                if (bar->value() >= bar->maximum()) return;
                 observedDialog = true;
                 button->click();
                 timer.stop();
@@ -376,11 +388,65 @@ private slots:
         });
         timer.start(1);
         emit welcome->sessionRequested(replacement);
-        QVERIFY(observedDialog);
+        QVERIFY(observedDialog && monotonic && previousProgress > 0);
         QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(1));
         QCOMPARE(window.dynspecWidget->dataTable->observation(0).filename, std::string("early.fits"));
         QVERIFY(welcome->isVisible());
         QVERIFY(!window.findChild<QDialog*>("observationLoading"));
+    }
+
+    void parallelSavedBatchMatchesCli()
+    {
+        const auto executable = qEnvironmentVariable("RT4SVPP_TEST_EXECUTABLE");
+        if (executable.isEmpty())
+            QSKIP("Set RT4SVPP_TEST_EXECUTABLE for the CLI comparison");
+#ifndef Q_OS_LINUX
+        QSKIP("Subprocess history uses XDG_CONFIG_HOME");
+#endif
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir cwd(root.path());
+        copyFixture(earlyFixture,cwd.filePath("early.fits"));
+        copyFixture(nextFixture,cwd.filePath("next.fits"));
+        copyFixture(lateFixture,cwd.filePath("flagged.fits"));
+        QByteArray list;
+        for (int i = 0; i < 64; ++i) list += "next.fits\nearly.fits\nflagged.fits\n";
+        QVERIFY(put(cwd.filePath("observations.txt"),list));
+        QVERIFY(put(cwd.filePath("flags"),"flagged.fits\n"));
+        QProcess process;
+        process.setWorkingDirectory(root.path());
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(executable, {"--input","observations.txt","--aov","100","110","--aot","all","--flagged_files","flags"});
+        QVERIFY(process.waitForFinished(15000));
+        QCOMPARE(process.exitCode(),0);
+        QVERIFY(process.readAll().contains("Loaded 128 epochs"));
+        auto history = session_history::read();
+        QCOMPARE(history.size(),std::size_t(1));
+        QCOMPARE(history[0].observationCount,128);
+        const auto paths = cwd.entryList({"*.dat"},QDir::Files);
+        QCOMPARE(paths.size(),2);
+        std::map<QString,QByteArray> reference;
+        for (const auto& name : paths) {
+            reference[name] = contents(cwd.filePath(name));
+            QVERIFY(!reference[name].isEmpty());
+            QVERIFY(QFile::remove(cwd.filePath(name)));
+        }
+        body window;
+        auto* welcome = window.findChild<WelcomeWidget*>("welcomeScreen");
+        QVERIFY(welcome);
+        {
+            AcknowledgeMessages response;
+            emit welcome->sessionRequested(history[0]);
+            QVERIFY(response.lastError.isEmpty());
+        }
+        auto* data = window.dynspecWidget->dataTable;
+        QCOMPARE(data->size(),std::size_t(128));
+        if (observation_io::supportsParallelReads() && std::thread::hardware_concurrency() >= 3)
+            QVERIFY(data->lastLoadMetrics().workers > 1);
+        else
+            QCOMPARE(data->lastLoadMetrics().workers,std::size_t(1));
+        for (const auto& [name, bytes] : reference)
+            QCOMPARE(contents(cwd.filePath(name)),bytes);
     }
 
     void freshCliMatchesRestoredBatch()

@@ -256,7 +256,8 @@ private:
     void refreshLoadedDataset();
     bool runLoading(
         const std::function<void(
-            const spectral_container::ProgressCallback&
+            const spectral_container::ProgressCallback&,
+            const spectral_container::CancelCallback&
         )>& loader
     );
     

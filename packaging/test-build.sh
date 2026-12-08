@@ -15,7 +15,7 @@ set -x
 "$compiler" -std=c++17 -Wall -Wextra tests/test_cli.cpp interface/cli.cpp -o "$results/test_cli"
 "$results/test_cli"
 for suite in numerical observations; do
-  "$compiler" -std=c++17 -Wall -Wextra "tests/test_$suite.cpp" data/*.cpp \
+  "$compiler" -std=c++17 -pthread -Wall -Wextra "tests/test_$suite.cpp" data/*.cpp \
     "${ccfits_flags[@]}" -lCCfits "${cfitsio_flags[@]}" -o "$results/test_$suite"
 done
 "$results/test_numerical" "$results/numerical"

@@ -264,7 +264,8 @@ void Session::validate() const
         throw std::invalid_argument("Invalid averaging range. Use all or two ordered positive bounds.");
 }
 
-void Session::load(spectral_container& data, const spectral_container::ProgressCallback& progress)
+void Session::load(spectral_container& data, const spectral_container::ProgressCallback& progress,
+                   const spectral_container::CancelCallback& cancelled)
 {
     validate();
     const auto cwd = fs::u8path(workingDirectory.toStdString());
@@ -274,6 +275,7 @@ void Session::load(spectral_container& data, const spectral_container::ProgressC
     auto type = inputType;
     std::vector<std::string> paths;
     for (const auto& path : effectiveInputs(*this)) {
+        if (cancelled && cancelled()) throw std::runtime_error("Observation loading cancelled");
         const QFileInfo input(path);
         const bool pattern = inputType == InputType::Pattern ||
                              (inputType == InputType::Automatic && !input.isFile());
@@ -294,7 +296,7 @@ void Session::load(spectral_container& data, const spectral_container::ProgressC
     }
 
     data.load(paths, cwd, options.flaggedFile,
-              type == InputType::List ? SelectionKind::List : SelectionKind::Files, progress);
+              type == InputType::List ? SelectionKind::List : SelectionKind::Files, progress, cancelled);
     QStringList resolved;
     for (const auto& path : data.resolvedInputs())
         resolved.append(QString::fromStdString(path.u8string()));

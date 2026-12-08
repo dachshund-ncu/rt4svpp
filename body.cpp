@@ -2029,7 +2029,8 @@ void body::popupMessage(std::string message_type, std::string message_text)
 
 
 bool body::runLoading(
-    const std::function<void(const spectral_container::ProgressCallback&)>& loader)
+    const std::function<void(const spectral_container::ProgressCallback&,
+                             const spectral_container::CancelCallback&)>& loader)
 {
     // The main window remains alive throughout the nested GUI event loop.
     // An application-modal dialog prevents conflicting user mutations. Only
@@ -2075,7 +2076,7 @@ bool body::runLoading(
                     throw std::runtime_error("Observation loading cancelled");
                 current.store(count);
                 total.store(maximum);
-            });
+            }, [&] { return cancelled.load(); });
         } catch (...) {
             failure = std::current_exception();
         }
@@ -2087,6 +2088,29 @@ bool body::runLoading(
         dialog.reject();
         loop.quit();
     });
+    // QApplication normally closes top-level widgets when handling Quit.
+    // The loading dialog intentionally refuses close while workers are
+    // active, so defer an application quit request until the pool is joined.
+    class LoadingQuitFilter final : public QObject {
+    public:
+        std::function<void()> request;
+    protected:
+        bool eventFilter(QObject* watched, QEvent* event) override
+        {
+            if (watched == qApp && event->type() == QEvent::Quit) {
+                request();
+                return true;
+            }
+            return QObject::eventFilter(watched, event);
+        }
+    } quitFilter;
+    bool quitRequested = false;
+    quitFilter.request = [&] {
+        quitRequested = true;
+        dialog.reject();
+        loop.quit();
+    };
+    qApp->installEventFilter(&quitFilter);
     QTimer progressTimer;
     connect(&progressTimer, &QTimer::timeout, &dialog, [&] {
         if (cancelled.load()) return;
@@ -2107,7 +2131,10 @@ bool body::runLoading(
     if (!finishedSignal) cancelled.store(true);
     worker->wait();
     progressTimer.stop();
+    qApp->removeEventFilter(&quitFilter);
     dialog.hide();
+    if (quitRequested)
+        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
     if (cancelled.load()) return false;
     if (failure) {
         QString message = tr("Unknown observation loading error");
@@ -2137,8 +2164,8 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
 
     // Saved CLI operations use the same RMS windows as a fresh headless launch.
     auto staged = dataTable.emptyWithCurrentSettings(!session.options.hasOperations());
-    if (!runLoading([&](const auto& progress) {
-        session.load(staged, progress);
+    if (!runLoading([&](const auto& progress, const auto& cancelled) {
+        session.load(staged, progress, cancelled);
         if (session.options.hasOperations()) {
             const auto format = staged.getExportFormat();
             const auto separator = staged.getCsvSeparator();

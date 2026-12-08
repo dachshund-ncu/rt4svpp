@@ -14,6 +14,20 @@ class spectral_container
 public:
     enum class ExportFormat { Legacy, Text, Csv };
     using ProgressCallback = std::function<void(std::size_t current, std::size_t total)>;
+    // Callbacks run only on the coordinating loader thread.
+    using CancelCallback = std::function<bool()>;
+    struct LoadConfiguration {
+        std::size_t workers = 0;   // zero: measured automatic policy
+        std::size_t batchSize = 0; // zero: automatic
+    };
+    struct LoadMetrics {
+        std::size_t workers = 1, batchSize = 1, admitted = 0;
+        double resolutionMs = 0, decodeMs = 0, workerElapsedMs = 0,
+               launchMs = 0, mergeMs = 0, finalizeMs = 0, totalMs = 0;
+    };
+    void setLoadConfiguration(LoadConfiguration configuration) { loadConfiguration_ = configuration; }
+    const LoadConfiguration& loadConfiguration() const { return loadConfiguration_; }
+    const LoadMetrics& lastLoadMetrics() const { return lastLoadMetrics_; }
     using RmsWindows = spectral_analysis::RmsWindows;
     using PolarizationSeries = spectral_analysis::PolarizationSeries;
 
@@ -32,11 +46,11 @@ public:
     const RmsWindows& rmsWindows() const { return rmsWindows_; }
     bool canReload() const { return !inputSelection_.empty(); }
 
-    void load(const std::vector<std::string>& inputs, ProgressCallback progress = {});
+    void load(const std::vector<std::string>& inputs, ProgressCallback progress = {}, CancelCallback cancelled = {});
     void load(const std::vector<std::string>& inputs, const std::filesystem::path& workingDirectory,
               const std::string& flaggedFilename, observation_io::SelectionKind kind,
-              ProgressCallback progress = {});
-    void reload(ProgressCallback progress = {});
+              ProgressCallback progress = {}, CancelCallback cancelled = {});
+    void reload(ProgressCallback progress = {}, CancelCallback cancelled = {});
     const std::vector<std::filesystem::path>& resolvedInputs() const { return resolvedInputs_; }
     spectral_container emptyWithCurrentSettings(bool keepRmsWindows) const;
     void setFlaggedFile(const std::string& filename);
@@ -109,7 +123,7 @@ public:
 private:
     void loadSelection(std::vector<std::filesystem::path> selection, std::string exportDirectory,
                        std::string flaggedFilename, observation_io::SelectionKind kind,
-                       const ProgressCallback& progress);
+                       const ProgressCallback& progress, const CancelCallback& cancelled);
     void refreshDerived(Observation& observation) const;
     std::string exportPath(const std::string& suffix) const;
 
@@ -133,6 +147,8 @@ private:
     void saveExtractingToFile(int first, int last, const PolarizationSeries& results,
                              const std::vector<double>& velocities, bool includeIsoTime, const std::string& path) const;
 
+    LoadConfiguration loadConfiguration_;
+    LoadMetrics lastLoadMetrics_;
     std::vector<Observation> observations_;
     std::size_t commonChannelCount_ = 0;
     std::string sourceName_;

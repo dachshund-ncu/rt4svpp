@@ -5,6 +5,8 @@
 #include <fitsio.h>
 
 #include <algorithm>
+#include <thread>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -138,6 +140,7 @@ void testUnits(const fs::path& root, const fs::path& original)
     const auto conflicting = fixture("conflicting.fits", "K", "Jy");
     const auto partial = fixture("partial.fits", "K", nullptr);
     spectral_container data;
+    data.setLoadConfiguration({4,1});
     data.load({original.u8string()});
     require(data.intensityUnit().empty(), "Undeclared unit inferred");
     const auto reference = data.observation(0);
@@ -536,6 +539,168 @@ void testCalibration(const fs::path& root)
     require(data.hasEdits() && readFile(avr) == bytes, "A failed staged AVR write changed the original file");
 }
 
+void compareRecords(const Observation& a, const Observation& b)
+{
+    require(a.absolutePath == b.absolutePath && a.filename == b.filename &&
+            a.fileTime == b.fileTime && a.fileSize == b.fileSize && a.format == b.format &&
+            a.properties() == b.properties() && a.jd == b.jd && a.mjd == b.mjd &&
+            a.decimalYear == b.decimalYear && a.dateTime == b.dateTime &&
+            a.intensityUnit == b.intensityUnit &&
+            a.systemTemperature == b.systemTemperature && a.azimuth == b.azimuth &&
+            a.elevation == b.elevation && a.zenithDistance == b.zenithDistance &&
+            a.restFrequencyMHz == b.restFrequencyMHz && a.bandwidthMHz == b.bandwidthMHz &&
+            a.systemicVelocityKmPerSecond == b.systemicVelocityKmPerSecond &&
+            a.equinox == b.equinox && a.frequencyBeginMHz == b.frequencyBeginMHz &&
+            a.frequencyEndMHz == b.frequencyEndMHz &&
+            a.dopplerSunKmPerSecond == b.dopplerSunKmPerSecond &&
+            a.dopplerObserverKmPerSecond == b.dopplerObserverKmPerSecond &&
+            a.dopplerTotalKmPerSecond == b.dopplerTotalKmPerSecond &&
+            a.channels == b.channels && a.velocityKmPerSecond == b.velocityKmPerSecond &&
+            a.flux == b.flux && a.rms == b.rms && a.normalization == b.normalization,
+            "Parallel decode changed scientific record or ordering");
+    for (std::size_t pol = 0; pol < polarizationCount; ++pol)
+        require(a.flux[pol].compact() == b.flux[pol].compact(), "Parallel storage precision changed");
+}
+
+void testLegacyNumericKeywords(const fs::path& root, const fs::path& original)
+{
+    const auto path = root/"numeric-keywords.fits";
+    fs::copy_file(original,path);
+    fitsfile* file = nullptr;
+    int status = 0;
+    fits_open_diskfile(&file,path.u8string().c_str(),READWRITE,&status);
+    checkFitsStatus(status);
+    fits_movabs_hdu(file,2,nullptr,&status);
+    int source = 123456789;
+    double molecule = 12.345678912;
+    char velocity[] = "-3.125";
+    fits_update_key(file,TINT,"OBJECT",&source,nullptr,&status);
+    fits_update_key(file,TDOUBLE,"MOLECULE",&molecule,nullptr,&status);
+    fits_update_key(file,TSTRING,"VSYS",velocity,nullptr,&status);
+    int closeStatus = 0;
+    fits_close_file(file,&closeStatus);
+    checkFitsStatus(status ? status : closeStatus);
+    const auto record = observation_io::read(path);
+    // Reference values measured against the unchanged CCfits reader.
+    require(record.source == "123456789" && record.molecule == "12.3457" &&
+            record.systemicVelocityKmPerSecond == -3.125,
+            "Legacy FITS keyword conversion changed");
+}
+
+void testParallelLoading(const fs::path& root, const fs::path& early, const fs::path& late)
+{
+    const auto avr = root / "parallel.avr";
+    makeAvr(avr);
+    const auto flags = root / "parallel.flags";
+    writeFile(flags, "tied.fits\n");
+    const std::vector<fs::path> profiles{late, early, root/"wide-precision.fits", root/"scaled-precision.fits",
+        root/"short.fits", root/"shifted.fits", avr, root/"tied.fits"};
+    std::vector<std::string> inputs;
+    for (int repeat = 0; repeat < 12; ++repeat)
+        for (const auto& path : profiles) inputs.push_back(path.u8string());
+    spectral_container sequential, parallel;
+    sequential.setLoadConfiguration({1,1});
+    parallel.setLoadConfiguration({4,3});
+    auto run = [&](spectral_container& data, spectral_container::ProgressCallback progress) {
+        data.load(inputs, root, flags.u8string(), observation_io::SelectionKind::Files, progress);
+    };
+    run(sequential, spectral_container::ProgressCallback{});
+    std::size_t last = 0;
+    const auto coordinator = std::this_thread::get_id();
+    run(parallel, [&](std::size_t done, std::size_t total) {
+        require(std::this_thread::get_id() == coordinator, "Progress ran on a decoder thread");
+        require(total == inputs.size() && done >= last && done <= total, "Nonmonotonic progress");
+        last = done;
+    });
+    require(last == inputs.size() && parallel.size() == sequential.size() &&
+        parallel.commonChannelCount() == 64 && parallel.rmsWindows() == sequential.rmsWindows(),
+        "Parallel membership or RMS windows changed");
+    if (observation_io::supportsParallelReads() && std::thread::hardware_concurrency() >= 2)
+        require(parallel.lastLoadMetrics().workers >= 2, "Reentrant runtime did not use multiple workers");
+    else
+        require(parallel.lastLoadMetrics().workers == 1, "Unsafe runtime did not fall back");
+    for (std::size_t i = 0; i < parallel.size(); ++i) {
+        compareRecords(sequential.observation(i), parallel.observation(i));
+        for (std::size_t j = 0; j < i; ++j) {
+            const auto& a = parallel.observation(i);
+            const auto& b = parallel.observation(j);
+            if (a.velocityKmPerSecond == b.velocityKmPerSecond)
+                require(&a.velocityKmPerSecond.values() == &b.velocityKmPerSecond.values(),
+                        "Worker axes were not deduplicated");
+        }
+    }
+
+    // Same-grid scientific exports use the unchanged algorithms and exact rows.
+    inputs.clear();
+    for (int i = 0; i < 20; ++i) inputs.push_back((i%2 ? early : late).u8string());
+    const auto aDir = root/"sequential-exports", bDir = root/"parallel-exports";
+    fs::create_directory(aDir); fs::create_directory(bDir);
+    auto exportAll = [&](spectral_container& data, const fs::path& dir) {
+        data.load(inputs, dir, flags.u8string(), observation_io::SelectionKind::Files);
+        data.setExportFormat(spectral_container::ExportFormat::Csv, ';');
+        data.averageOverVelocity4Pols(100,110,true);
+        data.averOverTime4Pols(1,20);
+        data.integrate4Pols(100,110,true);
+        data.spectralIndex4Pol(1,20,.1);
+        data.saveDynamicSpectrumToFile(1,20,100,110,true);
+    };
+    exportAll(sequential,aDir); exportAll(parallel,bDir);
+    for (const auto& file : fs::directory_iterator(aDir))
+        require(readFile(file.path()) == readFile(bDir/file.path().filename()), "Parallel export differs");
+    const auto prior = parallel.observation(0);
+    const auto priorSize = parallel.size();
+    // Earlier input failure wins even if a later worker fails first.
+    const auto missing = root/"missing.fits";
+    const auto bad = root/"bad.fits";
+    inputs.assign(64, early.u8string());
+    inputs[7] = missing.u8string();
+    inputs[9] = bad.u8string();
+    parallel.setLoadConfiguration({4,2});
+    for (int i = 0; i < 4; ++i)
+        expectError([&] { parallel.load(inputs,root,flags.u8string(),observation_io::SelectionKind::Files); }, missing.u8string());
+    require(parallel.size() == priorSize, "Failed parallel load published partial records");
+    compareRecords(prior, parallel.observation(0));
+
+    auto resourceCount = [](const fs::path& path) {
+        if (!fs::is_directory(path)) return std::size_t{0};
+        return static_cast<std::size_t>(std::distance(fs::directory_iterator(path), fs::directory_iterator{}));
+    };
+    const auto fds = resourceCount("/proc/self/fd"), threads = resourceCount("/proc/self/task");
+    inputs.assign(1024,early.u8string());
+    bool cancelled = false;
+    last = 0;
+    const auto start = std::chrono::steady_clock::now();
+    expectError([&] {
+        parallel.load(inputs,root,flags.u8string(),observation_io::SelectionKind::Files,
+            [&](std::size_t done, std::size_t total) {
+                require(done >= last && done < total, "Cancelled load reported completion");
+                last = done;
+                if (done > 0) cancelled = true;
+            }, [&] { return cancelled; });
+    }, "cancelled");
+    require(last > 0 && last < inputs.size() && parallel.size() == priorSize,
+            "Cancellation did not preserve existing dataset");
+    compareRecords(prior,parallel.observation(0));
+    // Legacy throwing callback must also stop the decoder pool and join.
+    expectError([&] {
+        parallel.load(inputs,root,flags.u8string(),observation_io::SelectionKind::Files,
+            [](std::size_t done, std::size_t) { if (done) throw std::runtime_error("interrupted"); });
+    }, "interrupted");
+    require(resourceCount("/proc/self/fd") == fds && resourceCount("/proc/self/task") == threads,
+            "Cancellation leaked file descriptors or threads");
+    inputs.resize(128);
+    for (int repeat = 0; repeat < 3; ++repeat) {
+        parallel.load(inputs,root,flags.u8string(),observation_io::SelectionKind::Files);
+        require(parallel.size() == inputs.size(), "Repeat load lost records");
+        parallel = parallel.emptyWithCurrentSettings(true);
+        require(parallel.empty() && resourceCount("/proc/self/fd") == fds &&
+                resourceCount("/proc/self/task") == threads, "Repeat load/close leaked workers or handles");
+    }
+    std::cout << "Parallel loading equivalence and lifecycle passed; cancellation elapsed "
+              << std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()
+              << " ms, reentrant=" << observation_io::supportsParallelReads() << '\n';
+}
+
 void testExportErrors(const fs::path& root, const fs::path& early)
 {
     spectral_container fromDisk;
@@ -578,6 +743,8 @@ int main(int argc, char** argv)
         testSnapshotExports(output, early);
         testLoading(output, early, late);
         testGrids(output, early, late);
+        testLegacyNumericKeywords(output, early);
+        testParallelLoading(output, early, late);
         testWriteBack(output, early, late);
         testCalibration(output);
         testExportErrors(output, early);

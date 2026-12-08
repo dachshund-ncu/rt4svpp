@@ -9,6 +9,8 @@
 #include <QJsonObject>
 #include <QSettings>
 #include <QTimer>
+#include <QProgressBar>
+#include <QPushButton>
 #include <iostream>
 
 namespace {
@@ -37,11 +39,12 @@ int main(int argc, char** argv)
     clock.start();
     QApplication app(argc, argv);
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 4 && argc != 5) return 2;
     QSettings("NCU", "RT4SV++").setValue("Updates/automatic", false);
     QJsonObject result;
     {
         body window;
+        if (argc >= 4) window.dynspecWidget->dataTable->setLoadConfiguration({std::stoul(argv[2]),std::stoul(argv[3])});
         window.resize(1440, 900);
         settle();
         result["startup_welcome_ms"] = clock.nsecsElapsed()/1e6;
@@ -53,6 +56,59 @@ int main(int argc, char** argv)
         session.inputType = Session::InputType::List;
         session.workingDirectory = list.absolutePath();
         session.options.inputFiles = {list.absoluteFilePath().toStdString()};
+        if (argc == 5) {
+            const std::string mode = argv[4];
+            if (mode != "cancel" && mode != "shutdown") return 2;
+            // Establish an active workspace, then cancel/quit during a real replacement.
+            Session initial = session;
+            initial.options.inputFiles = {(list.absolutePath()+"/list-5").toStdString()};
+            emit welcome->sessionRequested(initial);
+            settle();
+            auto* data = window.dynspecWidget->dataTable;
+            if (data->size() != 5) return 5;
+            const auto oldPath = data->observation(0).absolutePath;
+            bool requested = false, monotonic = true;
+            int last = -1;
+            QElapsedTimer cancelClock;
+            QTimer poll;
+            poll.setInterval(1);
+            QObject::connect(&poll, &QTimer::timeout, &window, [&] {
+                auto* dialog = window.findChild<QDialog*>("observationLoading");
+                if (!dialog) return;
+                auto* bar = dialog->findChild<QProgressBar*>();
+                if (!bar || bar->maximum() < 1) return;
+                if (last >= 0 && bar->value() < last) monotonic = false;
+                last = bar->value();
+                if (last <= 0 || last >= bar->maximum() || requested) return;
+                requested = true;
+                cancelClock.start();
+                poll.stop();
+                if (mode == "shutdown")
+                    QCoreApplication::quit();
+                else
+                    dialog->findChild<QPushButton*>("cancelObservationLoading")->click();
+            });
+            auto replace = [&] {
+                poll.start();
+                emit welcome->sessionRequested(session);
+                poll.stop();
+            };
+            if (mode == "shutdown") {
+                QTimer::singleShot(0, &window, replace);
+                app.exec();
+            } else {
+                replace();
+            }
+            if (!requested || !monotonic || data->size() != 5 ||
+                data->observation(0).absolutePath != oldPath ||
+                window.findChild<QDialog*>("observationLoading")) return 6;
+            result["cancel_request_to_return_ms"] = cancelClock.nsecsElapsed()/1e6;
+            result["progress_at_request"] = last;
+            result["previous_workspace_preserved"] = true;
+            result["mode"] = QString::fromStdString(mode);
+            std::cout << QJsonDocument(result).toJson(QJsonDocument::Compact).constData() << '\n';
+            return 0;
+        }
         auto load = [&](const char* prefix) {
             QElapsedTimer elapsed;
             qint64 previous = 0, maximumGap = 0;
@@ -81,6 +137,11 @@ int main(int argc, char** argv)
         load("first_usable_workspace");
         if (!window.dynspecWidget->isVisible() || window.dynspecWidget->dataTable->empty()) return 4;
         result["observations"] = static_cast<int>(window.dynspecWidget->dataTable->size());
+        const auto metrics = window.dynspecWidget->dataTable->lastLoadMetrics();
+        result["workers"] = static_cast<int>(metrics.workers);
+        result["batch"] = static_cast<int>(metrics.batchSize);
+        result["scientific_load_ms"] = metrics.totalMs;
+        result["workspace_and_session_overhead_ms"] = result["first_usable_workspace_ms"].toDouble() - metrics.totalMs;
         load("replacement");
         if (auto* close = window.filesM->findChild<QAction*>("closeCurrentSession")) {
             close->trigger();

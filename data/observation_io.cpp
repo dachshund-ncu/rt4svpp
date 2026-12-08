@@ -289,40 +289,105 @@ void readAvr(Observation& observation)
     observation.molecule = "--------";
 }
 
-double readFitsNumber(CCfits::ExtHDU& table, const char* key)
+// The decoder uses only per-file CFITSIO handles. CCfits has mutable
+// process-wide state and is deliberately not called from decoder threads.
+class MissingFitsKeyword : public std::runtime_error
 {
+public:
+    explicit MissingFitsKeyword(const char* key)
+        : std::runtime_error(std::string("Missing FITS keyword ") + key) {}
+};
+
+void checkFits(int status)
+{
+    if (!status) return;
+    char message[FLEN_STATUS]{};
+    fits_get_errstatus(status, message);
+    // A reentrant CFITSIO maintains a per-thread error stack.
+    fits_clear_errmsg();
+    throw std::runtime_error(std::string("FITS Error: ") + message);
+}
+
+char fitsKeywordType(fitsfile* file, const char* key)
+{
+    char raw[FLEN_VALUE]{};
+    int status = 0;
+    fits_read_keyword(file, key, raw, nullptr, &status);
+    if (status == KEY_NO_EXIST) {
+        fits_clear_errmsg();
+        throw MissingFitsKeyword(key);
+    }
+    checkFits(status);
+    char type = 0;
+    fits_get_keytype(raw, &type, &status);
+    checkFits(status);
+    return type;
+}
+
+std::string fitsString(fitsfile* file, const char* key)
+{
+    char text[FLEN_VALUE]{};
+    int status = 0;
+    fits_read_key(file, TSTRING, key, text, nullptr, &status);
+    checkFits(status);
+    return text;
+}
+
+double readFitsNumber(fitsfile* file, const char* key)
+{
+    const auto type = fitsKeywordType(file, key);
     double value;
-    try {
-        table.readKey(key, value);
-    } catch (const CCfits::FitsException&) {
-        std::string text;
-        table.readKey(key, text);
-        auto input = numberStream(text);
+    if (type == 'C') {
+        // Historical numeric-string fallback uses a classic locale and
+        // requires the complete value, not just a numeric prefix.
+        auto input = numberStream(fitsString(file, key));
         if (!(input >> value))
             throw std::runtime_error(std::string("Invalid FITS keyword ") + key);
         input >> std::ws;
         if (!input.eof())
             throw std::runtime_error(std::string("Invalid FITS keyword ") + key);
+    } else if (type == 'I' || type == 'F') {
+        int status = 0;
+        fits_read_key(file, TDOUBLE, key, &value, nullptr, &status);
+        checkFits(status);
+    } else {
+        throw std::runtime_error(std::string("Invalid FITS keyword ") + key);
     }
     if (!std::isfinite(value))
         throw std::runtime_error(std::string("Nonfinite FITS keyword ") + key);
     return value;
 }
 
-double optionalFitsNumber(CCfits::ExtHDU& table, const char* key, double fallback = 0.)
+double optionalFitsNumber(fitsfile* file, const char* key, double fallback = 0.)
 {
     try {
-        return readFitsNumber(table, key);
-    } catch (const CCfits::HDU::NoSuchKeyword&) {
+        return readFitsNumber(file, key);
+    } catch (const MissingFitsKeyword&) {
         return fallback;
     }
 }
 
-std::string readFitsText(CCfits::ExtHDU& table, const char* key)
+std::string readFitsText(fitsfile* file, const char* key)
 {
-    std::string value;
-    table.readKey(key, value);
-    return value;
+    const auto type = fitsKeywordType(file, key);
+    if (type == 'C') return fitsString(file, key);
+    if (type == 'I') {
+        // Preserve the legacy integer-to-text conversion without passing
+        // through a floating formatting step (which would round long IDs).
+        LONGLONG value = 0;
+        int status = 0;
+        fits_read_key(file, TLONGLONG, key, &value, nullptr, &status);
+        checkFits(status);
+        return std::to_string(value);
+    }
+    if (type == 'F') {
+        // CCfits also permits numeric real keywords to be read as strings.
+        std::ostringstream output;
+        output.imbue(std::locale::classic());
+        output << readFitsNumber(file, key);
+        return output.str();
+    }
+    throw std::runtime_error(std::string("Invalid FITS keyword ") + key);
 }
 
 // A missing unit is routine for historical observations. Avoid throwing
@@ -336,15 +401,15 @@ std::string readFitsUnit(fitsfile* file, const std::string& key)
         fits_clear_errmsg();
         return {};
     }
-    if (status) throw CCfits::FitsError(status);
+    checkFits(status);
     char type = 0;
     fits_get_keytype(raw, &type, &status);
-    if (status) throw CCfits::FitsError(status);
+    checkFits(status);
     if (type != 'C')
         throw std::runtime_error("Expected a string intensity unit in " + key);
     char text[FLEN_VALUE]{};
     fits_read_key(file, TSTRING, key.c_str(), text, nullptr, &status);
-    if (status) throw CCfits::FitsError(status);
+    checkFits(status);
     const std::string value(text);
     const auto first = value.find_first_not_of(" \t\r\n");
     return first == std::string::npos ? std::string{} :
@@ -353,40 +418,56 @@ std::string readFitsUnit(fitsfile* file, const std::string& key)
 
 void readFits(Observation& observation)
 {
-    CCfits::FITS file(observation.absolutePath, CCfits::Read);
-    auto& table = file.extension(1);
-    if (dynamic_cast<CCfits::BinTable*>(&table) == nullptr)
+    fitsfile* handle = nullptr;
+    int status = 0;
+    fits_open_diskfile(&handle, observation.absolutePath.c_str(), READONLY, &status);
+    checkFits(status);
+    const auto close = [](fitsfile* file) {
+        int ignored = 0;
+        fits_close_file(file, &ignored);
+    };
+    std::unique_ptr<fitsfile, decltype(close)> opened(handle, close);
+    int hduType = 0;
+    fits_movabs_hdu(handle, 2, &hduType, &status);
+    checkFits(status);
+    if (hduType != BINARY_TBL)
         throw std::runtime_error("FITS extension 1 must be a binary table");
-    const auto count = table.rows();
+    long count = 0;
+    fits_get_num_rows(handle, &count, &status);
+    checkFits(status);
     if (count <= 2 * static_cast<long>(maskedEdgeChannels) || count > std::numeric_limits<int>::max())
         throw std::runtime_error("Unsupported FITS channel count");
 
     observation.format = ObservationFormat::Fits;
-    observation.systemicVelocityKmPerSecond = readFitsNumber(table, "VSYS");
-    observation.restFrequencyMHz = readFitsNumber(table, "FREQ") / 1000000.;
-    observation.bandwidthMHz = readFitsNumber(table, "FRQ_RANG");
-    observation.azimuth = optionalFitsNumber(table, "AZ");
-    observation.zenithDistance = optionalFitsNumber(table, "Z");
+    observation.systemicVelocityKmPerSecond = readFitsNumber(handle, "VSYS");
+    observation.restFrequencyMHz = readFitsNumber(handle, "FREQ") / 1000000.;
+    observation.bandwidthMHz = readFitsNumber(handle, "FRQ_RANG");
+    observation.azimuth = optionalFitsNumber(handle, "AZ");
+    observation.zenithDistance = optionalFitsNumber(handle, "Z");
     observation.elevation = 90. - observation.zenithDistance;
     try {
-        const double first = readFitsNumber(table, "TSYS1");
-        const double second = readFitsNumber(table, "TSYS2");
+        const double first = readFitsNumber(handle, "TSYS1");
+        const double second = readFitsNumber(handle, "TSYS2");
         observation.systemTemperature = (first + second) / 2.;
-    } catch (const CCfits::HDU::NoSuchKeyword&) {
-        observation.systemTemperature = optionalFitsNumber(table, "TSYS");
+    } catch (const MissingFitsKeyword&) {
+        observation.systemTemperature = optionalFitsNumber(handle, "TSYS");
     }
-    observation.dopplerTotalKmPerSecond = readFitsNumber(table, "DOPP_VTO");
-    setSource(observation, readFitsText(table, "OBJECT"));
-    observation.isoTime = readFitsText(table, "DATE-OBS");
+    observation.dopplerTotalKmPerSecond = readFitsNumber(handle, "DOPP_VTO");
+    setSource(observation, readFitsText(handle, "OBJECT"));
+    observation.isoTime = readFitsText(handle, "DATE-OBS");
     observation.dateTime = parseFitsDate(observation.isoTime);
     const auto [year, month, day, hour, minute, second] = observation.dateTime;
     setDate(observation, day + hour / 24. + minute / 24. / 60. + second / 24. / 3600.);
     setAxes(observation, observation.systemicVelocityKmPerSecond + observation.dopplerTotalKmPerSecond, count);
 
-    const std::array<const char*, 2> columnNames{"Pol 1", "Pol 2"};
-    auto* handle = file.fitsPointer();
-    auto leftUnit = readFitsUnit(handle, "TUNIT" + std::to_string(table.column(columnNames[0]).index()));
-    auto rightUnit = readFitsUnit(handle, "TUNIT" + std::to_string(table.column(columnNames[1]).index()));
+    std::array<int, 2> columns{};
+    std::array<std::array<char, 6>, 2> names{{{"Pol 1"}, {"Pol 2"}}};
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        fits_get_colnum(handle, CASESEN, names[i].data(), &columns[i], &status);
+        checkFits(status);
+    }
+    auto leftUnit = readFitsUnit(handle, "TUNIT" + std::to_string(columns[0]));
+    auto rightUnit = readFitsUnit(handle, "TUNIT" + std::to_string(columns[1]));
     if (leftUnit.empty() || rightUnit.empty()) {
         const auto fallback = readFitsUnit(handle, "BUNIT");
         if (leftUnit.empty()) leftUnit = fallback;
@@ -398,14 +479,13 @@ void readFits(Observation& observation)
                                  (rightUnit.empty() ? "undeclared" : rightUnit) + ")");
     observation.intensityUnit = leftUnit;
     for (std::size_t pol = Lhc; pol <= Rhc; ++pol) {
-        auto& column = table.column(columnNames[pol - Lhc]);
-        if (column.repeat() != 1 || column.varLength())
-            throw std::runtime_error("Expected scalar samples in FITS polarization column");
-        int status = 0;
+        const int column = columns[pol - Lhc];
         int typeCode = 0;
         long repeat = 0, width = 0;
-        fits_get_coltype(handle, column.index(), &typeCode, &repeat, &width, &status);
-        if (status) throw CCfits::FitsError(status);
+        fits_get_coltype(handle, column, &typeCode, &repeat, &width, &status);
+        checkFits(status);
+        if (repeat != 1 || typeCode < 0)
+            throw std::runtime_error("Expected scalar samples in FITS polarization column");
         // Direct native Float32 reads are lossless for unscaled E columns.
         // Scaled E, D, and other types retain the original physical TDOUBLE
         // decode, including its treatment of null values and scaling.
@@ -413,14 +493,16 @@ void readFits(Observation& observation)
         const auto decode = [&](auto& flux, int type) {
             using Value = typename std::decay_t<decltype(flux)>::value_type;
             Value nullValue = std::numeric_limits<Value>::quiet_NaN();
-            fits_read_col(handle, type, column.index(), 1, 1, count,
+            fits_read_col(handle, type, column, 1, 1, count,
                           &nullValue, flux.data(), &anyNull, &status);
-            if (status) throw CCfits::FitsError(status);
+            checkFits(status);
             std::fill_n(flux.begin(), maskedEdgeChannels, Value{0});
             std::fill_n(flux.rbegin(), maskedEdgeChannels, Value{0});
             std::reverse(flux.begin(), flux.end());
         };
-        if (typeCode == TFLOAT && column.scale() == 1.0 && column.zero() == 0.0) {
+        if (typeCode == TFLOAT &&
+            optionalFitsNumber(handle, ("TSCAL" + std::to_string(column)).c_str(), 1.0) == 1.0 &&
+            optionalFitsNumber(handle, ("TZERO" + std::to_string(column)).c_str(), 0.0) == 0.0) {
             std::vector<float> flux(count);
             decode(flux, TFLOAT);
             observation.flux[pol] = SampleRow(std::move(flux));
@@ -434,14 +516,16 @@ void readFits(Observation& observation)
     }
     spectral_analysis::deriveStokes(observation);
 
-    observation.equinox = readFitsNumber(table, "EQUINOX");
-    observation.rightAscension = readFitsText(table, "SRC_RA");
-    observation.declination = readFitsText(table, "SRC_DEC");
-    observation.frequencyBeginMHz = readFitsNumber(table, "FRQ_BEG");
-    observation.frequencyEndMHz = readFitsNumber(table, "FRQ_END");
-    observation.dopplerSunKmPerSecond = readFitsNumber(table, "DOPP_VSU");
-    observation.dopplerObserverKmPerSecond = readFitsNumber(table, "DOPP_VOB");
-    observation.molecule = readFitsText(table, "MOLECULE");
+    observation.equinox = readFitsNumber(handle, "EQUINOX");
+    observation.rightAscension = readFitsText(handle, "SRC_RA");
+    observation.declination = readFitsText(handle, "SRC_DEC");
+    observation.frequencyBeginMHz = readFitsNumber(handle, "FRQ_BEG");
+    observation.frequencyEndMHz = readFitsNumber(handle, "FRQ_END");
+    observation.dopplerSunKmPerSecond = readFitsNumber(handle, "DOPP_VSU");
+    observation.dopplerObserverKmPerSecond = readFitsNumber(handle, "DOPP_VOB");
+    observation.molecule = readFitsText(handle, "MOLECULE");
+    fits_close_file(opened.release(), &status);
+    checkFits(status);
 }
 
 class TemporaryDirectory
@@ -602,6 +686,11 @@ void checkRevision(const fs::path& path, const Observation& observation)
 
 } // namespace
 
+bool supportsParallelReads()
+{
+    return fits_is_reentrant() != 0;
+}
+
 SelectionKind selectionKind(const fs::path& path)
 {
     return classify(path) == InputKind::Text ? SelectionKind::List : SelectionKind::Files;
@@ -651,8 +740,6 @@ Observation read(const std::filesystem::path& path)
         if (observation.fileTime != fs::last_write_time(path) || observation.fileSize != fs::file_size(path))
             throw std::runtime_error("Observation changed while it was being read");
         return observation;
-    } catch (const CCfits::FitsException& error) {
-        throw std::runtime_error(path.u8string() + ": " + error.message());
     } catch (const std::exception& error) {
         throw std::runtime_error(path.u8string() + ": " + error.what());
     }

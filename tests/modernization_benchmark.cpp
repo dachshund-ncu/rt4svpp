@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <ctime>
 
 namespace {
 qint64 memoryKiB(const QString& key)
@@ -89,8 +90,8 @@ int main(int argc, char** argv)
     startup.start();
     QApplication app(argc, argv);
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
-    if (argc != 3) {
-        std::cerr << "usage: modernization-benchmark science|benchmark list-file\n";
+    if (argc != 3 && argc != 5) {
+        std::cerr << "usage: modernization-benchmark science|benchmark|load list-file [workers batch]\n";
         return 2;
     }
     QJsonObject result;
@@ -98,12 +99,35 @@ int main(int argc, char** argv)
     try {
         spectral_container data;
         const std::string list = argv[2];
+        if (argc == 5) data.setLoadConfiguration({std::stoul(argv[3]), std::stoul(argv[4])});
         result["initial_rss_kib"] = memoryKiB("VmRSS");
+        const auto cpu = std::clock();
         measure(result, "load_ms", [&] { data.load({list}); });
+        result["load_cpu_ms"] = 1000.0 * (std::clock()-cpu) / CLOCKS_PER_SEC;
+        auto addMetrics = [&](const QString& prefix) {
+            const auto& metrics = data.lastLoadMetrics();
+            result[prefix+"workers"] = static_cast<int>(metrics.workers);
+            result[prefix+"batch"] = static_cast<int>(metrics.batchSize);
+            result[prefix+"resolution_ms"] = metrics.resolutionMs;
+            result[prefix+"decode_ms"] = metrics.decodeMs;
+            result[prefix+"worker_elapsed_ms"] = metrics.workerElapsedMs;
+            result[prefix+"launch_ms"] = metrics.launchMs;
+            result[prefix+"merge_ms"] = metrics.mergeMs;
+            result[prefix+"finalize_ms"] = metrics.finalizeMs;
+        };
+        addMetrics("");
+        result["reentrant"] = observation_io::supportsParallelReads();
         result["observations"] = static_cast<int>(data.size());
         result["dataset_rss_kib"] = memoryKiB("VmRSS");
         if (std::string(argv[1]) == "science") {
             science(data);
+            return 0;
+        }
+        if (std::string(argv[1]) == "load") {
+            result["peak_rss_kib"] = memoryKiB("VmHWM");
+            data = spectral_container{};
+            result["closed_rss_kib"] = memoryKiB("VmRSS");
+            std::cout << QJsonDocument(result).toJson(QJsonDocument::Compact).constData() << '\n';
             return 0;
         }
         // Decode one record at a time, without retaining arrays.
@@ -144,6 +168,7 @@ int main(int argc, char** argv)
         measure(result, "aov_export_ms", [&] { data.averageOverVelocity4Pols(900, 1100, true); });
         measure(result, "integration_export_ms", [&] { data.integrate4Pols(900, 1100, true); });
         measure(result, "replace_ms", [&] { data.load({list}); });
+        addMetrics("replacement_");
         result["replacement_rss_kib"] = memoryKiB("VmRSS");
         data = spectral_container{};
         result["closed_rss_kib"] = memoryKiB("VmRSS");
