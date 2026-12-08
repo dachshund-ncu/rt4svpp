@@ -91,7 +91,7 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
     if (argc != 3 && argc != 5) {
-        std::cerr << "usage: modernization-benchmark science|benchmark|load list-file [workers batch]\n";
+        std::cerr << "usage: modernization-benchmark science|benchmark|velocity|load list-file [workers batch]\n";
         return 2;
     }
     QJsonObject result;
@@ -130,8 +130,10 @@ int main(int argc, char** argv)
             std::cout << QJsonDocument(result).toJson(QJsonDocument::Compact).constData() << '\n';
             return 0;
         }
+        const bool stress=std::string(argv[1])=="stress";
+        const bool velocityOnly=std::string(argv[1])=="velocity"||stress;
         // Decode one record at a time, without retaining arrays.
-        measure(result, "decode_only_ms", [&] {
+        if(!velocityOnly) measure(result, "decode_only_ms", [&] {
             for (const auto& path : data.resolvedInputs())
                 (void)observation_io::read(path);
         });
@@ -142,6 +144,21 @@ int main(int argc, char** argv)
             settle();
             measure(result, "initial_workspace_ms", [&] { view.firstPlotOnDynamicSpectrum(); });
             result["workspace_rss_kib"] = memoryKiB("VmRSS");
+            result["geometry_bytes"]=static_cast<qint64>(view.heatMap->geometryBytes());
+            if(stress) {
+                if(view.heatMap->data()->keySize()!=0||view.heatMap->data()->valueSize()!=0)
+                    throw std::runtime_error("Unexpected rectangular display matrix in native-grid renderer.");
+                result["regular_matrix_cells"]=0;
+                std::size_t payload=0;
+                for(const auto& record:data.observations())for(const auto& row:record.flux)payload+=row.storageBytes();
+                result["native_sample_payload_bytes"]=static_cast<qint64>(payload);
+                result["viewport_raster_bytes"]=static_cast<qint64>(view.heatMap->viewportRaster().sizeInBytes());
+                view.heatMap->invalidateSamples();
+                QElapsedTimer timer;timer.start();
+                auto range=view.heatMap->visibleColorRange(view.heatMapPlot->xAxis->range(),view.heatMapPlot->yAxis->range(),false);
+                result["visible_statistics_ms"]=timer.nsecsElapsed()/1e6;
+                result["visible_upper"]=range.upper;
+            }
             measure(result, "polarization_ms", [&] { view.choosePolV(); });
             measure(result, "log_ms", [&] { view.setLogScale->setChecked(true); view.setLogScale_slot(); });
             measure(result, "palette_ms", [&] { view.setColorGradient(QCPColorGradient::gpThermal); });
@@ -156,21 +173,28 @@ int main(int argc, char** argv)
                 plot->yAxis->moveRange(plot->yAxis->range().size() * 0.1);
                 plot->replot(QCustomPlot::rpQueuedReplot);
             });
-            measure(result, "selection_both_ms", [&] { view.setMapPressed(data.size()/2, 1024); });
-            measure(result, "selection_epoch_ms", [&] { view.setMapPressed(data.size()/2+1, 1024); });
-            measure(result, "selection_channel_ms", [&] { view.setMapPressed(data.size()/2+1, 1025); });
+            const auto first=data.size()/2, next=std::min(first+1,data.size()-1);
+            const auto channel=std::min<std::size_t>(1024,data.observation(first).channels.size()-1);
+            const auto nextChannel=std::min<std::size_t>(1024,data.observation(next).channels.size()-1);
+            measure(result, "selection_both_ms", [&] { view.setMapPressed(first,channel); });
+            measure(result, "selection_epoch_ms", [&] { if(velocityOnly) view.nextEpoch(); else view.setMapPressed(next,nextChannel); });
+            measure(result, "selection_channel_ms", [&] { view.setMapPressed(next,std::min(nextChannel+1,data.observation(next).channels.size()-1)); });
+            measure(result, "velocity_curve_ms", [&] { auto curve=view.selectedLightCurve(); result["curve_rows"]=static_cast<int>(curve.epochs.size()); });
+            measure(result, "velocity_aov_ms", [&] { auto curve=data.averageVelocityInterval(-.5,.5); result["aov_rows"]=static_cast<int>(curve.epochs.size()); });
             result["post_interaction_rss_kib"] = memoryKiB("VmRSS");
         }
+        if(!velocityOnly) {
         measure(result, "aot_compute_ms", [&] {
             auto average = spectral_analysis::averageOverTime(data.observations(), 0, data.size());
             result["aot_check"] = average.flux[StokesI][1024];
         });
         measure(result, "aov_export_ms", [&] { data.averageOverVelocity4Pols(900, 1100, true); });
         measure(result, "integration_export_ms", [&] { data.integrate4Pols(900, 1100, true); });
+        }
         measure(result, "replace_ms", [&] { data.load({list}); });
         addMetrics("replacement_");
         result["replacement_rss_kib"] = memoryKiB("VmRSS");
-        data = spectral_container{};
+        measure(result,"close_ms",[&]{data = spectral_container{};});
         result["closed_rss_kib"] = memoryKiB("VmRSS");
         result["peak_rss_kib"] = memoryKiB("VmHWM");
         std::cout << QJsonDocument(result).toJson(QJsonDocument::Compact).constData() << '\n';

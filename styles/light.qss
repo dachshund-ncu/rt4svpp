@@ -312,3 +312,28 @@ QToolTip {
     border-color: #372E33;
     border-radius: 4px;
 }
+
+QWidget#analysisControls,
+QWidget#analysisViewport,
+QScrollArea#analysisScroll {
+    background-color: #FBF0F3;
+}
+QWidget#timeSeriesAnalysis QLineEdit {
+    background-color: #FFF8FA;
+    border-color: #82737A;
+}
+QWidget#timeSeriesAnalysis QLineEdit:disabled {
+    background-color: #EFE3E8;
+    border-color: #D6C4CC;
+}
+QTableView#periodogramPeaks {
+    background-color: #FFF8FA;
+    border-color: #D6C4CC;
+    gridline-color: #D6C4CC;
+    selection-background-color: #F3DFE7;
+    selection-color: #34252D;
+}
+QTableView#periodogramPeaks QHeaderView::section {
+    background-color: #EFE3E8;
+    border-bottom-color: #D6C4CC;
+}

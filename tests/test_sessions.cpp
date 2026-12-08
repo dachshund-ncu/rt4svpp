@@ -701,6 +701,269 @@ private slots:
         QCOMPARE(plot->yAxis->range(), velocities);
     }
 
+    void heterogeneousGeometryAndSelection()
+    {
+        std::vector<Observation> records(4);
+        const std::vector<std::vector<double>> axes{{-4,-2,1,7},{8,3,1,-1,-3},{20,22,24},{-3.5,-1.5,1.5,4.5}};
+        for (std::size_t i=0;i<records.size();++i) {
+            auto& record=records[i];
+            record.source="native grids"; record.filename=std::to_string(i); record.mjd=55000+(i==3?5:i);
+            record.velocityKmPerSecond=SharedAxis(axes[i]);
+            std::vector<double> channels(axes[i].size());
+            for(std::size_t j=0;j<channels.size();++j) channels[j]=j+1;
+            record.channels=SharedAxis(channels);
+            for(std::size_t pol=0;pol<4;++pol) {
+                auto row=channels;
+                for(auto& v:row) v+=10*i+100*pol;
+                record.flux[pol]=SampleRow(std::move(row));
+            }
+            record.rms.fill(.1*(i+1));
+        }
+        records[3].flux[StokesI].writable()[2]=std::numeric_limits<double>::quiet_NaN();
+        spectral_container data(std::move(records));
+        heat_map_widget view(&data); view.resize(1300,800); view.show(); view.firstPlotOnDynamicSpectrum();
+        QCoreApplication::processEvents();
+        auto* map=view.heatMap; auto* plot=view.heatMapPlot;
+        QVERIFY(!map->homogeneous()); QCOMPARE(map->fullVelocityRange(),QCPRange(-5,25));
+        QCOMPARE(map->data()->keySize(),0);QCOMPARE(map->data()->valueSize(),0);
+        QCOMPARE(map->channelAt(1,8),0); QCOMPARE(map->channelAt(1,-4),4);
+        QCOMPARE(map->channelAt(2,1),-1); QCOMPARE(map->channelAt(2,25),2);
+        QCOMPARE(map->nativeCellRange(1,0),QCPRange(5.5,10.5));
+        view.setMapPressed(0,2);
+        QCOMPARE(view.requestedVelocity(),1.0);
+        QCOMPARE(view.lcsPlot->graph(0)->data()->at(1)->value,13.0);
+        QVERIFY(std::isnan(view.lcsPlot->graph(0)->data()->at(2)->value));
+        QVERIFY(std::isnan(view.lcsPlot->graph(0)->data()->at(3)->value));
+        view.nextEpoch();
+        QCOMPARE(view.xIndex,1UL); QCOMPARE(view.yIndex,2UL);
+        QCOMPARE(view.spectrumPlot->graph(0)->data()->size(),5);
+        view.nextEpoch();
+        QVERIFY(!view.hasSelectedChannel()); QVERIFY(!view.rectangle->visible());
+        QCOMPARE(view.requestedVelocity(),1.0);
+        QCOMPARE(view.spectrumPlot->graph(0)->data()->size(),3);
+        QVERIFY(view.leftLabel->text().contains("Unavailable"));
+        view.prevEpoch(); QVERIFY(view.hasSelectedChannel());
+        view.nextChan(); QCOMPARE(view.requestedVelocity(),-1.0);
+        view.setMapPressed(0,2);
+        auto check=[&](Polarization pol,bool log) {
+            const QCPRange time=map->fullTimeRange(),vel(-2,5);
+            std::vector<double> values;
+            double rms=0; int contributors=0;
+            for(std::size_t i=0;i<data.size();++i) {
+                auto ordered=axes[i]; const bool ascending=ordered.front()<ordered.back();
+                if(!ascending)std::reverse(ordered.begin(),ordered.end());
+                const auto e=ScientificColorMap::edges(ordered);
+                bool any=false;
+                for(std::size_t j=0;j<ordered.size();++j) {
+                    if(e[j+1]<=vel.lower||e[j]>=vel.upper)continue;
+                    const auto ch=ascending?j:ordered.size()-1-j;
+                    const auto value=data.observation(i).flux[pol][ch];
+                    if(std::isfinite(value)){values.push_back(value);any=true;}
+                }
+                if(any){++contributors;rms+=data.observation(i).rms[pol];}
+            }
+            std::sort(values.begin(),values.end());
+            const auto upper=values[values.size()-values.size()/1000-1];
+            auto range=map->visibleColorRange(time,vel,log);
+            QVERIFY(std::abs(range.lower-2*rms/contributors)<1e-12);
+            QCOMPARE(range.upper,upper);
+        };
+        for(auto pol:{StokesI,StokesV,Lhc,Rhc}) {
+            map->setSamples(pol,false);check(pol,false);check(pol,true);
+        }
+        view.choosePolI();
+        plot->replot();
+        const auto& raster=map->viewportRaster(); QVERIFY(!raster.isNull());
+        auto pixelAt=[&](double time,double vel) {
+            const auto rect=plot->axisRect()->rect();
+            const int x=std::clamp(int((plot->xAxis->coordToPixel(time)-rect.left())*raster.width()/rect.width()),0,raster.width()-1);
+            const int y=std::clamp(int((plot->yAxis->coordToPixel(vel)-rect.top())*raster.height()/rect.height()),0,raster.height()-1);
+            return raster.pixel(x,y);
+        };
+        QCOMPARE(qAlpha(pixelAt(55002,1)),0);
+        QCOMPARE(qAlpha(pixelAt(55005,1)),0); // missing amplitude native bin extends to epoch 3's time bin
+        QCOMPARE(pixelAt(55001,8),map->gradient().color(11.,map->dataRange()));
+        for(auto pol:{StokesI,StokesV,Lhc,Rhc}) {
+            switch(pol) {
+            case StokesI:view.choosePolI();break;
+            case StokesV:view.choosePolV();break;
+            case Lhc:view.choosePolLHC();break;
+            case Rhc:view.choosePolRHC();break;
+            }
+            for(bool logarithmic:{false,true}) {
+                view.setLogScale->setChecked(logarithmic);view.setLogScale_slot();plot->replot();
+                auto gradient=map->gradient();
+                QCOMPARE(pixelAt(55001,8),gradient.color(data.observation(1).flux[pol][0],map->dataRange(),logarithmic));
+                QCOMPARE(qAlpha(pixelAt(55002,1)),0);
+            }
+        }
+        view.setLogScale->setChecked(false);view.setLogScale_slot();view.choosePolI();
+        data.setNormalizationCoeffs(3,3);
+        view.normalizationB=true;view.updateHeatMap();plot->replot();
+        QCOMPARE(qAlpha(pixelAt(55005,4.5)),0);
+        QCOMPARE(pixelAt(55001,8),map->gradient().color(11./13.,map->dataRange()));
+        data.clearNormalization();view.normalizationB=false;view.updateHeatMap();plot->replot();
+        const QPoint click(qRound(plot->xAxis->coordToPixel(55001)),qRound(plot->yAxis->coordToPixel(8)));
+        QTest::mouseClick(plot,Qt::LeftButton,Qt::NoModifier,click);
+        QCOMPARE(view.xIndex,1UL); QCOMPARE(view.yIndex,0UL);
+        view.setMinVelOnHeatMap();
+        QCOMPARE(plot->yAxis->range().lower,5.5);
+        QCOMPARE(plot->yAxis->range().upper,25.);
+        view.resetHeatMap(); QCOMPARE(plot->yAxis->range(),map->fullVelocityRange());
+        QCOMPARE(view.requestedVelocity(),8.);
+        plot->yAxis->setRange(19,25);plot->replot();
+        QCOMPARE(plot->yAxis->range(),QCPRange(19,25));
+        QVERIFY(view.spectrumPlot->xAxis->range()==plot->yAxis->range());
+        const auto panStart=plot->axisRect()->rect().center();
+        QTest::mousePress(plot,Qt::MiddleButton,Qt::NoModifier,panStart);
+        const auto panEnd=panStart-QPoint(0,plot->axisRect()->rect().height()/2);
+        QMouseEvent move(QEvent::MouseMove,panEnd,plot->mapToGlobal(panEnd),Qt::NoButton,Qt::MiddleButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(plot,&move);
+        QTest::mouseRelease(plot,Qt::MiddleButton,Qt::NoModifier,panEnd);
+        QVERIFY(plot->yAxis->range().lower<19.);
+        view.resetHeatMap();
+        QCOMPARE(view.requestedVelocity(),8.);
+        const auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!screenshots.isEmpty()) {
+            QDir().mkpath(screenshots);
+            for(bool dark:{false,true}) {
+                view.darthMode(dark);plot->replot();QCoreApplication::processEvents();
+                QVERIFY(view.grab().save(QDir(screenshots).filePath(dark?"heterogeneous-dark.png":"heterogeneous-light.png")));
+            }
+        }
+    }
+
+    void heterogeneousFitsAovForm()
+    {
+        const auto fixtureDir=qEnvironmentVariable("RT4SVPP_VELOCITY_FIXTURES");
+        if(fixtureDir.isEmpty()) QSKIP("Set RT4SVPP_VELOCITY_FIXTURES to generated native-grid FITS directory");
+        QTemporaryDir root; QVERIFY(root.isValid());
+        QStringList names{"identical-a.fits","identical-b.fits","subchannel.fits","one-channel.fits","fine.fits","partial.fits","disjoint.fits","missing.fits"};
+        for(const auto& name:names) QVERIFY(QFile::copy(QDir(fixtureDir).filePath(name),root.filePath(name)));
+        body window; window.resize(1300,800);window.show();
+        auto* welcome=window.findChild<WelcomeWidget*>();
+        std::vector<std::string> inputs;
+        for(const auto& name:names) inputs.push_back(name.toStdString());
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,inputs));
+        auto* view=window.dynspecWidget;
+        QCOMPARE(view->dataTable->size(),std::size_t(8));
+        QVERIFY(view->heatMap->ordinalTime());
+        view->setMapPressed(0,75);
+        const auto mapScreenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!mapScreenshots.isEmpty()) {
+            QDir().mkpath(mapScreenshots);
+            for(bool dark:{false,true}) {
+                window.set_dark_mode(dark);QCoreApplication::processEvents();
+                view->resetHeatMap();
+                QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(mapScreenshots).filePath(dark?"native-fits-dark.png":"native-fits-light.png")));
+                view->heatMapPlot->yAxis->setRange(-1,3);
+                view->heatMapPlot->replot();
+                QCoreApplication::processEvents();
+                auto* plot=view->heatMapPlot;
+                const auto& raster=view->heatMap->viewportRaster();
+                const auto rect=plot->axisRect()->rect();
+                const double time=2.0,velocity=1.3;
+                const int rx=std::clamp(int((plot->xAxis->coordToPixel(time)-rect.left())*raster.width()/rect.width()),0,raster.width()-1);
+                const int ry=std::clamp(int((plot->yAxis->coordToPixel(velocity)-rect.top())*raster.height()/rect.height()),0,raster.height()-1);
+                const auto center=plot->yAxis->pixelToCoord(rect.top()+(ry+.5)*rect.height()/raster.height());
+                const auto channel=view->heatMap->channelAt(1,center);
+                const auto amplitude=view->heatMap->sample(1,channel);
+                auto gradient=view->heatMap->gradient();
+                const auto expectedPixel=gradient.color(amplitude,view->heatMap->dataRange());
+                QCOMPARE(raster.pixel(rx,ry),expectedPixel);
+                auto frame=plot->grab().toImage();
+                const auto dpr=plot->devicePixelRatioF();
+                const auto actual=frame.pixel(qRound(plot->xAxis->coordToPixel(time)*dpr),qRound(plot->yAxis->coordToPixel(velocity)*dpr));
+                QCOMPARE(actual,expectedPixel);
+                QVERIFY(window.grab().save(QDir(mapScreenshots).filePath(dark?"native-fits-zoom-dark.png":"native-fits-zoom-light.png")));
+            }
+        }
+        view->resetHeatMap();
+        const auto expectedCurve=view->selectedLightCurve();
+        QTimer::singleShot(0,&window,[] {
+            if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                for(auto* action:menu->actions()) if(action->text()=="Add to Light Curve View") {
+                    menu->setActiveAction(action);QTest::keyClick(menu,Qt::Key_Return);return;
+                }
+                menu->close();
+            }
+        });
+        const auto pointer=QPoint(qRound(view->heatMapPlot->xAxis->coordToPixel(7)),
+                                  qRound(view->heatMapPlot->yAxis->coordToPixel(30)));
+        emit view->heatMapPlot->customContextMenuRequested(pointer);
+        QCOMPARE(window.lightCurveWidget->curveCount(),std::size_t(1));
+        QCOMPARE(window.lightCurveWidget->plot->graph(0)->data()->at(4)->value,expectedCurve.epochs[4].flux[StokesI]);
+        QVERIFY(std::isnan(window.lightCurveWidget->plot->graph(0)->data()->at(6)->value));
+        QCOMPARE(view->requestedVelocity(),expectedCurve.centralVelocity);
+        window.lightCurveWidget->clear();
+        window.openAOVSection();
+        QCOMPARE(window.aovMode->currentIndex(),0);
+        const auto defaultLow=window.aovLower->text().toDouble(),defaultHigh=window.aovUpper->text().toDouble();
+        QCOMPARE(defaultLow,view->dataTable->observation(0).velocityKmPerSecond[74]);
+        QCOMPARE(defaultHigh,view->dataTable->observation(0).velocityKmPerSecond[76]);
+        auto findButton=[&](const QString& text) {
+            for(auto* b:window.averOverVelocityWidget->findChildren<QPushButton*>())if(b->text()==text)return b;
+            return static_cast<QPushButton*>(nullptr);
+        };
+        auto* queue=findButton("Queue interval"); auto* add=findButton("Add to Light Curve View");
+        QVERIFY(queue&&add);
+        queue->click();
+        window.aovMode->setCurrentIndex(1);
+        window.aovReference->setValue(5);
+        window.averOverVelocityWidget->startingChannelInt->setValue(140);
+        window.averOverVelocityWidget->endingChannelInt->setValue(146);
+        queue->click();
+        QCOMPARE(window.aovIntervals->count(),2);
+        const auto second=view->dataTable->averageReferenceChannels(5,140,146);
+        const auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!screenshots.isEmpty()) {
+            QDir().mkpath(screenshots);
+            for(bool dark:{false,true}) {
+                window.set_dark_mode(dark);QCoreApplication::processEvents();
+                QVERIFY(window.averOverVelocityWidget->grab().save(QDir(screenshots).filePath(dark?"velocity-aov-dark.png":"velocity-aov-light.png")));
+            }
+        }
+        add->click();
+        QCOMPARE(window.lightCurveWidget->curveCount(),std::size_t(2));
+        QCOMPARE(window.lightCurveWidget->plot->graph(1)->data()->at(4)->value,second.epochs[4].flux[StokesI]);
+        QVERIFY(std::isnan(window.lightCurveWidget->plot->graph(1)->data()->at(6)->value));
+        const auto saved=window.lightCurveWidget->plot->graph(1)->data()->at(4)->value;
+        view->setMapPressed(5,50);
+        QCOMPARE(window.lightCurveWidget->plot->graph(1)->data()->at(4)->value,saved);
+        view->dataTable->setExportFormat(spectral_container::ExportFormat::Csv,';');
+        view->dataTable->setIncludeVelocityInfo(true);
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        window.lightCurveWidget->exportCurves();
+        const auto collectedPath=QString::fromStdString(view->dataTable->getVelocityAverageFileName(second));
+        const auto expectedPath=root.filePath("expected.csv");
+        view->dataTable->exportVelocityAverage(second,view->dataTable->includesIsoTime(),expectedPath.toStdString());
+        QCOMPARE(contents(collectedPath),contents(expectedPath));
+        // The direct multi-interval export path is independent of collection.
+        window.openAOVSection();
+        window.aovLower->setText("20");window.aovUpper->setText("21");queue->click();
+        window.aovLower->setText("29");window.aovUpper->setText("31");queue->click();
+        QTimer acknowledge;
+        connect(&acknowledge,&QTimer::timeout,&window,[] {
+            if(auto* dialog=dynamic_cast<CustomMessageBox*>(QApplication::activeModalWidget())) dialog->accept();
+        });
+        acknowledge.start(5);
+        window.averOverVelocityWidget->make->click();
+        acknowledge.stop();
+        for(auto interval:{std::pair<double,double>{20,21},{29,31}}) {
+            auto result=view->dataTable->averageVelocityInterval(interval.first,interval.second);
+            const auto path=QString::fromStdString(view->dataTable->getVelocityAverageFileName(result));
+            QVERIFY(QFileInfo::exists(path));
+            QVERIFY(contents(path).contains("native_channel_count"));
+        }
+        window.set_dark_mode(true);window.set_dark_mode(false);
+        window.open_rms_section_slot();
+        QVERIFY(window.rms_sec_w->intVsTime->yAxis->label().contains("unavailable"));
+        window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QVERIFY(view->dataTable->empty());QCOMPARE(window.lightCurveWidget->curveCount(),std::size_t(0));
+        QVERIFY(view->heatMap->timeCenters().empty());
+    }
+
     void nonuniformGeometry()
     {
         std::vector<Observation> records(3);
@@ -869,7 +1132,7 @@ private slots:
         auto* graph = collection->plot->graph(0);
         QCOMPARE(graph->data()->at(1)->key, 2.);
         QCOMPARE(graph->data()->at(1)->value, view->dataTable->observation(1).flux[StokesV][1000]);
-        QVERIFY(graph->name().contains("Channel 1001"));
+        QVERIFY(graph->name().contains("Velocity"));
         QVERIFY(graph->name().endsWith("V"));
         const auto firstValue = graph->data()->at(1)->value;
         collection->plot->xAxis->setRange(1.2, 2.4);
@@ -881,6 +1144,7 @@ private slots:
         QVERIFY(!collection->plot->legend->visible());
 
         window.openAOVSection();
+        window.aovMode->setCurrentIndex(1);
         window.averOverVelocityWidget->startingChannelInt->setValue(100);
         window.averOverVelocityWidget->endingChannelInt->setValue(110);
         const auto expected = view->dataTable->averageOverVelocity(100,110);
@@ -893,7 +1157,10 @@ private slots:
         QCOMPARE(collection->curveCount(), std::size_t(2));
         QCOMPARE(collection->plot->graph(1)->data()->at(2)->value, expected.epochs[2].flux[Lhc]);
         QVERIFY(collection->plot->graph(1)->name().contains("AOV"));
-        QCOMPARE(collection->plot->xAxis->range(), QCPRange(1.2,2.4));
+        // Adding data outside the manual camera expands it; previous range
+        // stays included, and the complete new visible curve is accessible.
+        QVERIFY(collection->plot->xAxis->range().lower <= 1.);
+        QVERIFY(collection->plot->xAxis->range().upper >= 3.);
         collection->legend->setChecked(true);
         collection->resetZoom();
 
@@ -939,6 +1206,528 @@ private slots:
         emit welcome->sessionRequested(definition(root.path(), InputType::Files, {"jy.fits"}));
         QVERIFY(view->colorbar->label().contains("(Jy)"));
         QVERIFY(collection->plot->yAxis->label().contains("(Jy)"));
+    }
+
+    void timeSeriesAnalysisWorkflow()
+    {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("epoch.fits"));
+        body window;window.resize(1440,900);window.show();
+        auto* welcome=window.findChild<WelcomeWidget*>();
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"epoch.fits"}));
+        auto* collection=window.lightCurveWidget;
+        window.openLightCurveA->trigger();
+        auto makeCurve=[](int size) {
+            spectral_container::VelocityAverage curve{};
+            curve.mode=spectral_container::VelocityAverage::Mode::NearestVelocity;
+            curve.intensityUnit="K";curve.lowerVelocity=curve.upperVelocity=curve.centralVelocity=1.24;
+            for(int i=0;i<size;++i){
+                spectral_container::VelocityAverageEpoch e{};e.mjd=55000+i*.81+.1*std::sin(i*.71);
+                e.observationNumber=i+1;e.observationPath="observation "+std::to_string(i);
+                e.flux={2.,3+2*std::sin(2*3.141592653589793*(e.mjd-55000)/17.3),4.,5.};
+                e.rms.fill(.2+.01*(i%5));e.native={12,12,1,1.23,1.23,1.23};
+                if(i==6){auto invalid=e;invalid.flux[StokesV]=std::numeric_limits<double>::quiet_NaN();invalid.observationPath="missing first";curve.epochs.push_back(invalid);}
+                curve.epochs.push_back(e);
+                if(i==6||i==15){auto duplicate=e;duplicate.flux[StokesV]=90;duplicate.rms[StokesV]=.0001;duplicate.observationPath="later duplicate";curve.epochs.push_back(duplicate);}
+            }
+            return curve;
+        };
+        auto first=makeCurve(220);auto second=makeCurve(220);
+        const auto sourceSize=first.epochs.size();
+        collection->addCurve(first,StokesV,false);collection->addCurve(second,StokesI,false);
+        QCOMPARE(collection->curveCount(),std::size_t(2));
+        QCOMPARE(collection->plot->graph(0)->data()->size(),int(sourceSize)); // no ordinary dedup
+        collection->curveList->setCurrentRow(0);
+        QCOMPARE(collection->curveList->currentRow(),0);
+        QTimer::singleShot(0,&window,[] {
+            if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){
+                for(auto* action:menu->actions())if(action->text()=="Periodogram"){menu->setActiveAction(action);QTest::keyClick(menu,Qt::Key_Return);return;}
+                menu->close();
+            }
+        });
+        emit collection->curveList->customContextMenuRequested(collection->curveList->visualItemRect(collection->curveList->item(1)).center());
+        auto* analysis=qobject_cast<TimeSeriesWidget*>(collection->tabs->currentWidget());
+        QVERIFY(analysis);QCOMPARE(analysis->polarization(),StokesV);
+        QCOMPARE(analysis->source()->epochs.size(),sourceSize);
+        QVERIFY(analysis->sampleStatistics->text().contains("Duplicate MJD excluded: 2"));
+        QVERIFY(analysis->sampleStatistics->text().contains("Unique valid: 220"));
+        auto* other=collection->openAnalysis();QVERIFY(other&&other!=analysis);
+        QCOMPARE(other->source().get(),analysis->source().get());
+        QCOMPARE(collection->tabs->count(),3);
+        collection->curveList->setCurrentRow(1);
+        auto* distinct=collection->openAnalysis();QVERIFY(distinct&&distinct->source().get()!=analysis->source().get());
+        QCOMPARE(distinct->polarization(),StokesI);
+        emit collection->tabs->tabCloseRequested(collection->tabs->indexOf(distinct));
+        collection->curveList->setCurrentRow(0);
+        other->weighted->setChecked(false);other->calibration->setChecked(true);
+        QVERIFY(analysis->weighted->isChecked());QVERIFY(!analysis->calibration->isChecked());
+        analysis->computeButton->click();other->computeButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!analysis->busy()&&!other->busy(),15000);
+        QVERIFY(analysis->currentResult());QVERIFY(other->currentResult());
+        QCOMPARE(analysis->result()->input.statistics.duplicates,std::size_t(2));
+        QCOMPARE(analysis->result()->input.statistics.invalid,std::size_t(1));
+        QCOMPARE(analysis->result()->input.samples.size(),std::size_t(220));
+        QVERIFY(!analysis->result()->peaks.empty());
+        QVERIFY(std::abs(1/analysis->result()->trials[analysis->result()->peaks.front()].frequency-17.3)<1.0);
+        const auto count=analysis->result()->trials.size();
+        QCOMPARE(analysis->periodogram->graph(0)->data()->size(),int(count));
+        QCOMPARE(analysis->spectralWindow->graph(0)->data()->size(),int(count));
+        QCOMPARE(analysis->periodogram->graph(0)->data()->at(3)->value,analysis->result()->trials[count-4].power);
+        analysis->weightedWindow->setChecked(true);
+        QCOMPARE(analysis->spectralWindow->graph(0)->data()->at(3)->value,analysis->result()->trials[count-4].weightedWindow);
+        analysis->periodogram->xAxis->setRange(10,20);QCOMPARE(analysis->spectralWindow->xAxis->range(),QCPRange(10,20));
+        analysis->spectralWindow->xAxis->setRange(12,25);QCOMPARE(analysis->periodogram->xAxis->range(),QCPRange(12,25));
+        analysis->selectedPeriod->setText("17.3");analysis->referenceMjd->setText("55020");analysis->updateFold();
+        QCOMPARE(analysis->phasePlot->graph(0)->data()->size(),220);
+        analysis->twoCycles->setChecked(true);QCOMPARE(analysis->phasePlot->graph(0)->data()->size(),440);
+        QVERIFY(analysis->phasePlot->graph(1)->data()->size()>0);
+        auto points=time_series::fold(analysis->result()->input,17.3,55020);
+        std::stable_sort(points.begin(),points.end(),[](auto a,auto b){return a.phase<b.phase;});
+        QCPErrorBars* errors=nullptr;for(int i=0;i<analysis->phasePlot->plottableCount();++i)
+            if(auto* e=qobject_cast<QCPErrorBars*>(analysis->phasePlot->plottable(i)))errors=e;
+        QVERIFY(errors);QCOMPARE(errors->data()->size(),440);
+        for(int i=0;i<220;++i){
+            const auto& sample=analysis->result()->input.samples[points[i].sampleIndex];
+            QCOMPARE(analysis->phasePlot->graph(0)->data()->at(i)->key,points[i].phase);
+            QCOMPARE(analysis->phasePlot->graph(0)->data()->at(i)->value,sample.amplitude);
+            QCOMPARE(errors->data()->at(i).errorPlus,sample.effective);
+            QCOMPARE(analysis->phasePlot->graph(0)->data()->at(i+220)->key,points[i].phase+1);
+        }
+        collection->tabs->setCurrentWidget(analysis);analysis->resetZoom();QCoreApplication::processEvents();
+        auto* periodPlot=analysis->periodogram;
+        const auto oldX=periodPlot->xAxis->range(),oldY=periodPlot->yAxis->range();
+        const auto center=periodPlot->axisRect()->rect().center();
+        const QPoint bottom(center.x(),periodPlot->axisRect()->rect().bottom()+8);
+        QWheelEvent wheel(bottom,periodPlot->mapToGlobal(bottom),QPoint(),QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QCoreApplication::sendEvent(periodPlot,&wheel);
+        QVERIFY(periodPlot->xAxis->range().size()<oldX.size());QCOMPARE(periodPlot->yAxis->range(),oldY);
+        QCOMPARE(periodPlot->xAxis->range(),analysis->spectralWindow->xAxis->range());
+        const auto panned=periodPlot->xAxis->range();
+        QTest::mousePress(periodPlot,Qt::MiddleButton,Qt::NoModifier,center);
+        QPoint end=center+QPoint(40,0);
+        QMouseEvent move(QEvent::MouseMove,end,periodPlot->mapToGlobal(end),Qt::NoButton,Qt::MiddleButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(periodPlot,&move);QTest::mouseRelease(periodPlot,Qt::MiddleButton,Qt::NoModifier,end);
+        QVERIFY(periodPlot->xAxis->range()!=panned);QCOMPARE(periodPlot->xAxis->range(),analysis->spectralWindow->xAxis->range());
+        analysis->resetZoom();
+        const auto full=periodPlot->xAxis->range();
+        QPoint a=center-QPoint(40,30),b=center+QPoint(40,30);
+        QTest::mousePress(periodPlot,Qt::LeftButton,Qt::NoModifier,a);
+        QMouseEvent box(QEvent::MouseMove,b,periodPlot->mapToGlobal(b),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(periodPlot,&box);QTest::keyClick(periodPlot,Qt::Key_Escape);
+        QTest::mouseRelease(periodPlot,Qt::LeftButton,Qt::NoModifier,b);
+        QCOMPARE(periodPlot->xAxis->range(),full);
+        QTest::mousePress(periodPlot,Qt::LeftButton,Qt::NoModifier,a);QCoreApplication::sendEvent(periodPlot,&box);
+        QTest::mouseRelease(periodPlot,Qt::LeftButton,Qt::NoModifier,b);
+        QVERIFY(periodPlot->xAxis->range().size()<full.size());QCOMPARE(periodPlot->xAxis->range(),analysis->spectralWindow->xAxis->range());
+        analysis->resetZoom();
+        analysis->peakTable->setCurrentIndex(analysis->peakTable->model()->index(0,0));
+        const auto peak=analysis->result()->trials[analysis->result()->peaks.front()].frequency;
+        const QPoint click(qRound(periodPlot->xAxis->coordToPixel(1/peak)),periodPlot->axisRect()->rect().center().y());
+        const double clickedPeriod=periodPlot->xAxis->pixelToCoord(click.x());
+        const auto& trials=analysis->result()->trials;
+        auto nearest=std::min_element(trials.rbegin(),trials.rend(),[&](const auto& a,const auto& b) {
+            return std::abs(1/a.frequency-clickedPeriod)<std::abs(1/b.frequency-clickedPeriod);
+        });
+        QTest::mouseClick(periodPlot,Qt::LeftButton,Qt::NoModifier,click);
+        QCOMPARE(analysis->selectedPeriod->text().toDouble(),1/nearest->frequency);
+        // Ordinary curve removal does not invalidate shared analysis snapshot.
+        collection->clear();QCOMPARE(collection->curveCount(),std::size_t(0));QCOMPARE(collection->tabs->count(),3);
+        QVERIFY(analysis->currentResult());QCOMPARE(analysis->source()->epochs.size(),sourceSize);
+        auto* data=window.dynspecWidget->dataTable;
+        data->setExportFormat(spectral_container::ExportFormat::Csv,';');data->setIncludeVelocityInfo(true);
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        analysis->exportPeriodogram();analysis->exportWindow();analysis->exportFolded();
+        QFileInfo base(QString::fromStdString(data->getVelocityAverageFileName(*analysis->source())));
+        auto prefix=base.absolutePath()+"/"+base.completeBaseName()+"_analysis_1_";
+        auto folded=contents(prefix+"folded.csv");
+        QVERIFY(folded.contains("duplicate_MJD_excluded = 2"));QVERIFY(folded.contains("unique_valid_samples = 220"));
+        QVERIFY(!folded.contains("later duplicate"));QVERIFY(!folded.contains("missing first"));
+        QVERIFY(folded.contains("native_first_channel"));
+        int dataRows=0;for(auto line:folded.split('\n'))if(!line.startsWith('#')&&!line.isEmpty()&&!line.startsWith("observation_number"))++dataRows;
+        QCOMPARE(dataRows,220);
+        QVERIFY(QFileInfo::exists(prefix+"periodogram.csv"));QVERIFY(QFileInfo::exists(prefix+"window.csv"));
+        data->setExportFormat(spectral_container::ExportFormat::Text,',');
+        analysis->exportFolded();QVERIFY(contents(prefix+"folded.txt").contains("unique_valid_samples = 220"));
+        // Stale controls must not publish earlier work.
+        analysis->epochMax->setText("55080");QVERIFY(!analysis->currentResult());
+        analysis->computeButton->click();analysis->epochMax->setText("55070");
+        QTRY_VERIFY_WITH_TIMEOUT(!analysis->busy(),15000);QVERIFY(!analysis->currentResult());
+        analysis->computeButton->click();QTRY_VERIFY_WITH_TIMEOUT(!analysis->busy(),15000);QVERIFY(analysis->currentResult());
+        collection->tabs->setCurrentWidget(analysis);analysis->resetZoom();
+        const auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!screenshots.isEmpty()){
+            QDir().mkpath(screenshots);
+            for(bool dark:{false,true}){
+                window.set_dark_mode(dark);window.resize(1440,900);QCoreApplication::processEvents();
+                auto* settings=analysis->findChild<QTabWidget*>("analysisControlTabs");
+                settings->setCurrentIndex(0);QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(screenshots).filePath(dark?"analysis-dark.png":"analysis-light.png")));
+                settings->setCurrentIndex(1);QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(screenshots).filePath(dark?"analysis-fold-dark.png":"analysis-fold-light.png")));
+                window.resize(1024,600);QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(screenshots).filePath(dark?"analysis-compact-dark.png":"analysis-compact-light.png")));
+                window.resize(1920,850);QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(screenshots).filePath(dark?"analysis-wide-dark.png":"analysis-wide-light.png")));
+            }
+        }
+        window.filesM->findChild<QAction*>("backToWelcome")->trigger();
+        QCOMPARE(collection->tabs->count(),3);QVERIFY(analysis->currentResult());
+        emit welcome->resumeRequested();
+        QVERIFY(collection->isVisible());
+        emit collection->tabs->tabCloseRequested(collection->tabs->indexOf(other));QCOMPARE(collection->tabs->count(),2);
+        // Long request cancellation / closure while job is running.
+        auto large=makeCurve(5000);collection->addCurve(std::move(large),StokesV,false);
+        auto* longAnalysis=collection->openAnalysis();QVERIFY(longAnalysis);
+        longAnalysis->periodMin->setText(".1");longAnalysis->periodMax->setText("100");longAnalysis->samplesPerPeak->setText("1");
+        QVERIFY(longAnalysis->computeButton->isEnabled());
+        longAnalysis->computeButton->click();QVERIFY(longAnalysis->busy());
+        QTRY_VERIFY_WITH_TIMEOUT(longAnalysis->progressBar->value()>0||!longAnalysis->busy(),5000);
+        QVERIFY(longAnalysis->busy());
+        QElapsedTimer cancellation;cancellation.start();longAnalysis->cancelButton->click();
+        while(longAnalysis->busy()&&cancellation.elapsed()<15000)QTest::qWait(2);
+        QVERIFY(!longAnalysis->busy());QVERIFY(!longAnalysis->currentResult());
+        qInfo()<<"Time series cancellation ms"<<cancellation.elapsed();
+        longAnalysis->computeButton->click();QVERIFY(longAnalysis->busy());
+        emit collection->tabs->tabCloseRequested(collection->tabs->indexOf(longAnalysis));
+        collection->cancelAnalyses();
+        collection->tabs->setCurrentIndex(0);
+        QVERIFY(collection->curveCount()==1);
+        if(!screenshots.isEmpty()){
+            for(bool dark:{false,true}){window.set_dark_mode(dark);window.resize(1280,800);QCoreApplication::processEvents();QVERIFY(window.grab().save(QDir(screenshots).filePath(dark?"collected-modern-dark.png":"collected-modern-light.png")));}
+        }
+        auto* replacing=collection->openAnalysis();QVERIFY(replacing);
+        replacing->periodMin->setText(".1");replacing->periodMax->setText("100");replacing->samplesPerPeak->setText("1");
+        replacing->computeButton->click();QVERIFY(replacing->busy());
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"epoch.fits"}));
+        QCOMPARE(collection->tabs->count(),1);QCOMPARE(collection->curveCount(),std::size_t(0));
+        QCOMPARE(data->size(),std::size_t(1));
+        window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QCOMPARE(collection->tabs->count(),1);QCOMPARE(collection->curveCount(),std::size_t(0));
+    }
+
+    void timeWarpCollectedRanges()
+    {
+        spectral_container dummy;
+        light_curve_widget view(&dummy);
+        view.resize(1100,700);view.show();
+        const double nan=std::numeric_limits<double>::quiet_NaN();
+        const double inf=std::numeric_limits<double>::infinity();
+        auto makeCurve=[](std::initializer_list<std::array<double,3>> rows) {
+            spectral_container::VelocityAverage curve{};
+            curve.mode=spectral_container::VelocityAverage::Mode::NearestVelocity;
+            curve.centralVelocity=curve.lowerVelocity=curve.upperVelocity=1.2;
+            for(const auto& row:rows) {
+                spectral_container::VelocityAverageEpoch e{};
+                e.mjd=row[0];e.flux.fill(row[1]);e.rms.fill(row[2]);
+                e.observationNumber=curve.epochs.size()+1;curve.epochs.push_back(e);
+            }
+            return curve;
+        };
+        auto contains=[](QCPRange range,double lo,double hi) {
+            return range.lower<=lo && range.upper>=hi && range.size()>0;
+        };
+        view.addCurve(makeCurve({{55000,1e-12,0}}),StokesI,false);
+        QVERIFY(contains(view.plot->xAxis->range(),55000,55000));
+        QVERIFY(view.plot->xAxis->range().size()<2);
+        QVERIFY(contains(view.plot->yAxis->range(),1e-12,1e-12));
+        QVERIFY(view.plot->yAxis->range().size()<1e-12);
+        view.clear();
+        view.addCurve(makeCurve({{1,nan,1e9},{2,inf,1e9}}),StokesI,false);
+        // First usable visible curve fits, even after an all-invalid trace.
+        view.addCurve(makeCurve({{55000,1e-9,1e-13},{55001,nan,1e9},
+            {55002,1e-9+2e-13,1e-13},{55050,inf,100},{nan,1e9,10}}),StokesI,false);
+        QVERIFY(contains(view.plot->xAxis->range(),55000,55002));
+        QVERIFY(view.plot->xAxis->range().size()<3);
+        QVERIFY(contains(view.plot->yAxis->range(),1e-9-1e-13,1e-9+3e-13));
+        QVERIFY(view.plot->yAxis->range().size()<1e-11);
+        QCOMPARE(view.plot->graph(1)->data()->size(),4);
+        QVERIFY(std::isnan(view.plot->graph(1)->data()->at(1)->value));
+        // Expand without shrinking the manual camera, then fit only visible.
+        view.plot->xAxis->setRange(55000.25,55001.25);
+        view.plot->yAxis->setRange(1e-9,1e-9+1e-13);
+        view.addCurve(makeCurve({{56000,2e-9,2e-10},{56003,2e-9,2e-10}}),StokesI,false);
+        QVERIFY(contains(view.plot->xAxis->range(),55000.25,56003));
+        QVERIFY(contains(view.plot->yAxis->range(),1e-9,2.2e-9));
+        view.curveList->item(1)->setCheckState(Qt::Unchecked);
+        view.resetZoom();
+        QVERIFY(contains(view.plot->xAxis->range(),56000,56003));
+        QVERIFY(view.plot->xAxis->range().size()<4);
+        QVERIFY(contains(view.plot->yAxis->range(),1.8e-9,2.2e-9));
+        const auto x=view.plot->xAxis->range(),y=view.plot->yAxis->range();
+        view.addCurve(makeCurve({{56001,2e-9,0}}),StokesI,false);
+        QCOMPARE(view.plot->xAxis->range(),x);QCOMPARE(view.plot->yAxis->range(),y);
+        view.legend->setChecked(false);view.markers->setChecked(false);view.connected->setChecked(false);
+        view.darthMode(false);view.resize(1024,600);QCoreApplication::processEvents();
+        QCOMPARE(view.plot->xAxis->range(),x);QCOMPARE(view.plot->yAxis->range(),y);
+        view.curveList->item(2)->setCheckState(Qt::Unchecked);
+        view.resetZoom();QVERIFY(view.plot->xAxis->range().size()<2);
+        QVERIFY(view.plot->yAxis->range().size()<1e-9);
+    }
+
+    void timeWarpPeriodRanges()
+    {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("epoch.fits"));
+        body window;window.resize(1280,800);window.show();
+        auto* welcome=window.findChild<WelcomeWidget*>();
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"epoch.fits"}));
+        window.openLightCurveA->trigger();window.set_dark_mode(true);
+        auto& collection=*window.lightCurveWidget;
+        spectral_container::VelocityAverage curve{};
+        curve.mode=spectral_container::VelocityAverage::Mode::NearestVelocity;
+        curve.intensityUnit="K";curve.lowerVelocity=curve.upperVelocity=curve.centralVelocity=1.2;
+        for(int i=0;i<256;++i) {
+            spectral_container::VelocityAverageEpoch e{};
+            const double dt=i*1.31+.12*std::sin(i*.71);
+            e.mjd=55000+dt;e.observationNumber=i+1;
+            e.flux.fill(1e-9+1e-12*std::sin(2*3.141592653589793*dt/17.3));
+            if(i==17)e.flux.fill(std::numeric_limits<double>::quiet_NaN());
+            e.rms.fill(4e-13*(1+.1*(i%5)));curve.epochs.push_back(e);
+        }
+        collection.addCurve(std::move(curve),StokesI,false);
+        auto* low=collection.openAnalysis();auto* wide=collection.openAnalysis();
+        QVERIFY(low&&wide);
+        low->periodMin->setText("2");low->periodMax->setText("4");low->samplesPerPeak->setText("3");
+        wide->periodMin->setText("2");wide->periodMax->setText("100");wide->samplesPerPeak->setText("5");
+        low->computeButton->click();wide->computeButton->click();
+        // The first analysis completes while its tab is hidden.
+        QTRY_VERIFY_WITH_TIMEOUT(!low->busy()&&!wide->busy(),15000);
+        QVERIFY(low->currentResult()&&wide->currentResult());
+        auto verifyTransform=[](TimeSeriesWidget* tab) {
+            const auto& r=*tab->result();
+            const auto count=r.trials.size();
+            QCOMPARE(tab->periodogram->xAxis->label(),QString("Period (days)"));
+            QCOMPARE(tab->spectralWindow->xAxis->label(),QString("Period (days)"));
+            auto gls=tab->periodogram->graph(0)->data();auto win=tab->spectralWindow->graph(0)->data();
+            QCOMPARE(gls->size(),int(count));QCOMPARE(win->size(),int(count));
+            for(std::size_t i=0;i<count;++i) {
+                const auto& trial=r.trials[count-1-i];
+                QCOMPARE(gls->at(i)->key,1/trial.frequency);
+                QCOMPARE(win->at(i)->key,gls->at(i)->key);
+                QVERIFY(gls->at(i)->value==trial.power || (std::isnan(gls->at(i)->value)&&std::isnan(trial.power)));
+                QCOMPARE(win->at(i)->value,tab->weightedWindow->isChecked()?trial.weightedWindow:trial.window);
+                if(i)QVERIFY(gls->at(i-1)->key<gls->at(i)->key);
+            }
+        };
+        auto verifyFit=[](TimeSeriesWidget* tab) {
+            const auto& r=*tab->result();
+            const auto x=tab->periodogram->xAxis->range(),y=tab->periodogram->yAxis->range(),w=tab->spectralWindow->yAxis->range();
+            QVERIFY(x.lower<=1/r.grid.maximum && x.upper>=1/r.grid.minimum);
+            QCOMPARE(tab->spectralWindow->xAxis->range(),x);
+            QVERIFY(y.lower>=0 && y.upper<=1.000000000000001 && y.size()>0);
+            QVERIFY(w.lower>=0 && w.upper<=1.000000000000001 && w.size()>0);
+            for(const auto& trial:r.trials) {
+                if(std::isfinite(trial.power))QVERIFY(y.lower<=trial.power&&y.upper>=trial.power);
+                const auto value=tab->weightedWindow->isChecked()?trial.weightedWindow:trial.window;
+                if(std::isfinite(value))QVERIFY(w.lower<=value&&w.upper>=value);
+            }
+            for(double level:r.thresholds)if(std::isfinite(level))QVERIFY(y.lower<=level&&y.upper>=level);
+        };
+        auto verifyPhase=[](TimeSeriesWidget* tab) {
+            auto* plot=tab->phasePlot;auto range=plot->yAxis->range();
+            QVERIFY(range.size()>0&&range.size()<1e-10);
+            QCPErrorBars* errors=nullptr;
+            for(int i=0;i<plot->plottableCount();++i)
+                if(auto* e=qobject_cast<QCPErrorBars*>(plot->plottable(i)))errors=e;
+            QVERIFY(errors);
+            for(int graph=0;graph<plot->graphCount();++graph) {
+                auto data=plot->graph(graph)->data();
+                for(int i=0;i<data->size();++i) {
+                    const double value=data->at(i)->value;
+                    if(!std::isfinite(value))continue;
+                    QVERIFY(range.lower<=value&&range.upper>=value);
+                    if(graph==0&&errors->visible()){
+                        const auto error=errors->data()->at(i);
+                        if(std::isfinite(error.errorMinus))QVERIFY(range.lower<=value-error.errorMinus);
+                        if(std::isfinite(error.errorPlus))QVERIFY(range.upper>=value+error.errorPlus);
+                    }
+                }
+            }
+        };
+        for(auto* tab:{low,wide}){
+            verifyTransform(tab);verifyFit(tab);verifyPhase(tab);
+            QCOMPARE(tab->phasePlot->xAxis->range(),QCPRange(0,1));
+        }
+        // Non-detection in this deliberately off-signal range must not fill
+        // an arbitrary 0..1 panel; visible significance levels still fit.
+        QVERIFY(low->periodogram->yAxis->range().upper<.3);
+        QVERIFY(low->spectralWindow->yAxis->range().upper<.2);
+        QVERIFY(low->periodogram->yAxis->range()!=low->spectralWindow->yAxis->range());
+        const auto firstX=low->periodogram->xAxis->range(),firstY=low->periodogram->yAxis->range();
+        collection.tabs->setCurrentWidget(low);
+        const auto initialFrame=window.grab(); // first exposed frame, no manual reset
+        QVERIFY(!initialFrame.isNull());
+        QCOMPARE(low->periodogram->viewport(),low->periodogram->rect());
+        QCOMPARE(low->periodogram->xAxis->range(),firstX);QCOMPARE(low->periodogram->yAxis->range(),firstY);
+        const auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!screenshots.isEmpty()){
+            QDir().mkpath(screenshots);
+            // Capture on initial auto-fitted ranges, before any manual camera command.
+            QVERIFY(initialFrame.save(QDir(screenshots).filePath("warp-low-initial-dark.png")));
+            collection.tabs->setCurrentWidget(wide);
+            QVERIFY(window.grab().save(QDir(screenshots).filePath("warp-periodic-initial-dark.png")));
+            // Capture the same untouched auto-ranges in the actual light theme.
+            window.set_dark_mode(false);
+            collection.tabs->setCurrentWidget(low);
+            QVERIFY(window.grab().save(QDir(screenshots).filePath("warp-low-initial-light.png")));
+        }
+        collection.tabs->setCurrentWidget(wide);
+        QCoreApplication::processEvents();
+        const auto& trials=wide->result()->trials;
+        const double pLong=1/trials[0].frequency,pShort=1/trials[1].frequency;
+        // Zoom into a pair of widely separated period trials. A click where
+        // reciprocal frequency-rounding disagrees with nearest period proves
+        // the click calculation really uses the displayed coordinate.
+        wide->periodogram->xAxis->setRange(pShort,pLong);
+        wide->periodogram->replot();
+        auto* plot=wide->periodogram;
+        const auto rect=plot->axisRect()->rect();
+        int clickX=-1;double expected=0;
+        for(int x=rect.left()+1;x<rect.right();++x){
+            const double p=plot->xAxis->pixelToCoord(x);
+            auto nearest=std::min_element(trials.rbegin(),trials.rend(),[&](const auto& a,const auto& b){
+                return std::abs(1/a.frequency-p)<std::abs(1/b.frequency-p);
+            });
+            auto old=std::clamp<long long>(std::llround((1/p-wide->result()->grid.minimum)/wide->result()->grid.step),0,trials.size()-1);
+            if(nearest->frequency!=trials[old].frequency){clickX=x;expected=1/nearest->frequency;break;}
+        }
+        QVERIFY(clickX>=0);
+        const QPoint click(clickX,rect.center().y());
+        QTest::mouseClick(plot,Qt::LeftButton,Qt::NoModifier,click);
+        QCOMPARE(wide->selectedPeriod->text().toDouble(),expected);
+        for(auto* p:{wide->periodogram,wide->spectralWindow}) {
+            auto* marker=qobject_cast<QCPItemStraightLine*>(p->item(0));
+            QVERIFY(marker&&marker->visible());
+            QCOMPARE(marker->point1->key(),expected);
+            QCOMPARE(marker->point2->key(),expected);
+        }
+        // Period is primary in table/tooltip; the selected phase is exact.
+        QCOMPARE(wide->peakTable->model()->headerData(0,Qt::Horizontal).toString(),QString("P (d)"));
+        QHelpEvent tip(QEvent::ToolTip,click,plot->mapToGlobal(click));
+        QCoreApplication::sendEvent(plot,&tip);
+        QVERIFY(QToolTip::text().contains("Period:"));QVERIFY(QToolTip::text().contains("Frequency:"));
+        QToolTip::hideText();
+        auto folded=time_series::fold(wide->result()->input,expected,wide->referenceMjd->text().toDouble());
+        std::stable_sort(folded.begin(),folded.end(),[](auto a,auto b){return a.phase<b.phase;});
+        QCOMPARE(wide->phasePlot->graph(0)->data()->at(0)->key,folded.front().phase);
+        // Independent camera state, across navigation, themes and activation.
+        plot->yAxis->setRange(.2,.4);
+        wide->spectralWindow->yAxis->setRange(.01,.02);
+        wide->phasePlot->xAxis->setRange(.1,.3);wide->phasePlot->yAxis->setRange(1e-9,1e-9+1e-13);
+        const auto manualX=plot->xAxis->range(),manualY=plot->yAxis->range();
+        const auto phaseX=wide->phasePlot->xAxis->range(),phaseY=wide->phasePlot->yAxis->range();
+        wide->peakTable->setCurrentIndex(wide->peakTable->model()->index(0,0));
+        wide->selectedPeriod->setText("17.3");
+        QCOMPARE(plot->xAxis->range(),manualX);QCOMPARE(plot->yAxis->range(),manualY);
+        QCOMPARE(wide->phasePlot->xAxis->range(),phaseX);QCOMPARE(wide->phasePlot->yAxis->range(),phaseY);
+        QCOMPARE(wide->spectralWindow->yAxis->range(),QCPRange(.01,.02));
+        collection.tabs->setCurrentWidget(low);window.set_dark_mode(true);window.resize(1024,600);
+        QCoreApplication::processEvents();QCOMPARE(low->periodogram->xAxis->range(),firstX);QCOMPARE(low->periodogram->yAxis->range(),firstY);
+        collection.tabs->setCurrentWidget(wide);window.grab();
+        QCOMPARE(plot->xAxis->range(),manualX);QCOMPARE(plot->yAxis->range(),manualY);
+        QCOMPARE(wide->phasePlot->xAxis->range(),phaseX);QCOMPARE(wide->phasePlot->yAxis->range(),phaseY);
+        wide->weightedWindow->setChecked(true);
+        verifyTransform(wide);QCOMPARE(plot->xAxis->range(),manualX);QCOMPARE(plot->yAxis->range(),manualY);
+        QVERIFY(wide->spectralWindow->yAxis->range()!=QCPRange(.01,.02));
+        wide->errorBars->setChecked(false);verifyPhase(wide);QCOMPARE(wide->phasePlot->xAxis->range(),phaseX);
+        wide->modelOverlay->setChecked(false);verifyPhase(wide);
+        wide->errorBars->setChecked(true);verifyPhase(wide);
+        wide->twoCycles->setChecked(true);QCOMPARE(wide->phasePlot->xAxis->range(),QCPRange(0,2));verifyPhase(wide);
+        wide->resetZoom();verifyFit(wide);verifyPhase(wide);
+        QCOMPARE(wide->phasePlot->xAxis->range(),QCPRange(0,2));
+        // Successful recomputation installs the new full fitted ranges.
+        wide->periodMin->setText("3");wide->periodMax->setText("50");
+        wide->computeButton->click();QTRY_VERIFY_WITH_TIMEOUT(!wide->busy(),15000);QVERIFY(wide->currentResult());
+        verifyTransform(wide);verifyFit(wide);verifyPhase(wide);
+        QVERIFY(wide->periodogram->xAxis->range().size()<60);
+    }
+
+    void timeWarpObservationalFirstPaint()
+    {
+        auto names=QDir(fixtures_).entryList({"*.fits"},QDir::Files,QDir::Name);
+        if(names.size()<12)QSKIP("At least twelve actual FITS fixtures required for observational periodogram");
+        QTemporaryDir root;QVERIFY(root.isValid());
+        std::vector<std::string> inputs;
+        for(int i=0;i<16&&i<names.size();++i) {
+            copyFixture(names[i],root.filePath(names[i]));
+            inputs.push_back(names[i].toStdString());
+        }
+        body window;window.resize(1280,800);window.show();
+        auto* welcome=window.findChild<WelcomeWidget*>();
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,inputs));
+        auto* view=window.dynspecWidget;
+        QVERIFY(view->dataTable->size()>=12);
+        view->setMapPressed(0,1000);
+        auto source=view->selectedLightCurve();
+        auto* collection=window.lightCurveWidget;
+        collection->addCurve(std::move(source),StokesI,false);
+        window.openLightCurveA->trigger();
+        QVERIFY(collection->plot->xAxis->range().size()>0);
+        const auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!screenshots.isEmpty()) {
+            QDir().mkpath(screenshots);
+            QVERIFY(window.grab().save(QDir(screenshots).filePath("warp-observed-collection.png")));
+        }
+        auto* analysis=collection->openAnalysis();QVERIFY(analysis);
+        for(bool dark:{true,false}) {
+            window.set_dark_mode(dark);window.resize(dark?1280:1024,dark?800:600);
+            QVERIFY(analysis->computeButton->isEnabled());
+            analysis->computeButton->click();QTRY_VERIFY_WITH_TIMEOUT(!analysis->busy(),15000);QVERIFY(analysis->currentResult());
+            const auto& r=*analysis->result();
+            const auto range=analysis->periodogram->xAxis->range();
+            QVERIFY(range.lower<=1/r.grid.maximum&&range.upper>=1/r.grid.minimum);
+            for(const auto& trial:r.trials)if(std::isfinite(trial.power)){
+                QVERIFY(analysis->periodogram->yAxis->range().lower<=trial.power);
+                QVERIFY(analysis->periodogram->yAxis->range().upper>=trial.power);
+            }
+            // Immediately after successful publication, no reset or range manipulation.
+            const auto frame=window.grab();
+            QCOMPARE(analysis->periodogram->viewport(),analysis->periodogram->rect());
+            QCOMPARE(analysis->phasePlot->xAxis->range(),QCPRange(0,1));
+            if(!screenshots.isEmpty())
+                QVERIFY(frame.save(QDir(screenshots).filePath(dark?"warp-observed-initial-dark.png":"warp-observed-initial-light.png")));
+        }
+    }
+
+    void timeSeriesResponsiveWorkload()
+    {
+        spectral_container dummy;
+        light_curve_widget collection(&dummy);collection.resize(1280,800);collection.show();
+        spectral_container::VelocityAverage snapshot{};
+        snapshot.mode=spectral_container::VelocityAverage::Mode::NearestVelocity;
+        snapshot.intensityUnit="K";snapshot.centralVelocity=snapshot.lowerVelocity=snapshot.upperVelocity=1.2;
+        for(int i=0;i<3600;++i){
+            spectral_container::VelocityAverageEpoch e{};e.mjd=55000+i*1.71+.3*std::sin(i*.13);
+            e.observationNumber=i+1;e.observationPath="epoch-"+std::to_string(i);
+            e.flux.fill(2*std::sin((e.mjd-55000)*.17));e.rms.fill(.1+.02*(i%8));e.native={1,1,1,1.2,1.2,1.2};snapshot.epochs.push_back(e);
+        }
+        collection.addCurve(std::move(snapshot),StokesI,false);
+        auto* first=collection.openAnalysis();auto* second=collection.openAnalysis();QVERIFY(first&&second);
+        std::weak_ptr<const time_series::Snapshot> ownership=first->source();
+        for(auto* tab:{first,second}) {tab->periodMin->setText(".62");tab->periodMax->setText("1000");tab->samplesPerPeak->setText("1");QVERIFY(tab->computeButton->isEnabled());}
+        second->weighted->setChecked(false);
+        QElapsedTimer elapsed;elapsed.start();qint64 last=0,maxGap=0;int beats=0,maxThreads=0;
+        QTimer heartbeat;heartbeat.setInterval(5);
+        connect(&heartbeat,&QTimer::timeout,&collection,[&] {
+            qint64 now=elapsed.elapsed();maxGap=std::max(maxGap,now-last);last=now;++beats;
+            maxThreads=std::max(maxThreads,int(QDir("/proc/self/task").entryList(QDir::Dirs|QDir::NoDotAndDotDot).size()));
+        });
+        auto rss=[](QString key){QFile f("/proc/self/status");if(!f.open(QIODevice::ReadOnly))return qint64(-1);for(auto line:f.readAll().split('\n'))if(line.startsWith(key.toLatin1()+':'))return QString::fromLatin1(line).section(':',1).simplified().section(' ',0,0).toLongLong();return qint64(-1);};
+        const auto before=rss("VmRSS");heartbeat.start();first->computeButton->click();second->computeButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!first->busy()&&!second->busy(),30000);
+        const auto total=elapsed.elapsed();heartbeat.stop();
+        QVERIFY(first->currentResult()&&second->currentResult());QVERIFY(beats>0);
+        QJsonObject metrics{{"samples",3600},{"frequency_count",int(first->result()->trials.size())},{"two_tab_wall_ms",total},
+            {"heartbeat_count",beats},{"heartbeat_max_gap_ms",maxGap},{"sampled_peak_threads",maxThreads},
+            {"first_plot_preparation_ms",first->property("plotPreparationMs").toDouble()},{"second_plot_preparation_ms",second->property("plotPreparationMs").toDouble()},
+            {"first_scan_ms",first->result()->scanMs},{"second_scan_ms",second->result()->scanMs},{"rss_before_kib",before},{"rss_open_kib",rss("VmRSS")},{"peak_rss_kib",rss("VmHWM")}};
+        collection.clear();QVERIFY(!ownership.expired());
+        emit collection.tabs->tabCloseRequested(collection.tabs->indexOf(first));emit collection.tabs->tabCloseRequested(collection.tabs->indexOf(second));
+        collection.cancelAnalyses();QVERIFY(ownership.expired());
+        metrics["rss_after_close_kib"]=rss("VmRSS");
+        const auto path=qEnvironmentVariable("RT4SVPP_TEST_TIMESERIES_METRICS");
+        if(!path.isEmpty())QVERIFY(put(path,QJsonDocument(metrics).toJson()));
+        qInfo().noquote()<<QJsonDocument(metrics).toJson(QJsonDocument::Compact);
     }
 
     void manualExportDestinations()
@@ -1024,11 +1813,14 @@ private slots:
             auto* dialog = window.findChild<QDialog*>("exportSettings");
             if (!dialog) return;
             dialog->findChild<QCheckBox*>("automaticExportDestination")->setChecked(true);
+            dialog->findChild<QCheckBox*>("includeVelocityInfo")->setChecked(true);
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
         });
         for (auto* action : window.advancedM->actions())
             if (action->text() == "Export settings…") action->trigger();
         QVERIFY(automaticExportDestination());
+        QVERIFY(data->includesVelocityInfo());
+        QVERIFY(QSettings("NCU","RT4SV++").value("Export/includeVelocityInfo").toBool());
         QCOMPARE(chooseExportPath(&window, csv.toStdString()).value(), csv.toStdString());
         QTimer automatic;
         connect(&automatic, &QTimer::timeout, &window, [&] {

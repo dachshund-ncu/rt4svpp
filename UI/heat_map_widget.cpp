@@ -401,12 +401,8 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
 
     firstPlotDone = true;
     heatMap->prepareGeometry();
-    const auto& observations = dataTable->observations();
-    const bool mixedGrids = std::any_of(observations.begin() + 1, observations.end(), [&](const auto& epoch) {
-        return !spectral_analysis::compatibleVelocityGrids(observations.front(), epoch);
-    });
     heatMapPlot->xAxis->setLabel(heatMap->ordinalTime() ? tr("Observation number (duplicate MJD)") : tr("MJD"));
-    heatMapPlot->yAxis->setLabel(mixedGrids ? tr("Velocity (km/s, first epoch grid)") : tr("Velocity (km/s)"));
+    heatMapPlot->yAxis->setLabel(tr("Velocity (km/s)"));
     lcsPlot->xAxis->setLabel(heatMapPlot->xAxis->label());
     const auto format = heatMap->ordinalTime() ? QStringLiteral("g") : QStringLiteral("f");
     heatMapPlot->xAxis->setNumberFormat(format);
@@ -423,7 +419,10 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     heatMapPlot->xAxis->setTicker(ticker);
     lcsPlot->xAxis->setTicker(ticker);
     xIndex = std::min<unsigned long>(xIndex, dataTable->size()-1);
-    yIndex = std::min<unsigned long>(yIndex, dataTable->commonChannelCount()-1);
+    yIndex = std::min<unsigned long>(yIndex, dataTable->observation(xIndex).channels.size()-1);
+    requestedVelocity_ = dataTable->observation(xIndex).velocityKmPerSecond[yIndex];
+    referenceEpoch_=xIndex; referenceChannel_=yIndex;
+    selectedChannelAvailable_=true; referenceChannelAvailable_=true; velocityChanged_=true;
     minRangeVelIndex = minObsNumber = 0;
     maxRangeVelIndex = dataTable->commonChannelCount()-1;
     maxObsNumber = dataTable->size()-1;
@@ -518,7 +517,7 @@ bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
         const auto* help = static_cast<QHelpEvent*>(event);
         if (rect.contains(help->pos()) && !panning && !selecting) {
             const int epoch = heatMap->epochAt(xAxis->pixelToCoord(help->pos().x()));
-            const int channel = heatMap->channelAt(yAxis->pixelToCoord(help->pos().y()));
+            const int channel = epoch<0 ? -1 : heatMap->channelAt(epoch,yAxis->pixelToCoord(help->pos().y()));
             if (epoch >= 0 && channel >= 0) {
                 const auto& record = dataTable->observation(epoch);
                 static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};
@@ -639,8 +638,15 @@ void heat_map_widget::pressMap(QMouseEvent* event)
         return;
 
     const int epoch = heatMap->epochAt(heatMapPlot->xAxis->pixelToCoord(event->position().x()));
-    const int channel = heatMap->channelAt(heatMapPlot->yAxis->pixelToCoord(event->position().y()));
-    if (epoch >= 0 && channel >= 0) setMapPressed(epoch, channel);
+    const int channel = epoch<0 ? -1 : heatMap->channelAt(epoch,heatMapPlot->yAxis->pixelToCoord(event->position().y()));
+    if(epoch>=0 && channel>=0) setMapPressed(epoch,channel);
+    else if(epoch>=0) {
+        requestedVelocity_=heatMapPlot->yAxis->pixelToCoord(event->position().y());
+        referenceEpoch_=epoch;
+        referenceChannelAvailable_=false;
+        velocityChanged_=true;
+        selectVelocityAtEpoch(epoch);
+    }
 }
 
 void heat_map_widget::showSpectrumMenu(const QPoint& position)
@@ -653,40 +659,53 @@ void heat_map_widget::showSpectrumMenu(const QPoint& position)
     QMenu menu(this);
     auto* addSpectrum = menu.addAction(tr("Add to Single Spectrum View"));
     auto* addLightCurve = menu.addAction(tr("Add to Light Curve View"));
-    const auto channel = yIndex;
     auto* chosen = menu.exec(heatMapPlot->mapToGlobal(position));
     if (chosen == addSpectrum)
         emit addSpectrumRequested(static_cast<int>(epoch), polarization);
     else if (chosen == addLightCurve)
-        emit addLightCurveRequested(static_cast<int>(channel), polarization);
+        emit addLightCurveRequested(requestedVelocity_, polarization);
+}
+
+spectral_container::VelocityAverage heat_map_widget::selectedLightCurve() const
+{
+    return dataTable->lightCurveAtVelocity(requestedVelocity_, referenceEpoch_+1, referenceChannelAvailable_ ? referenceChannel_+1 : 0);
 }
 
 void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
 {
-    if (!dataTable->empty()) {
-        refreshSelection(std::min<unsigned long>(x, dataTable->size()-1),
-                         std::min<unsigned long>(y, dataTable->commonChannelCount()-1), false);
-        fitLinkedPreviews();
-        heatMapPlot->layer("crosshair")->replot();
-    }
+    if (dataTable->empty() || x>=dataTable->size() || y>=dataTable->observation(x).channels.size()) return;
+    const double velocity=dataTable->observation(x).velocityKmPerSecond[y];
+    velocityChanged_=velocityChanged_ || requestedVelocity_!=velocity || !selectedChannelAvailable_;
+    requestedVelocity_=velocity;
+    referenceEpoch_=x; referenceChannel_=y; referenceChannelAvailable_=true;
+    selectVelocityAtEpoch(x);
+}
+
+void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force)
+{
+    if(dataTable->empty() || epoch>=dataTable->size()) return;
+    const int channel=heatMap->channelAt(epoch,requestedVelocity_);
+    const bool available=channel>=0;
+    const bool changed=available!=selectedChannelAvailable_;
+    selectedChannelAvailable_=available;
+    refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force || changed);
+    fitLinkedPreviews();
+    heatMapPlot->layer("crosshair")->replot();
 }
 
 void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData)
 {
     const bool epochChanged = refreshData || x != xIndex;
-    const bool channelChanged = refreshData || y != yIndex;
-    if (!epochChanged && !channelChanged)
-        return;
-
-    setCrosshair(x, y);
-    plotSingleSpectrum(x, y, epochChanged);
-    plotLCS(x, y, channelChanged);
-    setLabelClicked(x, y);
-    xIndex = x;
-    yIndex = y;
-    if (epochChanged) {
-        const auto& observation = dataTable->observation(x);
-        cv->setContent(observation.properties(), observation.absolutePath);
+    const bool channelChanged = refreshData || y != yIndex || velocityChanged_;
+    if (!epochChanged && !channelChanged) return;
+    setCrosshair(x,y);
+    plotSingleSpectrum(x,y,epochChanged);
+    plotLCS(x,y,refreshData || velocityChanged_);
+    setLabelClicked(x,y);
+    xIndex=x; yIndex=y; velocityChanged_=false;
+    if(epochChanged) {
+        const auto& observation=dataTable->observation(x);
+        cv->setContent(observation.properties(),observation.absolutePath);
     }
     spectrumPlot->replot(QCustomPlot::rpQueuedReplot);
     lcsPlot->replot(QCustomPlot::rpQueuedReplot);
@@ -707,21 +726,24 @@ void heat_map_widget::addGraphs()
 void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
 {
     const double time = heatMap->timeCenters()[x];
-    const auto row = heatMap->rowForChannel(y);
-    const double velocity = heatMap->velocityCenters()[row];
+    const double velocity = selectedChannelAvailable_ ? dataTable->observation(x).velocityKmPerSecond[y] : requestedVelocity_;
     x_axis_line->start->setCoords(time, -QCPRange::maxRange);
     x_axis_line->end->setCoords(time, QCPRange::maxRange);
     y_axis_line->start->setCoords(-QCPRange::maxRange, velocity);
     y_axis_line->end->setCoords(QCPRange::maxRange, velocity);
-    rectangle->topLeft->setCoords(heatMap->timeEdges()[x], heatMap->velocityEdges()[row+1]);
-    rectangle->bottomRight->setCoords(heatMap->timeEdges()[x+1], heatMap->velocityEdges()[row]);
+    rectangle->setVisible(selectedChannelAvailable_);
+    if(selectedChannelAvailable_) {
+        const auto cell=heatMap->nativeCellRange(x,y);
+        rectangle->topLeft->setCoords(heatMap->timeEdges()[x],cell.upper);
+        rectangle->bottomRight->setCoords(heatMap->timeEdges()[x+1],cell.lower);
+    }
 }
 
 void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool refreshData)
 {
     const auto& velocity = dataTable->observation(x).velocityKmPerSecond;
     if (refreshData) {
-        const auto count = dataTable->commonChannelCount();
+        const auto count = velocity.size();
         QVector<double> velocities(count), fluxes(count);
         for (std::size_t i = 0; i < count; ++i) {
             velocities[i] = velocity[i];
@@ -729,9 +751,11 @@ void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool 
         }
         spectrumPlot->graph(0)->setData(velocities, fluxes, velocity.front() < velocity.back());
     }
-    spectrumPlot->graph(1)->setData({velocity[y]}, {heatMap->sample(x, y)}, true);
-    spectrumVline->start->setCoords(velocity[y], -QCPRange::maxRange);
-    spectrumVline->end->setCoords(velocity[y], QCPRange::maxRange);
+    const double marker=selectedChannelAvailable_ ? velocity[y] : requestedVelocity_;
+    if(selectedChannelAvailable_) spectrumPlot->graph(1)->setData({marker},{heatMap->sample(x,y)},true);
+    else spectrumPlot->graph(1)->data()->clear();
+    spectrumVline->start->setCoords(marker,-QCPRange::maxRange);
+    spectrumVline->end->setCoords(marker,QCPRange::maxRange);
 }
 
 void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData)
@@ -740,17 +764,20 @@ void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData
         const auto count = dataTable->size();
         QVector<double> epochs(count), fluxes(count), errors(count);
         const auto polarization = selectedPolarization();
+        const int sharedChannel=heatMap->homogeneous()?heatMap->channelAt(0,requestedVelocity_):-1;
         for (std::size_t i = 0; i < count; ++i) {
             epochs[i] = heatMap->timeCenters()[i];
-            fluxes[i] = heatMap->sample(i, y);
-            errors[i] = dataTable->observation(i).rms[polarization];
+            const int channel=heatMap->homogeneous()?sharedChannel:heatMap->channelAt(i,requestedVelocity_);
+            fluxes[i]=channel<0 ? std::numeric_limits<double>::quiet_NaN() : heatMap->sample(i,channel);
+            errors[i]=std::isfinite(fluxes[i]) ? dataTable->observation(i).rms[polarization] : std::numeric_limits<double>::quiet_NaN();
         }
         lcsPlot->graph(0)->setData(epochs, fluxes, true);
         errorBars->setData(errors);
         errorBars->setVisible(!normalizationB);
     }
     const double time = heatMap->timeCenters()[x];
-    lcsPlot->graph(1)->setData({time}, {heatMap->sample(x, y)}, true);
+    if(selectedChannelAvailable_) lcsPlot->graph(1)->setData({time},{heatMap->sample(x,y)},true);
+    else lcsPlot->graph(1)->data()->clear();
     lcsVline->start->setCoords(time, -QCPRange::maxRange);
     lcsVline->end->setCoords(time, QCPRange::maxRange);
 }
@@ -803,7 +830,7 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
     text_mjdlabel.append(std::string("MJD = "));
     text_mjdlabel.append(QString::number(dataTable->observation(x).mjd, 'f', 6).toStdString());
     text_mjdlabel.append(std::string("\nChannel: "));
-    text_mjdlabel.append(std::to_string((int) dataTable->observation(x).channels[y]));
+    text_mjdlabel.append(selectedChannelAvailable_ ? std::to_string(y+1) : "Unavailable");
     text_mjdlabel.append(std::string("\nVel: "));
     // Tworzymy ostringstream
     std::ostringstream streamObjvel;
@@ -811,10 +838,12 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
     streamObjvel << std::fixed;
     streamObjvel << std::setprecision(3);
     // zapisujemy double do ostringstreama
-    streamObjvel << dataTable->observation(x).velocityKmPerSecond[y];
+    streamObjvel << (selectedChannelAvailable_ ? dataTable->observation(x).velocityKmPerSecond[y] : requestedVelocity_);
     // wyłuskujemy to jako stringi
     std::string strObjvel = streamObjvel.str();
-    text_mjdlabel.append(strObjvel);
+    text_mjdlabel.append(strObjvel + " km/s");
+    if(!selectedChannelAvailable_ || dataTable->observation(x).velocityKmPerSecond[y]!=requestedVelocity_)
+        text_mjdlabel.append(" (ref "+QString::number(requestedVelocity_,'g',8).toStdString()+")");
 
     // --------------
     // ---------------
@@ -839,7 +868,7 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
     std::ostringstream streamObj3;
     streamObj3 << std::fixed;
     streamObj3 << std::setprecision(3);
-    const double value = heatMap->sample(x, y);
+    const double value = selectedChannelAvailable_ ? heatMap->sample(x,y) : std::numeric_limits<double>::quiet_NaN();
     if (std::isfinite(value)) {
         if (value > 1e6)
             streamObj3 << std::scientific;
@@ -880,7 +909,7 @@ void heat_map_widget::rebuildHeatMap(bool resetAxes)
         heatMapPlot->xAxis->setRange(heatMap->fullTimeRange());
         heatMapPlot->yAxis->setRange(heatMap->fullVelocityRange());
     }
-    refreshSelection(xIndex, yIndex, true);
+    selectVelocityAtEpoch(xIndex,true);
     fitLinkedPreviews();
     setDownPolButtons();
     colorRangeDirty = true;
@@ -901,24 +930,28 @@ Polarization heat_map_widget::selectedPolarization() const
 void heat_map_widget::applyBoundary(bool time, bool lower)
 {
     if (!firstPlotDone || dataTable->empty()) return;
-    const auto index = time ? xIndex : yIndex;
-    auto& minimum = time ? minObsNumber : minRangeVelIndex;
-    auto& maximum = time ? maxObsNumber : maxRangeVelIndex;
-    if (lower ? index <= maximum : index >= minimum) {
-        if (lower) minimum = index; else maximum = index;
+    if(!time && !selectedChannelAvailable_) return;
+    const auto index=time ? xIndex : yIndex;
+    if(time || heatMap->homogeneous()) {
+        auto& minimum=time ? minObsNumber : minRangeVelIndex;
+        auto& maximum=time ? maxObsNumber : maxRangeVelIndex;
+        const bool indexLower = time || heatMap->ascendingVelocity() ? lower : !lower;
+        if(indexLower ? index<=maximum : index>=minimum) {
+            if(indexLower) minimum=index; else maximum=index;
+        }
     }
-    // Analysis bounds remain distinct; only the requested camera side changes.
-    auto* axis = time ? heatMapPlot->xAxis : heatMapPlot->yAxis;
-    const auto& edges = time ? heatMap->timeEdges() : heatMap->velocityEdges();
-    const auto bin = time ? index : heatMap->rowForChannel(index);
-    const bool lowerCoordinate = time || heatMap->ascendingVelocity() ? lower : !lower;
-    auto range = axis->range();
-    if (lowerCoordinate) {
-        range.lower = edges[bin];
-        if (range.lower >= range.upper) range.upper = edges.back();
+    auto* axis=time ? heatMapPlot->xAxis : heatMapPlot->yAxis;
+    const auto cell=time ? QCPRange(heatMap->timeEdges()[index],heatMap->timeEdges()[index+1]) :
+                          heatMap->nativeCellRange(xIndex,index);
+    const auto full=time ? heatMap->fullTimeRange() : heatMap->fullVelocityRange();
+    const bool lowerCoordinate=lower;
+    auto range=axis->range();
+    if(lowerCoordinate) {
+        range.lower=cell.lower;
+        if(range.lower>=range.upper) range.upper=full.upper;
     } else {
-        range.upper = edges[bin+1];
-        if (range.upper <= range.lower) range.lower = edges.front();
+        range.upper=cell.upper;
+        if(range.upper<=range.lower) range.lower=full.lower;
     }
     axis->setRange(range);
     fitLinkedPreviews();
@@ -941,7 +974,7 @@ void heat_map_widget::resetHeatMap()
     rozmiarX = dataTable->size();
     rozmiarY = dataTable->commonChannelCount();
     xIndex = std::min(xIndex, maxObsNumber);
-    yIndex = std::min(yIndex, maxRangeVelIndex);
+    // Reset camera only: native selection and physical reference remain intact.
     heatMapPlot->xAxis->setRange(heatMap->fullTimeRange());
     heatMapPlot->yAxis->setRange(heatMap->fullVelocityRange());
     fitLinkedPreviews();
@@ -1016,6 +1049,7 @@ void heat_map_widget::rotateSpectrum(bool direction)
 
     const int rotatedEpoch = static_cast<int>(xIndex);
 
+    if(!runDataAction(this,"Rotation error",[&] {
     if (rotateAllPols->isChecked()) {
         dataTable->rotate(
             rotatedEpoch + 1,
@@ -1032,8 +1066,9 @@ void heat_map_widget::rotateSpectrum(bool direction)
         );
     }
 
+    })) return;
     heatMap->invalidateSamples();
-    refreshSelection(xIndex, yIndex, true);
+    selectVelocityAtEpoch(xIndex,true);
     fitLinkedPreviews();
     colorRangeDirty = true;
     heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
@@ -1081,14 +1116,13 @@ void heat_map_widget::recal()
 
 void heat_map_widget::makeLCS()
 {
-    const auto destination = chooseExportPath(this, dataTable->getAverOverVelFileName(yIndex+1, yIndex+1));
-    if (!destination) return;
-    if (!runDataAction(this, "Light curve export error", [&] {
-            dataTable->averageOverVelocity4Pols(yIndex+1, yIndex+1, dataTable->includesIsoTime(), *destination);
-        }))
-        return;
-    std::string message = "";
-    message = "Created lc over channel " + std::to_string(yIndex+1) + "\n" + "Saved to " + *destination;
+    const auto result=selectedLightCurve();
+    const auto destination=chooseExportPath(this,dataTable->getVelocityAverageFileName(result));
+    if(!destination) return;
+    if(!runDataAction(this,"Light curve export error",[&] {
+        dataTable->exportVelocityAverage(result,dataTable->includesIsoTime(),*destination);
+    })) return;
+    std::string message="Created light curve at "+std::to_string(requestedVelocity_)+" km/s\nSaved to "+*destination;
     CustomMessageBox ee(
         "Message to you",
         QString::fromStdString(message));
@@ -1261,20 +1295,26 @@ void heat_map_widget::flagActualEpoch()
 
 void heat_map_widget::nextEpoch()
 {
-    setMapPressed(xIndex < maxObsNumber ? xIndex + 1 : minObsNumber, yIndex);
+    selectVelocityAtEpoch(xIndex < maxObsNumber ? xIndex + 1 : minObsNumber);
 }
 
 void heat_map_widget::prevEpoch()
 {
-    setMapPressed(xIndex > minObsNumber ? xIndex - 1 : maxObsNumber, yIndex);
+    selectVelocityAtEpoch(xIndex > minObsNumber ? xIndex - 1 : maxObsNumber);
 }
 
 void heat_map_widget::nextChan()
 {
-    setMapPressed(xIndex, yIndex < maxRangeVelIndex ? yIndex + 1 : minRangeVelIndex);
+    if(!selectedChannelAvailable_) return;
+    const auto max=heatMap->homogeneous() ? maxRangeVelIndex : dataTable->observation(xIndex).channels.size()-1;
+    const auto min=heatMap->homogeneous() ? minRangeVelIndex : 0;
+    setMapPressed(xIndex,yIndex<max ? yIndex+1 : min);
 }
 
 void heat_map_widget::prevChan()
 {
-    setMapPressed(xIndex, yIndex > minRangeVelIndex ? yIndex - 1 : maxRangeVelIndex);
+    if(!selectedChannelAvailable_) return;
+    const auto max=heatMap->homogeneous() ? maxRangeVelIndex : dataTable->observation(xIndex).channels.size()-1;
+    const auto min=heatMap->homogeneous() ? minRangeVelIndex : 0;
+    setMapPressed(xIndex,yIndex>min ? yIndex-1 : max);
 }

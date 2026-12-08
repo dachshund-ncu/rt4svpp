@@ -124,11 +124,14 @@ public:
     void clearDataset();
     void setMapPressed(unsigned long int x, unsigned long int y);
     Polarization selectedPolarization() const;
+    double requestedVelocity() const { return requestedVelocity_; }
+    bool hasSelectedChannel() const { return selectedChannelAvailable_; }
+    spectral_container::VelocityAverage selectedLightCurve() const;
     void setColorGradient(QCPColorGradient::GradientPreset preset);
 
 signals:
     void addSpectrumRequested(int epochIndex, Polarization polarization);
-    void addLightCurveRequested(int channelIndex, Polarization polarization);
+    void addLightCurveRequested(double velocity, Polarization polarization);
 
 public slots:
     void resetHeatMap();
@@ -191,6 +194,12 @@ private:
     QCPRange fittedTime, fittedVelocity;
     void applyBoundary(bool time, bool lower);
     void refreshSelection(unsigned long x, unsigned long y, bool refreshData);
+    void selectVelocityAtEpoch(unsigned long epoch, bool force = false);
+    double requestedVelocity_ = 0;
+    bool selectedChannelAvailable_ = true;
+    unsigned long referenceEpoch_ = 0, referenceChannel_ = 0;
+    bool velocityChanged_ = true;
+    bool referenceChannelAvailable_ = true;
     void updateVisibleColorRange();
     void showSpectrumMenu(const QPoint& position);
     bool previewsDirty = false;

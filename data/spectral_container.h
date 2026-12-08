@@ -66,6 +66,8 @@ public:
     char getCsvSeparator() const { return csvSeparator_; }
     void setIncludeIsoTime(bool enabled) { includeIsoTime_ = enabled; }
     bool includesIsoTime() const { return includeIsoTime_; }
+    void setIncludeVelocityInfo(bool enabled) { includeVelocityInfo_ = enabled; }
+    bool includesVelocityInfo() const { return includeVelocityInfo_; }
 
     void validateChannelRange(int first, int last) const;
     void validateEpochRange(int first, int last) const;
@@ -73,18 +75,34 @@ public:
     void integrate4Pols(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
     PolarizationSeries getIntegrate(int first, int last) const;
     std::string getIntegrationFileName(int first, int last) const;
+    struct NativeSelection {
+        int first = 0, last = 0, count = 0; // one-based; zero means no coverage
+        double minimum = 0, maximum = 0, mean = 0;
+    };
     struct VelocityAverageEpoch {
         double mjd, decimalYear;
         std::string isoTime;
         std::array<double, polarizationCount> flux, rms;
+        std::string observationPath;
+        std::size_t observationNumber = 0;
+        NativeSelection native;
     };
     struct VelocityAverage {
         int first, last;
         double lowerVelocity, upperVelocity, centralVelocity;
         std::string intensityUnit;
         std::vector<VelocityAverageEpoch> epochs;
+        enum class Mode { LegacyChannels, NearestVelocity, VelocityInterval };
+        Mode mode = Mode::LegacyChannels;
+        std::string referencePath;
+        int referenceEpoch = 0;
     };
     VelocityAverage averageOverVelocity(int first, int last) const;
+    VelocityAverage lightCurveAtVelocity(double velocity, int referenceEpoch = 0, int referenceChannel = 0) const;
+    VelocityAverage averageVelocityInterval(double lower, double upper, int referenceEpoch = 0,
+                                             int first = 0, int last = 0) const;
+    VelocityAverage averageReferenceChannels(int epoch, int first, int last) const;
+    std::string getVelocityAverageFileName(const VelocityAverage& result) const;
     void exportVelocityAverage(const VelocityAverage& result, bool includeIsoTime,
                                const std::string& path = {}) const;
     void averageOverVelocity4Pols(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
@@ -166,6 +184,7 @@ private:
     ExportFormat exportFormat_ = ExportFormat::Legacy;
     char csvSeparator_ = ',';
     bool includeIsoTime_ = false;
+    bool includeVelocityInfo_ = false;
 };
 
 #endif

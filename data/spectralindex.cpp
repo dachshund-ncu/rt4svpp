@@ -4,6 +4,9 @@
 void spectral_container::spectralIndex4Pol(int begin_epoch, int end_epoch, double relativeError) const
 {
     validateCommonGrid(begin_epoch, end_epoch);
+    for(int i=begin_epoch-1;i<end_epoch;++i)
+        if(spectral_analysis::hasMissingSamples(observation(i)))
+            throw std::invalid_argument("Variability requires complete samples.");
     const auto result = spectral_analysis::variability(observations(), begin_epoch - 1, end_epoch, relativeError);
     saveVariabilitySpectrum(getVIFileName(begin_epoch, end_epoch), "VI",
                             begin_epoch, end_epoch, relativeError, result.vi);

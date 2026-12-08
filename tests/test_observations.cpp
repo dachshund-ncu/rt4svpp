@@ -250,7 +250,7 @@ void makeMissingFitsSample(const fs::path& path)
     fits_open_diskfile(&fits, path.u8string().c_str(), READWRITE, &status);
     checkFitsStatus(status);
     fits_movabs_hdu(fits, 2, nullptr, &status);
-    fits_write_col_null(fits, 1, 100, 1, 1, &status);
+    fits_write_col_null(fits, 1, 149, 1, 1, &status);
     int closeStatus = 0;
     fits_close_file(fits, &closeStatus);
     checkFitsStatus(status ? status : closeStatus);

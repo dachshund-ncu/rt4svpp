@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <queue>
+#include <unordered_map>
 
 namespace {
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
@@ -56,11 +57,24 @@ void ScientificColorMap::prepareGeometry()
     if (ordinal_)
         for (std::size_t i = 0; i < times_.size(); ++i) times_[i] = i + 1;
     const auto& axis = dataset_->observation(0).velocityKmPerSecond;
-    velocities_.assign(axis.begin(), axis.begin() + dataset_->commonChannelCount());
-    ascending_ = velocities_.front() < velocities_.back();
+    velocities_.assign(axis.begin(), axis.end());
+    ascending_ = velocities_.size() < 2 || velocities_.front() < velocities_.back();
     if (!ascending_) std::reverse(velocities_.begin(), velocities_.end());
     timeEdges_ = edges(times_);
     velocityEdges_ = edges(velocities_);
+    unionVelocity_ = {velocityEdges_.front(), velocityEdges_.back()};
+    homogeneous_ = true;
+    // Only the first grid has cached explicit edges. All others use implicit
+    // midpoint geometry over the shared immutable native coordinates.
+    for (const auto& epoch : dataset_->observations()) {
+        const auto& native = epoch.velocityKmPerSecond;
+        if (native != axis) {
+            homogeneous_ = false;
+            VelocityGrid grid(native);
+            unionVelocity_.lower = std::min(unionVelocity_.lower, grid.edge(0));
+            unionVelocity_.upper = std::max(unionVelocity_.upper, grid.edge(grid.size()));
+        }
+    }
     invalidateSamples();
 }
 
@@ -85,7 +99,7 @@ QCPRange ScientificColorMap::fullTimeRange() const
 
 QCPRange ScientificColorMap::fullVelocityRange() const
 {
-    return velocityEdges_.empty() ? QCPRange(0,1) : QCPRange(velocityEdges_.front(), velocityEdges_.back());
+    return velocityEdges_.empty() ? QCPRange(0,1) : unionVelocity_;
 }
 
 std::size_t ScientificColorMap::rowForChannel(std::size_t channel) const
@@ -99,15 +113,27 @@ std::size_t ScientificColorMap::channelForRow(std::size_t row) const
 }
 
 int ScientificColorMap::epochAt(double time) const { return bin(timeEdges_, time); }
-int ScientificColorMap::channelAt(double velocity) const
+int ScientificColorMap::channelAt(std::size_t epoch, double velocity) const
 {
-    const auto row = bin(velocityEdges_, velocity);
-    return row < 0 ? -1 : static_cast<int>(channelForRow(row));
+    if (epoch >= dataset_->size()) return -1;
+    if (homogeneous_) {
+        const auto row = bin(velocityEdges_,velocity);
+        return row<0 ? -1 : static_cast<int>(channelForRow(row));
+    }
+    return VelocityGrid(dataset_->observation(epoch).velocityKmPerSecond).nearest(velocity);
+}
+
+QCPRange ScientificColorMap::nativeCellRange(std::size_t epoch,std::size_t channel) const
+{
+    VelocityGrid grid(dataset_->observation(epoch).velocityKmPerSecond);
+    const auto row=grid.row(channel);
+    return {grid.edge(row),grid.edge(row+1)};
 }
 
 double ScientificColorMap::sample(std::size_t epoch, std::size_t channel) const
 {
     const auto& record = dataset_->observation(epoch);
+    if (channel >= record.channels.size()) return missing;
     double value = record.flux[pol_][channel];
     if (normalized_) {
         const double divisor = record.normalization[pol_];
@@ -135,25 +161,44 @@ QCPRange ScientificColorMap::visibleColorRange(const QCPRange& times, const QCPR
     statisticsX_ = times;
     statisticsY_ = velocities;
     const auto [firstEpoch, endEpoch] = visibleBins(timeEdges_, times);
-    const auto [firstRow, endRow] = visibleBins(velocityEdges_, velocities);
-    if (firstEpoch == endEpoch || firstRow == endRow) return fallback;
-    const auto firstChannel = std::min(channelForRow(firstRow), channelForRow(endRow-1));
-    const auto endChannel = std::max(channelForRow(firstRow), channelForRow(endRow-1)) + 1;
+    if (firstEpoch == endEpoch) return fallback;
+    // Store one interval per visible epoch; exact shared axes reuse lookup.
+    std::vector<std::pair<std::size_t,std::size_t>> ranges;
+    ranges.reserve(endEpoch-firstEpoch);
+    std::size_t visibleCount=0;
+    const auto [firstRow,endRow]=visibleBins(velocityEdges_,velocities);
+    std::unordered_map<const double*,std::pair<std::size_t,std::size_t>> cached;
+    for(int i=firstEpoch;i<endEpoch;++i) {
+        const auto& axis=dataset_->observation(i).velocityKmPerSecond;
+        VelocityGrid grid(axis);
+        std::pair<std::size_t,std::size_t> bounds;
+        if(homogeneous_) bounds={firstRow,endRow};
+        else {
+            auto found=cached.find(axis.values().data());
+            if(found==cached.end()) found=cached.emplace(axis.values().data(),grid.overlap(velocities.lower,velocities.upper)).first;
+            bounds=found->second;
+        }
+        if(bounds.first==bounds.second) ranges.emplace_back(0,0);
+        else {
+            auto a=grid.channel(bounds.first), b=grid.channel(bounds.second-1);
+            ranges.emplace_back(std::min(a,b),std::max(a,b)+1);
+            visibleCount+=bounds.second-bounds.first;
+        }
+    }
+    if (!visibleCount) return fallback;
     long double sumRms = 0;
     std::size_t rmsCount = 0, finiteCount = 0;
-    // Exact nearest-rank upper percentile: retain the largest K values,
-    // with K bounded by visible cell count / 1000 + 1, not a full matrix.
-    const std::size_t capacity = static_cast<std::size_t>(endEpoch-firstEpoch) *
-                                 (endRow-firstRow) / 1000 + 1;
+    const std::size_t capacity = visibleCount / 1000 + 1;
     std::vector<double> heap;
     heap.reserve(capacity);
     const std::greater<double> order;
     for (int i = firstEpoch; i < endEpoch; ++i) {
+        const auto [firstChannel,endChannel]=ranges[i-firstEpoch];
+        if(firstChannel==endChannel) continue;
         const auto& record = dataset_->observation(i);
         const double divisor = normalized_ ? record.normalization[pol_] : 1.0;
         if (!std::isfinite(divisor) || divisor == 0.0) continue;
-        sumRms += static_cast<long double>(record.rms[pol_]) / std::abs(divisor);
-        ++rmsCount;
+        const auto previousFinite=finiteCount;
         record.flux[pol_].visit([&](const auto& row) {
             for (auto channel = firstChannel; channel < endChannel; ++channel) {
                 const double value = normalized_ ? static_cast<double>(row[channel]) / divisor : row[channel];
@@ -169,6 +214,10 @@ QCPRange ScientificColorMap::visibleColorRange(const QCPRange& times, const QCPR
                 }
             }
         });
+        if(finiteCount>previousFinite) {
+            sumRms += static_cast<long double>(record.rms[pol_]) / std::abs(divisor);
+            ++rmsCount;
+        }
     }
     if (!finiteCount) return fallback;
     const auto rankFromTop = finiteCount / 1000 + 1;
@@ -211,8 +260,28 @@ void ScientificColorMap::draw(QCPPainter* painter)
         std::vector<int> epochs(pixels.width()), channels(pixels.height());
         for (int col = 0; col < pixels.width(); ++col)
             epochs[col] = epochAt(keyAxis()->pixelToCoord(rect.left() + (col + 0.5) * rect.width() / pixels.width()));
-        for (int row = 0; row < pixels.height(); ++row)
-            channels[row] = channelAt(valueAxis()->pixelToCoord(rect.top() + (row + 0.5) * rect.height() / pixels.height()));
+        std::vector<double> pixelVelocities(pixels.height());
+        for (int row=0;row<pixels.height();++row) {
+            pixelVelocities[row]=valueAxis()->pixelToCoord(rect.top()+(row+0.5)*rect.height()/pixels.height());
+            if(homogeneous_) channels[row]=channelAt(pixelVelocities[row]);
+        }
+        // One mapping per distinct grid present in the viewport raster, not
+        // per dataset record. Total transient storage bounded by pixel count.
+        std::unordered_map<const double*,std::vector<int>> mappings;
+        std::vector<const std::vector<int>*> columnMappings(pixels.width(),&channels);
+        if(!homogeneous_) {
+            for(int col=0;col<pixels.width();++col) {
+                if(epochs[col]<0) continue;
+                const auto& axis=dataset_->observation(epochs[col]).velocityKmPerSecond;
+                auto [it,inserted]=mappings.try_emplace(axis.values().data());
+                if(inserted) {
+                    VelocityGrid grid(axis);
+                    it->second.reserve(pixels.height());
+                    for(double v:pixelVelocities) it->second.push_back(grid.nearest(v));
+                }
+                columnMappings[col]=&it->second;
+            }
+        }
         struct PixelColumn { const SampleRow* samples = nullptr; double divisor = 1.0; };
         std::vector<PixelColumn> columns(pixels.width());
         for (int col = 0; col < pixels.width(); ++col) {
@@ -225,7 +294,7 @@ void ScientificColorMap::draw(QCPPainter* painter)
         std::vector<double> scan(pixels.width());
         for (int row = 0; row < pixels.height(); ++row) {
             auto* dest = mMapImage.scanLine(row);
-            if (row && channels[row] == channels[row-1]) {
+            if (homogeneous_ && row && channels[row] == channels[row-1]) {
                 std::memcpy(dest, mMapImage.constScanLine(row-1), pixels.width() * sizeof(QRgb));
                 continue;
             }
@@ -235,8 +304,9 @@ void ScientificColorMap::draw(QCPPainter* painter)
                     continue;
                 }
                 const auto& column = columns[col];
-                const double value = !column.samples || channels[row] < 0 ? missing :
-                    (*column.samples)[channels[row]] / column.divisor;
+                const int channel=(*columnMappings[col])[row];
+                const double value = !column.samples || channel < 0 ? missing :
+                    (*column.samples)[channel] / column.divisor;
                 scan[col] = std::isfinite(value) ? value : missing;
             }
             mGradient.colorize(scan.data(), mDataRange, reinterpret_cast<QRgb*>(dest),

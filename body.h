@@ -24,6 +24,9 @@
 #include "UI/rms_selector.h"
 #include "UI/custom_ui_elements.h"
 #include <QRect>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QListWidget>
 #include "UI/welcome_widget.h"
 
 using namespace std;
@@ -44,11 +47,11 @@ public:
     // NEW STUFF
     // ------------------------------
     vbox_mainw * left_hand_list = new vbox_mainw(this);
-    integrate_widget * intWidget = new integrate_widget(this, "Integrate (channels)", "Integrate");
-    integrate_widget * averOverVelocityWidget = new integrate_widget(this, "Aver Over Velocity (channels)", "Aver over velocity");
+    integrate_widget * intWidget = new integrate_widget(this, "Integrate (matching grids, channels)", "Integrate");
+    integrate_widget * averOverVelocityWidget = new integrate_widget(this, "Averaging Over Velocity", "Aver over velocity");
     integrate_widget * averOverTimeWidget = new integrate_widget(this, "Aver over Time (epochs)", "Aver over time");
-    integrate_widget * normalizationSelector = new integrate_widget(this, "Normalization channels", "Normalization");
-    integrate_widget * lcsExtractorWidget = new integrate_widget(this, "Extraction channels", "Extract LC");
+    integrate_widget * normalizationSelector = new integrate_widget(this, "Normalization (local channels)", "Normalization");
+    integrate_widget * lcsExtractorWidget = new integrate_widget(this, "Peak extraction (matching grids)", "Extract LC");
     varCoefsCalcWidget * SpectralIndexWidget = new varCoefsCalcWidget(this, "Variability coefficients (epochs)", "Var. coeffs");
     export_dynamic_spectrum_widget * exDynspWidget = new export_dynamic_spectrum_widget(this, "Export Dynamic Spectrum");
     calsection * calibrateWidget = new calsection(this, "Calibrate");
@@ -61,6 +64,12 @@ public:
     // -- do RMS section --
     light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable);
     Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable);
+    QComboBox* aovMode = nullptr;
+    QSpinBox* aovReference = nullptr;
+    QLineEdit* aovLower = nullptr;
+    QLineEdit* aovUpper = nullptr;
+    QLabel* aovReferenceLabel = nullptr;
+    QListWidget* aovIntervals = nullptr;
     // -- menu --
     rms_selector * selectorOfRMS = new rms_selector(this);
     // END OF NEW STUFF
@@ -162,6 +171,16 @@ public:
     // -------------------------------------
 
 private:
+    struct AovInterval {
+        double lower, upper;
+        int reference = 0, first = 0, last = 0;
+    };
+    std::vector<AovInterval> pendingAovIntervals;
+    AovInterval currentAovInterval() const;
+    std::vector<spectral_container::VelocityAverage> aovResults() const;
+    void setupAovForm();
+    void updateAovReference();
+
     void createMenuEntries();
     void updateBar();
     void makeActions();

@@ -19,6 +19,8 @@ void spectral_container::rotate(int epoch, int channels, bool direction,
     const bool fits = observation.format == ObservationFormat::Fits;
     const bool rotateAll = rotateI && rotateV && rotateLhc && rotateRhc;
     const std::array<bool, polarizationCount> selected{rotateI, rotateV, rotateLhc, rotateRhc};
+    if (spectral_analysis::hasMissingSamples(observation))
+        throw std::invalid_argument("Rotation is unavailable for spectra containing missing samples.");
     const auto offset = direction ? shift : channelCount - shift;
     for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
         if (!selected[pol])

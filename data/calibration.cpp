@@ -85,6 +85,9 @@ void spectral_container::loadRHCCaltab(const std::string& path)
 
 void spectral_container::calibrateAll(bool direction)
 {
+    for(const auto& observation:observations_)
+        if(spectral_analysis::hasMissingSamples(observation))
+            throw std::invalid_argument("Calibration is unavailable for spectra containing missing samples.");
     if (calibration_[0].empty() || calibration_[1].empty())
         throw std::runtime_error("Load both circular-polarization calibration tables first.");
 

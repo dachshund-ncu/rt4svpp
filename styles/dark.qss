@@ -146,3 +146,26 @@ QProgressBar {
     border-color: #484848;
     color: white;
 }
+
+QWidget#analysisControls,
+QWidget#analysisViewport,
+QScrollArea#analysisScroll {
+    background-color: #252525;
+}
+QWidget#timeSeriesAnalysis QLineEdit {
+    background-color: #252525;
+    border-color: #788087;
+}
+QWidget#timeSeriesAnalysis QLineEdit:disabled {
+    background-color: #1C1C1C;
+    border-color: #484848;
+}
+QTableView#periodogramPeaks {
+    background-color: #1C1C1C;
+    border-color: #484848;
+    gridline-color: #484848;
+}
+QTableView#periodogramPeaks QHeaderView::section {
+    background-color: #2A2A2A;
+    border-bottom-color: #484848;
+}

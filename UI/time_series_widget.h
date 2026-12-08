@@ -1,0 +1,102 @@
+#ifndef RT4SV_TIME_SERIES_WIDGET_H
+#define RT4SV_TIME_SERIES_WIDGET_H
+
+#include "data/time_series_analysis.h"
+#include "libs/qcustomplot.h"
+#include <QWidget>
+#include <QThreadPool>
+#include <QLineEdit>
+#include <QCheckBox>
+#include <QLabel>
+#include <QPushButton>
+#include <QProgressBar>
+#include <QTableView>
+#include <QRubberBand>
+#include <QTimer>
+#include <atomic>
+#include <optional>
+
+class TimeSeriesWidget : public QWidget
+{
+    Q_OBJECT
+public:
+    TimeSeriesWidget(std::shared_ptr<const time_series::Snapshot> source, Polarization pol,
+                     QString label, spectral_container* dataset, QThreadPool* pool,
+                     unsigned number, QWidget* parent = nullptr);
+    ~TimeSeriesWidget() override;
+    void darthMode(bool dark);
+    void cancelWork();
+    const std::optional<time_series::Result>& result() const { return result_; }
+    const std::shared_ptr<const time_series::Snapshot>& source() const { return source_; }
+    Polarization polarization() const { return pol_; }
+    bool busy() const { return bool(job_); }
+    bool currentResult() const { return result_ && !stale_; }
+    QCustomPlot* periodogram;
+    QCustomPlot* spectralWindow;
+    QCustomPlot* phasePlot;
+    QLineEdit *epochMin, *epochMax, *periodMin, *periodMax, *samplesPerPeak, *calibrationPercent, *selectedPeriod, *referenceMjd;
+    QCheckBox *weighted, *calibration, *weightedWindow, *twoCycles, *markers, *errorBars, *modelOverlay;
+    QLabel *sampleStatistics, *gridInfo, *status, *peakInfo;
+    QPushButton *computeButton, *cancelButton;
+    QTableView* peakTable;
+    QProgressBar* progressBar;
+public slots:
+    void compute();
+    void resetZoom();
+    void updateFold();
+    void exportPeriodogram();
+    void exportWindow();
+    void exportFolded();
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override;
+private:
+    struct Job {
+        std::atomic<bool> cancel{false},done{false};
+        std::atomic<std::size_t> progress{0};
+        std::optional<time_series::Result> result;
+        std::string error;
+        std::size_t count=0;
+        bool superseded=false; // GUI only
+    };
+    std::shared_ptr<const time_series::Snapshot> source_;
+    Polarization pol_;
+    QString label_;
+    spectral_container* dataset_;
+    QThreadPool* pool_;
+    unsigned number_;
+    std::shared_ptr<Job> job_;
+    std::optional<time_series::Result> result_;
+    bool stale_=true, syncing_=false, dark_=true, foldValid_=false, referenceEdited_=false;
+    QTimer poll_;
+    // Last automatic phase envelope; distinguish it from manual zoom.
+    std::optional<QCPRange> phaseAutoY_;
+    int fittedCycles_ = 0;
+    bool forcePhaseYFit_ = false;
+    QCPErrorBars* errors_;
+    QCPItemStraightLine *periodMarker_,*windowMarker_;
+    std::array<QCPItemStraightLine*,3> levels_{};
+    std::vector<time_series::Folded> plotted_;
+    QVector<double> phaseKeys_,phaseAmplitudes_;
+    QCustomPlot* gesture_=nullptr;
+    QPointF gestureStart_,lastPan_;
+    bool panning_=false;
+    QRubberBand* rubber_=nullptr;
+    std::vector<QPushButton*> exports_;
+    class Peaks;
+    Peaks* peakModel_;
+    time_series::Selection selection() const;
+    void parametersChanged();
+    void pollJob();
+    void publish();
+    void selectFrequency(double frequency);
+    void updateWindow();
+    void fitPeriodogramY();
+    void fitWindowY();
+    void fitPhaseY(bool force);
+    const time_series::Trial* nearestPeriodTrial(double period) const;
+    void updateButtons();
+    void exportData(time_series::ExportKind kind);
+    QString exportPath(const QString& suffix) const;
+    void cancelGesture();
+};
+#endif

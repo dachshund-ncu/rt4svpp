@@ -4,10 +4,13 @@
 void spectral_container::extractLCS4Pol(int min_channel, int max_channel, bool isotimeInclude, const std::string& path) const
 {
     validateChannelRange(min_channel, max_channel);
+    validateCommonGrid(1,static_cast<int>(size()));
     PolarizationSeries results;
     std::vector<double> velocities;
     velocities.reserve(size());
     for (const auto& epoch : observations()) {
+        if(spectral_analysis::hasMissingSamples(epoch))
+            throw std::invalid_argument("Peak extraction requires complete samples.");
         const auto peak = spectral_analysis::peakMean(epoch, min_channel, max_channel);
         velocities.push_back(peak.velocity);
         for (std::size_t pol = 0; pol < polarizationCount; ++pol)

@@ -26,6 +26,8 @@ DISTFILES += VERSION.txt rt4sv_version.h.in tests/update_tests.pro tests/test_up
 QTPLUGIN += svg
 
 SOURCES += \
+    UI/time_series_widget.cpp \
+    data/time_series_analysis.cpp \
     UI/varcoefscalcwidget.cpp \
     body.cpp \
     data/calibration.cpp \
@@ -66,6 +68,10 @@ SOURCES += \
     UI/action_icon.cpp
 
 HEADERS += \
+    UI/light_curve_plot.h \
+    UI/time_series_widget.h \
+    data/time_series_analysis.h \
+    data/velocity_grid.h \
     UI/custom_ui_elements.h \
     UI/varcoefscalcwidget.h \
     body.h \

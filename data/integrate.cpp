@@ -17,6 +17,7 @@ void spectral_container::integrate4Pols(int min_channel, int max_channel, bool i
 spectral_container::PolarizationSeries spectral_container::getIntegrate(int min_channel, int max_channel) const
 {
     validateChannelRange(min_channel, max_channel);
+    validateCommonGrid(1,static_cast<int>(size()));
     PolarizationSeries results;
     for (const auto& epoch : observations()) {
         for (std::size_t pol = 0; pol < polarizationCount; ++pol) {

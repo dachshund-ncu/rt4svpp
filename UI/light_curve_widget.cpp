@@ -1,6 +1,12 @@
 #include "export_destination.h"
 #include "light_curve_widget.h"
+#include "light_curve_plot.h"
 #include "custom_ui_elements.h"
+#include "action_icon.h"
+#include <QTabBar>
+#include <QToolButton>
+#include <QSignalBlocker>
+#include <QMenu>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
@@ -11,39 +17,53 @@
 #include <cmath>
 
 light_curve_widget::light_curve_widget(spectral_container* dataset)
-    : plot(new QCustomPlot(this)), legend(new QCheckBox(tr("Show legend"), this)),
+    : plot(new LightCurvePlot(this)), legend(new QCheckBox(tr("Show legend"), this)),
       connected(new QCheckBox(tr("Connected points"), this)),
       markers(new QCheckBox(tr("Show markers"), this)), dataset(dataset)
 {
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
-    auto* layout = new QHBoxLayout(this);
-    auto* panel = new customWidget(this);
-    auto* plotLayout = new QVBoxLayout(panel);
-    plotLayout->addWidget(plot);
-    layout->addWidget(panel, 1);
-    auto* controls = new customWidget(this);
-    auto* buttons = new QVBoxLayout(controls);
-    auto button = [&](const QString& label, auto slot) {
-        auto* b = new QPushButton(label, controls);
-        buttons->addWidget(b);
-        connect(b, &QPushButton::clicked, this, slot);
+    analysisPool_.setMaxThreadCount(1);
+    auto* outer=new QVBoxLayout(this);
+    outer->setContentsMargins(0,0,0,0);
+    tabs=new QTabWidget(this);tabs->setObjectName("lightCurveTabs");tabs->setTabsClosable(true);
+    tabs->setElideMode(Qt::ElideRight);outer->addWidget(tabs);
+    collectionPage_=new QWidget(tabs);
+    tabs->addTab(collectionPage_,tr("Collected curves"));
+    tabs->tabBar()->setTabButton(0,QTabBar::RightSide,nullptr);
+    tabs->tabBar()->setTabButton(0,QTabBar::LeftSide,nullptr);
+    connect(tabs,&QTabWidget::tabCloseRequested,this,[this](int index) {
+        if(index<=0)return;
+        auto* page=tabs->widget(index);tabs->removeTab(index);delete page;
+    });
+    auto* layout=new QHBoxLayout(collectionPage_);layout->setContentsMargins(4,4,4,4);layout->setSpacing(6);
+    auto* panel=new customWidget(collectionPage_);auto* plotLayout=new QVBoxLayout(panel);
+    plotLayout->setContentsMargins(6,4,6,4);plotLayout->setSpacing(4);
+    auto* toolbar=new QHBoxLayout;
+    auto button=[&](const QString& text,const char* icon,auto action) {
+        auto* b=new QToolButton(panel);b->setText(text);b->setToolTip(text);if(*icon){b->setIcon(actionIcon(icon,true));b->setToolButtonStyle(Qt::ToolButtonIconOnly);b->setProperty("curveIcon",QString::fromLatin1(icon));}
+        else b->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        connect(b,&QToolButton::clicked,this,action);toolbar->addWidget(b);
     };
-    button(tr("Export collected curves"), &light_curve_widget::exportCurves);
-    button(tr("Reset zoom"), &light_curve_widget::resetZoom);
-    button(tr("Remove last curve"), &light_curve_widget::removeLast);
-    button(tr("Clear collection"), &light_curve_widget::clear);
-    for (auto* check : {legend, connected, markers}) {
-        buttons->addWidget(check);
-        check->setChecked(true);
-        connect(check, &QCheckBox::toggled, this, &light_curve_widget::style);
-    }
-    auto* hint = new QLabel(tr("Add a selected channel from the Dynamic Spectrum context menu, or add an Averaging Over Velocity result."), controls);
-    hint->setWordWrap(true);
-    buttons->addWidget(hint);
-    buttons->addStretch();
-    controls->setMaximumWidth(250);
-    layout->addWidget(controls);
+    button(tr("Export collected curves"),"save",&light_curve_widget::exportCurves);
+    button(tr("Reset zoom"),"maximize",&light_curve_widget::resetZoom);
+    button(tr("Remove"),"",&light_curve_widget::removeSelected);
+    button(tr("Clear"),"",&light_curve_widget::clear);
+    toolbar->addStretch();
+    for(auto* check:{legend,connected,markers}){toolbar->addWidget(check);check->setChecked(true);connect(check,&QCheckBox::toggled,this,&light_curve_widget::style);}
+    plotLayout->addLayout(toolbar);plotLayout->addWidget(plot,1);layout->addWidget(panel,1);
+    auto* controls=new customWidget(collectionPage_);auto* listLayout=new QVBoxLayout(controls);listLayout->setContentsMargins(8,6,8,6);listLayout->setSpacing(6);
+    auto* heading=new QLabel(tr("Collected curves"),controls);heading->setProperty("textRole","title");listLayout->addWidget(heading);
+    curveList=new QListWidget(controls);curveList->setObjectName("collectedCurveList");curveList->setSelectionMode(QAbstractItemView::SingleSelection);
+    curveList->setTextElideMode(Qt::ElideRight);curveList->setContextMenuPolicy(Qt::CustomContextMenu);curveViewport_=curveList->viewport();curveViewport_->installEventFilter(this);
+    listLayout->addWidget(curveList,1);
+    auto* analyze=new QPushButton(tr("Periodogram"),controls);analyze->setObjectName("openPeriodogram");analyze->setProperty("buttonRole","primary");listLayout->addWidget(analyze);
+    analyze->setEnabled(false);
+    connect(analyze,&QPushButton::clicked,this,[this]{openAnalysis();});
+    connect(curveList,&QListWidget::currentRowChanged,this,[this,analyze](int row){analyze->setEnabled(row>=0);style();});
+    connect(curveList,&QListWidget::itemChanged,this,[this](QListWidgetItem*){style();});
+    connect(curveList,&QListWidget::customContextMenuRequested,this,[this](const QPoint& point){showCurveMenu(curveList->viewport()->mapToGlobal(point));});
+    controls->setMinimumWidth(210);controls->setMaximumWidth(310);layout->addWidget(controls);
     plot->xAxis->setLabel(tr("MJD"));
     plot->setInteractions(QCP::iRangeZoom | QCP::iRangeDrag);
     plot->axisRect()->setRangeDrag(Qt::Horizontal | Qt::Vertical);
@@ -57,6 +77,11 @@ light_curve_widget::light_curve_widget(spectral_container* dataset)
 
 bool light_curve_widget::eventFilter(QObject* watched, QEvent* event)
 {
+    if(watched==curveViewport_&&event->type()==QEvent::MouseButtonPress) {
+        auto* mouse=static_cast<QMouseEvent*>(event);
+        if(mouse->button()==Qt::RightButton){showCurveMenu(mouse->globalPosition().toPoint());return true;}
+    }
+    if(watched==curveViewport_&&event->type()==QEvent::ContextMenu)return true;
     if (watched == plot) {
         if (event->type() == QEvent::MouseButtonPress) {
             const auto* mouse = static_cast<QMouseEvent*>(event);
@@ -90,12 +115,38 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
 {
     if (result.epochs.empty())
         return;
+    // Determine whether the newly added curve will be the first usable
+    // visible series. Existing manually zoomed ranges are not a fit request.
+    light_curve_plot::Bounds previous;
+    for (const auto& curve : curves) previous.add(curve.graph, curve.errors);
     QVector<double> x, y, rms;
     x.reserve(result.epochs.size()); y.reserve(result.epochs.size()); rms.reserve(result.epochs.size());
-    // Use actual MJD for science, distinct ordered positions when epochs coincide.
+    // Keep the ordinary duplicate-MJD ordinal display. Invalid display
+    // coordinates are excluded only from the plottable, never the snapshot.
     const bool ordinal = std::adjacent_find(result.epochs.begin(), result.epochs.end(),
         [](const auto& a, const auto& b) { return a.mjd == b.mjd; }) != result.epochs.end();
     plot->xAxis->setLabel(ordinal ? tr("Observation number (duplicate MJD)") : tr("MJD"));
+    struct Point { double key, value, error; };
+    std::vector<Point> points;
+    points.reserve(result.epochs.size());
+    const auto missing = std::numeric_limits<double>::quiet_NaN();
+    for (std::size_t i = 0; i < result.epochs.size(); ++i) {
+        const auto& epoch = result.epochs[i];
+        const double key = ordinal ? static_cast<double>(i + 1) : epoch.mjd;
+        if (!std::isfinite(key)) continue;
+        const double value = epoch.flux[polarization];
+        const double error = epoch.rms[polarization];
+        points.push_back({key, std::isfinite(value) ? value : missing,
+            std::isfinite(value) && std::isfinite(error) && error >= 0 ? error : missing});
+    }
+    const auto byKey = [](const Point& a, const Point& b) { return a.key < b.key; };
+    if (!std::is_sorted(points.begin(), points.end(), byKey))
+        std::stable_sort(points.begin(), points.end(), byKey);
+    for (const auto& point : points) {
+        x.push_back(point.key);
+        y.push_back(point.value);
+        rms.push_back(point.error);
+    }
     if (ordinal) {
         auto ticker = QSharedPointer<QCPAxisTickerFixed>::create();
         ticker->setTickStep(1);
@@ -105,55 +156,98 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
     } else {
         plot->xAxis->setTicker(QSharedPointer<QCPAxisTicker>::create());
         plot->xAxis->setNumberFormat("f");
-        const double span = result.epochs.back().mjd - result.epochs.front().mjd;
-        const int precision = span > 0 ? std::clamp(static_cast<int>(std::ceil(-std::log10(span))) + 2, 1, 9) : 4;
+        const double span = x.isEmpty() ? 0 : x.back() - x.front();
+        const int precision = span > 0 && std::isfinite(span)
+            ? std::clamp(static_cast<int>(std::ceil(-std::log10(span))) + 2, 1, 9) : 4;
         plot->xAxis->setNumberPrecision(precision);
-    }
-    for (const auto& epoch : result.epochs) {
-        x.push_back(ordinal ? x.size() + 1 : epoch.mjd);
-        y.push_back(epoch.flux[polarization]);
-        rms.push_back(epoch.rms[polarization]);
     }
     auto* graph = plot->addGraph();
     graph->setData(x, y, true);
     static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};
-    graph->setName(aov ? tr("AOV · Ch %1–%2 · %3–%4 km/s · %5")
-        .arg(result.first).arg(result.last).arg(result.lowerVelocity, 0, 'f', 3)
-        .arg(result.upperVelocity, 0, 'f', 3).arg(names[polarization]) :
-        tr("Channel %1 · %2 km/s · %3").arg(result.first)
-        .arg(nativeVelocity.value_or(result.centralVelocity), 0, 'f', 3).arg(names[polarization]));
+    graph->setName(aov ? tr("AOV · %1–%2 km/s · %3")
+        .arg(result.lowerVelocity, 0, 'f', 6)
+        .arg(result.upperVelocity, 0, 'f', 6).arg(names[polarization]) :
+        tr("Velocity %1 km/s · %2").arg(nativeVelocity.value_or(result.centralVelocity), 0, 'f', 6).arg(names[polarization]));
     auto* errors = new QCPErrorBars(plot->xAxis, plot->yAxis);
     errors->setDataPlottable(graph);
     errors->setData(rms);
     errors->removeFromLegend();
     errors->setWhiskerWidth(3);
-    curves.push_back({std::move(result), graph, errors});
+    auto snapshot=std::make_shared<const spectral_container::VelocityAverage>(std::move(result));
+    const auto id=nextCurve_++;
+    curves.push_back({snapshot,polarization,id,graph,errors});
+    auto* item=new QListWidgetItem(QString("[%1] ").arg(id)+graph->name()+QString(" · %1").arg(QString::fromStdString(snapshot->intensityUnit.empty()?"undeclared":snapshot->intensityUnit)),curveList);
+    item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(Qt::Checked);item->setToolTip(item->text());
+    curveList->setCurrentRow(curveList->count()-1);
     style();
-    if (curves.size() == 1)
-        resetZoom();
+    light_curve_plot::Bounds added;
+    added.add(graph, errors);
+    const bool expand = !previous.x.empty();
+    light_curve_plot::apply(plot->xAxis, added.x, expand, light_curve_plot::Domain::Unbounded, 0.5);
+    light_curve_plot::apply(plot->yAxis, added.y, expand);
+    plot->replot(QCustomPlot::rpQueuedReplot);
 }
 
-void light_curve_widget::removeLast()
+light_curve_widget::~light_curve_widget(){plot->removeEventFilter(this);curveViewport_->removeEventFilter(this);closeAnalyses();}
+
+void light_curve_widget::showCurveMenu(const QPoint& global)
 {
-    if (curves.empty()) return;
-    plot->removePlottable(curves.back().errors);
-    plot->removeGraph(curves.back().graph);
-    curves.pop_back();
-    style();
+    if(curveList->currentRow()<0)return;
+    QMenu menu(this);
+    auto* periodogram=menu.addAction(tr("Periodogram"));
+    auto* remove=menu.addAction(tr("Remove selected curve"));
+    auto* action=menu.exec(global);
+    if(action==periodogram)openAnalysis();
+    else if(action==remove)removeSelected();
 }
 
+TimeSeriesWidget* light_curve_widget::openAnalysis()
+{
+    const int row=curveList->currentRow();
+    if(row<0||row>=int(curves.size()))return nullptr;
+    if(tabs->count()>=13){QMessageBox::warning(this,tr("Analysis tabs"),tr("Close an analysis tab before opening another (12 tab limit)."));return nullptr;}
+    const auto& curve=curves[row];
+    const auto label=tr("Curve %1 · %2").arg(curve.id).arg(curve.graph->name());
+    auto* analysis=new TimeSeriesWidget(curve.result,curve.polarization,label,dataset,&analysisPool_,nextAnalysis_,tabs);
+    const auto tabLabel=tr("Periodogram %1 — %2").arg(nextAnalysis_++).arg(label);
+    const auto index=tabs->addTab(analysis,tabLabel);tabs->setTabToolTip(index,tabLabel);analysis->darthMode(dark);
+    tabs->setCurrentIndex(index);
+    return analysis;
+}
+void light_curve_widget::cancelAnalyses()
+{
+    for(int i=1;i<tabs->count();++i)if(auto* analysis=qobject_cast<TimeSeriesWidget*>(tabs->widget(i)))analysis->cancelWork();
+    analysisPool_.waitForDone();
+}
+void light_curve_widget::closeAnalyses()
+{
+    cancelAnalyses();
+    while(tabs->count()>1){auto* page=tabs->widget(1);tabs->removeTab(1);delete page;}
+    tabs->setCurrentIndex(0);
+}
+void light_curve_widget::removeCurve(int index)
+{
+    if(index<0||index>=int(curves.size()))return;
+    QSignalBlocker block(curveList);
+    plot->removePlottable(curves[index].errors);plot->removeGraph(curves[index].graph);
+    curves.erase(curves.begin()+index);
+    delete curveList->takeItem(index);
+    curveList->setCurrentRow(curves.empty()?-1:std::min(index,int(curves.size())-1));
+    block.unblock();emit curveList->currentRowChanged(curveList->currentRow());style();
+}
+void light_curve_widget::removeSelected(){removeCurve(curveList->currentRow());}
+void light_curve_widget::removeLast(){if(!curves.empty())removeCurve(int(curves.size())-1);}
 void light_curve_widget::clear()
 {
-    while (!curves.empty()) {
-        plot->removePlottable(curves.back().errors);
-        plot->removeGraph(curves.back().graph);
-        curves.pop_back();
-    }
-    style();
+    QSignalBlocker block(curveList);
+    for(auto& curve:curves){plot->removePlottable(curve.errors);plot->removeGraph(curve.graph);}
+    curves.clear();curveList->clear();
+    block.unblock();emit curveList->currentRowChanged(-1);style();
 }
 
 void light_curve_widget::reset()
 {
+    closeAnalyses();
     clear();
     const auto unit = QString::fromStdString(dataset->intensityUnit());
     plot->yAxis->setLabel(unit.isEmpty() ? tr("Amplitude (undeclared)") : tr("Amplitude (%1)").arg(unit));
@@ -164,10 +258,10 @@ void light_curve_widget::reset()
 
 void light_curve_widget::resetZoom()
 {
-    if (curves.empty()) return;
-    plot->rescaleAxes(true);
-    plot->xAxis->scaleRange(1.1);
-    plot->yAxis->scaleRange(1.1);
+    light_curve_plot::Bounds bounds;
+    for (const auto& curve : curves) bounds.add(curve.graph, curve.errors);
+    light_curve_plot::apply(plot->xAxis, bounds.x, false, light_curve_plot::Domain::Unbounded, 0.5);
+    light_curve_plot::apply(plot->yAxis, bounds.y);
     plot->replot(QCustomPlot::rpQueuedReplot);
 }
 
@@ -178,7 +272,11 @@ void light_curve_widget::style()
     for (std::size_t i = 0; i < curves.size(); ++i) {
         auto& curve = curves[i];
         QColor color = QColor::fromRgb((dark ? night : light)[i % 8]);
-        curve.graph->setPen(QPen(color));
+        curve.graph->setPen(QPen(color, curveList->currentRow()==int(i)?2:1));
+        const bool visible=curveList->item(int(i))&&curveList->item(int(i))->checkState()==Qt::Checked;
+        curve.graph->setVisible(visible);curve.errors->setVisible(visible);
+        QPixmap swatch(12,12);swatch.fill(color);
+        if(auto* item=curveList->item(int(i))){QSignalBlocker block(curveList);item->setIcon(QIcon(swatch));}
         curve.graph->setLineStyle(connected->isChecked() ? QCPGraph::lsLine : QCPGraph::lsNone);
         curve.graph->setScatterStyle(markers->isChecked() ? QCPScatterStyle(QCPScatterStyle::ssDisc, color, 5) : QCPScatterStyle());
         color.setAlpha(90);
@@ -191,6 +289,8 @@ void light_curve_widget::style()
 void light_curve_widget::darthMode(bool enabled)
 {
     dark = enabled;
+    for(auto* button:collectionPage_->findChildren<QToolButton*>())if(button->property("curveIcon").isValid())button->setIcon(actionIcon(button->property("curveIcon").toString().toLatin1().constData(),dark));
+    for(int i=1;i<tabs->count();++i)if(auto* a=qobject_cast<TimeSeriesWidget*>(tabs->widget(i)))a->darthMode(dark);
     const QColor foreground = dark ? Qt::white : QColor("#514349");
     plot->setBackground(Qt::transparent);
     plot->axisRect()->setBackground(Qt::transparent);
@@ -211,11 +311,11 @@ void light_curve_widget::darthMode(bool enabled)
 void light_curve_widget::exportCurves()
 {
     if (curves.empty()) return;
-    const auto initial = QString::fromStdString(dataset->getAverOverVelFileName(curves.front().result.first, curves.front().result.last));
+    const auto initial = QString::fromStdString(dataset->getVelocityAverageFileName(*curves.front().result));
     if (curves.size() == 1) {
         const auto path = chooseExportPath(this, initial.toStdString());
         if (path) runDataAction(this, tr("Light curve export error"), [&] {
-            dataset->exportVelocityAverage(curves.front().result, dataset->includesIsoTime(), *path);
+            dataset->exportVelocityAverage(*curves.front().result, dataset->includesIsoTime(), *path);
         });
         return;
     }
@@ -225,7 +325,7 @@ void light_curve_widget::exportCurves()
     QSet<QString> used;
     std::vector<std::string> paths;
     for (const auto& curve : curves) {
-        const QFileInfo base(QString::fromStdString(dataset->getAverOverVelFileName(curve.result.first, curve.result.last)));
+        const QFileInfo base(QString::fromStdString(dataset->getVelocityAverageFileName(*curve.result)));
         auto path = QDir(directory).filePath(base.fileName());
         int number = 2;
         while (used.contains(path))
@@ -238,6 +338,6 @@ void light_curve_widget::exportCurves()
         return;
     runDataAction(this, tr("Light curve export error"), [&] {
         for (std::size_t i = 0; i < curves.size(); ++i)
-            dataset->exportVelocityAverage(curves[i].result, dataset->includesIsoTime(), paths[i]);
+            dataset->exportVelocityAverage(*curves[i].result, dataset->includesIsoTime(), paths[i]);
     });
 }

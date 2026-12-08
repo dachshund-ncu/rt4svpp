@@ -896,10 +896,13 @@ void Rms_sec_widget::recalculateIntegrationSlot()
     } catch (const std::exception& error) {
         for (int pol = 0; pol < 4; ++pol)
             intVsTime->graph(pol)->data()->clear();
+        intVsTime->yAxis->setLabel(tr("Integral unavailable (grids/bounds)"));
         intVsTime->replot();
         qWarning() << error.what();
         return;
     }
+    const auto unit=QString::fromStdString(dataTable->intensityUnit());
+    intVsTime->yAxis->setLabel(unit.isEmpty() ? tr("Integral (undeclared × km/s)") : tr("Integral (%1 km/s)").arg(unit));
     unsigned long int size = dataTable->size();
 QVector < double > mjdTab(size), sintI(size), sintV(size), sintLhc(size), sintRhc(size);
     // - zapełniamy wektory -

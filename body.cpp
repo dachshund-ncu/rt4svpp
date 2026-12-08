@@ -194,6 +194,7 @@ body::body(
     const char csvSeparator = settings.value(csvSeparatorKey).toString() == ";" ? ';' : ',';
     dataTable.setExportFormat(exportFormat, csvSeparator);
     dataTable.setIncludeIsoTime(settings.value(includeIsoTimeKey, false).toBool());
+    dataTable.setIncludeVelocityInfo(settings.value("Export/includeVelocityInfo", false).toBool());
     
     window.setVisible(false);
     // -- ustawiamy tytul okna --
@@ -213,28 +214,12 @@ body::body(
         ssWidget->setDefaultRangeSlot();
     });
     connect(dynspecWidget, &heat_map_widget::addLightCurveRequested, this,
-        [this](int channel, Polarization polarization) {
+        [this](double, Polarization polarization) {
             runDataAction(this, tr("Light curve error"), [&] {
-                lightCurveWidget->addCurve(dataTable.averageOverVelocity(channel + 1, channel + 1), polarization, false,
-                    dataTable.observation(dynspecWidget->xIndex).velocityKmPerSecond[channel]);
+                lightCurveWidget->addCurve(dynspecWidget->selectedLightCurve(), polarization, false);
             });
         });
-    auto* addAov = new QPushButton(tr("Add to Light Curve View"), averOverVelocityWidget);
-    qobject_cast<QVBoxLayout*>(averOverVelocityWidget->layout())->insertWidget(2, addAov);
-    averOverVelocityWidget->make->setText(tr("Export"));
-    connect(addAov, &QPushButton::clicked, this, [this] {
-        if (dataTable.empty()) return;
-        const auto bounds = readMinMaxValuesFromChannels(*averOverVelocityWidget->startingChannelInt,
-                                                        *averOverVelocityWidget->endingChannelInt);
-        if (bounds[0] < 1) return;
-        if (runDataAction(this, tr("Velocity average error"), [&] {
-            lightCurveWidget->addCurve(dataTable.averageOverVelocity(bounds[0], bounds[1]),
-                                       dynspecWidget->selectedPolarization(), true);
-        })) {
-            closeAOVSection();
-            showView(lightCurveWidget);
-        }
-    });
+    setupAovForm();
     // -- RMS SELECTION --
     connectButtonsOnRmsSelection();
     // --
@@ -901,6 +886,9 @@ void body::showExportSettings()
     auto* isoTime = new QCheckBox(tr("Include &ISO time"), &dialog);
     isoTime->setChecked(dataTable.includesIsoTime());
 
+    auto* velocityInfo = new QCheckBox(tr("Include velocity information"), &dialog);
+    velocityInfo->setObjectName("includeVelocityInfo");
+    velocityInfo->setChecked(dataTable.includesVelocityInfo());
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
     setDialogButtonRole(buttons->button(QDialogButtonBox::Save), "primary", dark_mode_enabled);
     buttons->button(QDialogButtonBox::Save)->setDefault(true);
@@ -915,6 +903,7 @@ void body::showExportSettings()
     layout->addRow(tr("File &format"), format);
     layout->addRow(tr("CSV &separator"), separator);
     layout->addRow(isoTime);
+    layout->addRow(velocityInfo);
     layout->addRow(automatic);
     layout->addRow(buttons);
 
@@ -926,11 +915,13 @@ void body::showExportSettings()
     const char csvSeparator = separator->currentIndex() == 1 ? ';' : ',';
     dataTable.setExportFormat(exportFormat, csvSeparator);
     dataTable.setIncludeIsoTime(isoTime->isChecked());
+    dataTable.setIncludeVelocityInfo(velocityInfo->isChecked());
 
     QSettings settings("NCU", "RT4SV++");
     settings.setValue(exportFormatKey, useCsv ? QStringLiteral("csv") : QStringLiteral("txt"));
     settings.setValue(csvSeparatorKey, QString(QChar::fromLatin1(csvSeparator)));
     settings.setValue(includeIsoTimeKey, isoTime->isChecked());
+    settings.setValue("Export/includeVelocityInfo", velocityInfo->isChecked());
     settings.setValue("Export/automaticDestination", automatic->isChecked());
     settings.sync();
     if (settings.status() != QSettings::NoError)
@@ -1083,8 +1074,11 @@ void body::showNormalizationWindow()
     /*
      * Shows simple window with channels, used for normalization
      */
-    normalizationSelector->startingChannelInt->setValue(dynspecWidget->yIndex);
-    normalizationSelector->endingChannelInt->setValue(dynspecWidget->yIndex + 2);
+    const auto count=dataTable.commonChannelCount();
+    if(!count) return;
+    const auto channel=dynspecWidget->hasSelectedChannel() ? std::min<std::size_t>(dynspecWidget->yIndex,count-1) : 0;
+    normalizationSelector->startingChannelInt->setValue(std::max<std::size_t>(1,channel));
+    normalizationSelector->endingChannelInt->setValue(std::min(count,channel+2));
     normalizationSelector->setVisible(true);
 }
 void body::hideNormalizationWindow()
@@ -1381,30 +1375,132 @@ bool body::read_chan4int()
 }
 
 // -- liczy srednia po predkosci - dla wszystkich epok --
-void body::calculate_aver_over_velocity()
+void body::setupAovForm()
 {
-    std::vector < int > minmax = readMinMaxValuesFromChannels(*averOverVelocityWidget->startingChannelInt, *averOverVelocityWidget->endingChannelInt);
-    int min = minmax[0];
-    int max = minmax[1];
-    if (min == -1 and max == -1)
-        return;
-
-    // liczymy aver over velocity
-    const auto destination = chooseExportPath(this, dataTable.getAverOverVelFileName(min, max));
-    if (!destination) return;
-    if (!runDataAction(this, "Velocity average export error", [&] {
-            dataTable.averageOverVelocity4Pols(min, max, dataTable.includesIsoTime(), *destination);
-        }))
-        return;
-
-    string message = "";
-    message = "Averaged over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + *destination;
-    closeAOVSection();
-    if (automaticExportDestination()) popupMessage("Message to you", message);
-
+    auto* w=averOverVelocityWidget;
+    auto* layout=qobject_cast<QVBoxLayout*>(w->layout());
+    auto* form=qobject_cast<QFormLayout*>(layout->itemAt(1)->layout());
+    aovMode=new QComboBox(w);
+    aovMode->setObjectName("aovMode");
+    aovMode->addItems({tr("Velocity bounds (km/s)"),tr("Reference channels")});
+    aovReference=new QSpinBox(w);
+    aovReference->setObjectName("aovReference");
+    aovReferenceLabel=new QLabel(w);
+    aovReferenceLabel->setWordWrap(true);
+    aovLower=new QLineEdit(w); aovUpper=new QLineEdit(w);
+    aovLower->setObjectName("aovLower"); aovUpper->setObjectName("aovUpper");
+    form->insertRow(0,tr("Selection"),aovMode);
+    form->insertRow(1,tr("Reference epoch"),aovReference);
+    form->insertRow(2,aovReferenceLabel);
+    form->insertRow(3,tr("Lower (km/s)"),aovLower);
+    form->insertRow(4,tr("Upper (km/s)"),aovUpper);
+    auto changeMode=[=](int mode) {
+        const bool channels=mode==1;
+        for(QWidget* field : {static_cast<QWidget*>(aovReference),static_cast<QWidget*>(w->startingChannelInt),static_cast<QWidget*>(w->endingChannelInt)}) {
+            field->setVisible(channels);
+            if(auto* label=form->labelForField(field)) label->setVisible(channels);
+        }
+        aovReferenceLabel->setVisible(channels);
+        for(auto* field : {aovLower,aovUpper}) {
+            field->setVisible(!channels);
+            if(auto* label=form->labelForField(field)) label->setVisible(!channels);
+        }
+    };
+    connect(aovMode,&QComboBox::currentIndexChanged,this,changeMode);
+    connect(aovReference,qOverload<int>(&QSpinBox::valueChanged),this,[this]{updateAovReference();});
+    changeMode(0);
+    auto* intervalControls=new QHBoxLayout;
+    auto* queue=new QPushButton(tr("Queue interval"),w);
+    auto* clear=new QPushButton(tr("Clear queue"),w);
+    intervalControls->addWidget(queue); intervalControls->addWidget(clear);
+    layout->insertLayout(2,intervalControls);
+    aovIntervals=new QListWidget(w); aovIntervals->setObjectName("aovIntervals");
+    aovIntervals->setMaximumHeight(90);
+    layout->insertWidget(3,aovIntervals);
+    auto* hint=new QLabel(tr("Queue multiple intervals, or leave the queue empty to use the current bounds. Each interval produces a separate curve/export."),w);
+    hint->setWordWrap(true);
+    layout->insertWidget(4,hint);
+    connect(queue,&QPushButton::clicked,this,[this] {
+        runDataAction(this,tr("Velocity interval error"),[&]{
+            const auto interval=currentAovInterval();
+            pendingAovIntervals.push_back(interval);
+            aovIntervals->addItem(tr("%1 to %2 km/s").arg(interval.lower,0,'g',12).arg(interval.upper,0,'g',12));
+        });
+    });
+    connect(clear,&QPushButton::clicked,this,[this]{pendingAovIntervals.clear();aovIntervals->clear();});
+    auto* add = new QPushButton(tr("Add to Light Curve View"),w);
+    layout->insertWidget(5,add);
+    w->make->setText(tr("Export"));
+    connect(add,&QPushButton::clicked,this,[this] {
+        if(runDataAction(this,tr("Velocity average error"),[&] {
+            auto results=aovResults();
+            for(auto& result:results)
+                lightCurveWidget->addCurve(std::move(result),dynspecWidget->selectedPolarization(),true);
+        })) {closeAOVSection();showView(lightCurveWidget);}
+    });
 }
 
-// -- liczy srednia po czasie - dla jednej epoki --
+void body::updateAovReference()
+{
+    if(dataTable.empty()) return;
+    const auto& record=dataTable.observation(aovReference->value()-1);
+    const int count=static_cast<int>(record.channels.size());
+    averOverVelocityWidget->startingChannelInt->setMaximum(count);
+    averOverVelocityWidget->endingChannelInt->setMaximum(count);
+    aovReferenceLabel->setText(tr("%1 · MJD %2").arg(QString::fromStdString(record.filename)).arg(record.mjd,0,'f',6));
+}
+
+body::AovInterval body::currentAovInterval() const
+{
+    if(dataTable.empty()) throw std::invalid_argument("No observations loaded");
+    if(aovMode->currentIndex()==1) {
+        const int ref=aovReference->value(), first=averOverVelocityWidget->startingChannelInt->value(),last=averOverVelocityWidget->endingChannelInt->value();
+        const auto& axis=dataTable.observation(ref-1).velocityKmPerSecond;
+        spectral_analysis::validateChannels(first,last,axis.size());
+        return {std::min(axis[first-1],axis[last-1]),std::max(axis[first-1],axis[last-1]),ref,first,last};
+    }
+    bool a=false,b=false;
+    const double lower=QLocale::c().toDouble(aovLower->text(),&a),upper=QLocale::c().toDouble(aovUpper->text(),&b);
+    if(!a || !b || !std::isfinite(lower) || !std::isfinite(upper) || lower>upper)
+        throw std::invalid_argument("Enter finite lower and upper velocity bounds in km/s (lower <= upper).");
+    return {lower,upper};
+}
+
+std::vector<spectral_container::VelocityAverage> body::aovResults() const
+{
+    auto intervals=pendingAovIntervals;
+    if(intervals.empty()) intervals.push_back(currentAovInterval());
+    std::vector<spectral_container::VelocityAverage> results;
+    for(const auto& interval:intervals)
+        results.push_back(dataTable.averageVelocityInterval(interval.lower,interval.upper,interval.reference,interval.first,interval.last));
+    return results;
+}
+
+void body::calculate_aver_over_velocity()
+{
+    if(!runDataAction(this,tr("Velocity average export error"),[&] {
+        auto results=aovResults();
+        std::vector<std::string> paths;
+        for(const auto& result:results) {
+            auto suggested=dataTable.getVelocityAverageFileName(result);
+            const auto base=std::filesystem::u8path(suggested);
+            int duplicate=2;
+            while(std::find(paths.begin(),paths.end(),suggested)!=paths.end())
+                suggested=(base.parent_path()/(base.stem().u8string()+"_"+std::to_string(duplicate++)+base.extension().u8string())).u8string();
+            const auto path=chooseExportPath(this,suggested);
+            if(!path) return;
+            if(std::find(paths.begin(),paths.end(),*path)!=paths.end())
+                throw std::invalid_argument("Select a distinct export path for each interval.");
+            paths.push_back(*path);
+        }
+        for(std::size_t i=0;i<results.size();++i)
+            dataTable.exportVelocityAverage(results[i],dataTable.includesIsoTime(),paths[i]);
+        closeAOVSection();
+        if(automaticExportDestination()) popupMessage("Velocity averages exported",std::to_string(paths.size())+" interval(s) exported.");
+    })) return;
+}
+
+
 vector < double > body::average_over_time(int min_epoch, int max_epoch, vector < double > time_series, vector < double >  error)
 {
     double suma = 0.0;
@@ -1525,7 +1621,7 @@ void body::reload_slot()
 void body::export_file_for_dynamic_spectrum()
 {
     // -- inty z przechowywanymi granicami --
-    std::vector < int > minmaxchannels = readMinMaxValuesFromChannels(*exDynspWidget->startChannelSpinBox, *exDynspWidget->endChannelSpinBox);
+    std::vector<int> minmaxchannels{exDynspWidget->startChannelSpinBox->value(), exDynspWidget->endChannelSpinBox->value()};
     std::vector < int > minmaxepochs = readMinMaxValuesFromEpochs(*exDynspWidget->startEpochSpinBox, *exDynspWidget->endEpochSpinBox);
 
     int min, max, min_epoch, max_epoch;
@@ -1661,11 +1757,24 @@ void body::openAOVSection()
     }
     // zamykamy inne otwarte sekcje
     closeOtherSections();
-    // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
-    if (displayedView == dynspecWidget)
-    {
-        averOverVelocityWidget->startingChannelInt->setValue(dynspecWidget->yIndex+1-1);
-        averOverVelocityWidget->endingChannelInt->setValue(dynspecWidget->yIndex+1+1);
+    pendingAovIntervals.clear();
+    aovIntervals->clear();
+    aovMode->setCurrentIndex(0);
+    const int epoch=static_cast<int>(dynspecWidget->xIndex)+1;
+    aovReference->setRange(1,static_cast<int>(dataTable.size()));
+    aovReference->setValue(epoch);
+    updateAovReference();
+    const auto& axis=dataTable.observation(epoch-1).velocityKmPerSecond;
+    if(dynspecWidget->hasSelectedChannel()) {
+        const int first=std::max(1,static_cast<int>(dynspecWidget->yIndex));
+        const int last=std::min(static_cast<int>(axis.size()),static_cast<int>(dynspecWidget->yIndex)+2);
+        averOverVelocityWidget->startingChannelInt->setValue(first);
+        averOverVelocityWidget->endingChannelInt->setValue(last);
+        aovLower->setText(QString::number(std::min(axis[first-1],axis[last-1]),'g',17));
+        aovUpper->setText(QString::number(std::max(axis[first-1],axis[last-1]),'g',17));
+    } else {
+        aovLower->setText(QString::number(dynspecWidget->requestedVelocity(),'g',17));
+        aovUpper->setText(aovLower->text());
     }
 
     // - ustawiamy boola, informującego o otwarciu sekcji -
@@ -1786,7 +1895,7 @@ void body::openWDSection()
     if (displayedView == dynspecWidget)
     {
         exDynspWidget->startChannelSpinBox->setValue(dynspecWidget->minRangeVelIndex+1);
-        exDynspWidget->endChannelSpinBox->setValue(dynspecWidget->maxRangeVelIndex+1);
+        exDynspWidget->endChannelSpinBox->setValue(dynspecWidget->heatMap->homogeneous() ? dynspecWidget->maxRangeVelIndex+1 : dataTable.observation(dynspecWidget->minObsNumber).channels.size());
         exDynspWidget->startEpochSpinBox->setValue(dynspecWidget->minObsNumber+1);
         exDynspWidget->endEpochSpinBox->setValue(dynspecWidget->maxObsNumber+1);
     }
@@ -2164,6 +2273,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
 
     // Saved CLI operations use the same RMS windows as a fresh headless launch.
     auto staged = dataTable.emptyWithCurrentSettings(!session.options.hasOperations());
+    lightCurveWidget->cancelAnalyses();
     if (!runLoading([&](const auto& progress, const auto& cancelled) {
         session.load(staged, progress, cancelled);
         if (session.options.hasOperations()) {

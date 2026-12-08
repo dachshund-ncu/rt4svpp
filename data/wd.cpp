@@ -7,6 +7,11 @@ void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch,
     for (int epoch = min_epoch - 1; epoch < max_epoch; ++epoch)
         spectral_analysis::validateChannels(min_channel, max_channel, observation(epoch).channels.size());
 
+    const auto& reference = observation(min_epoch-1).velocityKmPerSecond;
+    for (int epoch = min_epoch; epoch < max_epoch; ++epoch)
+        if (observation(epoch).velocityKmPerSecond != reference)
+            throw std::invalid_argument("Legacy rectangular dynamic spectrum export requires identical native velocity grids. Export individual native spectra instead.");
+
     // otwieramy plik do zapistwania
     ExportFile dynSpecFile(path.empty() ? getDynSpecFileName(min_epoch, max_epoch) : path);
 

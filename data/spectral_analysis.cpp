@@ -120,14 +120,32 @@ void validateObservation(const Observation& observation)
 
     const auto& velocity = observation.velocityKmPerSecond;
     const bool ascending = velocity.front() < velocity.back();
+    const auto firstSpacing = std::abs(velocity[1]-velocity[0]);
+    double previousEdge = velocity[0] + (ascending ? -firstSpacing : firstSpacing)/2;
+    if (!std::isfinite(previousEdge))
+        throw std::invalid_argument("Invalid spectral bin endpoint.");
     for (std::size_t channel = 0; channel < count; ++channel) {
         if (observation.channels[channel] != channel + 1 ||
             (channel > 0 && (ascending ? velocity[channel] <= velocity[channel - 1]
                                        : velocity[channel] >= velocity[channel - 1])))
             throw std::invalid_argument("Observation axes must have ordered, distinct channel centres.");
+        if (channel > 0) {
+            const double low = std::min(velocity[channel-1],velocity[channel]);
+            const double high = std::max(velocity[channel-1],velocity[channel]);
+            const double edge = low+(high-low)/2;
+            if (!std::isfinite(edge) || (ascending ? edge<=previousEdge : edge>=previousEdge))
+                throw std::invalid_argument("Invalid or overlapping native spectral bin edges.");
+            previousEdge = edge;
+        }
     }
+    const auto lastSpacing = std::abs(velocity[count-1]-velocity[count-2]);
+    const double lastEdge = velocity[count-1]+(ascending ? lastSpacing : -lastSpacing)/2;
+    if (!std::isfinite(lastEdge) || (ascending ? lastEdge<=previousEdge : lastEdge>=previousEdge))
+        throw std::invalid_argument("Invalid spectral bin endpoint.");
     for (const auto& flux : observation.flux) {
-        if (flux.size() != count || !flux.visit([](const auto& row) { return finite(row); }))
+        if (flux.size() != count || !flux.visit([](const auto& row) {
+                return std::none_of(row.begin(),row.end(),[](auto value){return std::isinf(value);});
+            }))
             throw std::invalid_argument("Invalid polarization samples or incompatible observation dimensions.");
     }
     if (!finite(observation.rms) ||
@@ -143,6 +161,15 @@ void validateObservation(const Observation& observation)
     };
     if (!finite(metadata) || !finite(observation.dateTime))
         throw std::invalid_argument("Invalid observation metadata.");
+}
+
+bool hasMissingSamples(const Observation& observation)
+{
+    return std::any_of(observation.flux.begin(),observation.flux.end(),[](const auto& samples) {
+        return samples.visit([](const auto& row) {
+            return std::any_of(row.begin(),row.end(),[](auto value){return !std::isfinite(value);});
+        });
+    });
 }
 
 double rms(const SampleRow& samples, const RmsWindows& windows)

@@ -309,6 +309,7 @@ spectral_container spectral_container::emptyWithCurrentSettings(bool keepRmsWind
     result.loadConfiguration_ = loadConfiguration_;
     result.setExportFormat(exportFormat_, csvSeparator_);
     result.setIncludeIsoTime(includeIsoTime_);
+    result.setIncludeVelocityInfo(includeVelocityInfo_);
     return result;
 }
 
@@ -357,7 +358,7 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
                 observation.rms[pol] = spectral_analysis::rms(observation.flux[pol], windows);
             if (std::any_of(observation.rms.begin(), observation.rms.end(),
                             [](double rms) { return !std::isfinite(rms); }))
-                throw std::invalid_argument("RMS overflow.");
+                throw std::invalid_argument("Invalid polarization samples in RMS windows or RMS overflow.");
         } catch (const std::exception& error) {
             throw std::runtime_error(observation.absolutePath + ": " + error.what());
         }
@@ -441,7 +442,7 @@ void spectral_container::setRmsWindows(const RmsWindows& windows)
         for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
             errors[index][pol] = spectral_analysis::rms(observation(index).flux[pol], windows);
             if (!std::isfinite(errors[index][pol]))
-                throw std::invalid_argument("RMS overflow for " + observation(index).filename);
+                throw std::invalid_argument("Missing sample in RMS windows or RMS overflow for " + observation(index).filename);
         }
     }
     rmsWindows_ = windows;

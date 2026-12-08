@@ -12,6 +12,7 @@ using RmsWindows = std::array<int, 4>;
 void validateChannels(int first, int last, std::size_t channelCount);
 void validateRmsWindows(const RmsWindows& windows, std::size_t channelCount);
 void validateObservation(const Observation& observation);
+bool hasMissingSamples(const Observation& observation);
 double rms(const SampleRow& flux, const RmsWindows& windows);
 double mean(const std::vector<double>& flux, int first, int last);
 double mean(const SampleRow& flux, int first, int last);

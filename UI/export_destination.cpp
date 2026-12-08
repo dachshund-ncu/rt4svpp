@@ -26,7 +26,7 @@ std::optional<std::string> chooseExportPath(QWidget* parent, const std::string& 
     const QFileInfo initial(QString::fromStdString(defaultPath));
     const auto suffix = initial.suffix();
     const auto filter = suffix.compare("csv", Qt::CaseInsensitive) == 0 ?
-        QObject::tr("CSV files (*.csv)") : QObject::tr("Text files (*.%1)").arg(suffix);
+        QObject::tr("CSV files (*.csv)") : suffix.compare("png",Qt::CaseInsensitive)==0 ? QObject::tr("PNG images (*.png)") : QObject::tr("Text files (*.%1)").arg(suffix);
     QFileDialog dialog(parent, QObject::tr("Save scientific export"), initial.absoluteFilePath(), filter);
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setFileMode(QFileDialog::AnyFile);

@@ -749,6 +749,8 @@ void write(Observation& observation)
 {
     try {
         spectral_analysis::validateObservation(observation);
+        if(spectral_analysis::hasMissingSamples(observation))
+            throw std::invalid_argument("Write-back is unavailable for spectra containing missing samples.");
         const auto width = observation.channels.size();
         if ((observation.format == ObservationFormat::Fits && width <= 2 * maskedEdgeChannels) ||
             (observation.format == ObservationFormat::Avr && width != avrChannelCount))
