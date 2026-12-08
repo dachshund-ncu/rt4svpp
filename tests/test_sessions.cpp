@@ -1,6 +1,7 @@
 #include "body.h"
 #include "interface/session.h"
 #include "UI/export_destination.h"
+#include "UI/decimal_year_axis.h"
 #include <fitsio.h>
 #include <QFileDialog>
 #include <QProgressBar>
@@ -428,6 +429,11 @@ private slots:
             QVERIFY(!view->isVisible());
             resume->click();
             QVERIFY(view->isVisible());
+            for(auto* p:{window.dynspecWidget->heatMapPlot,window.dynspecWidget->lcsPlot,
+                         window.rms_sec_w->RmsVsTime,window.rms_sec_w->tsysVsTime,window.rms_sec_w->intVsTime}) {
+                QCOMPARE(p->xAxis2->label(),QString("Decimal year"));
+                QCOMPARE(p->xAxis2->range(),p->xAxis->range());
+            }
         }
 
         window.display_single_spectrum();
@@ -993,6 +999,16 @@ private slots:
         QCoreApplication::sendEvent(plot, &onlyX);
         QVERIFY(plot->xAxis->range().size() < epochs.size());
         QCOMPARE(plot->yAxis->range(), velocities);
+        QCOMPARE(plot->xAxis2->range(),plot->xAxis->range());
+        view->resetHeatMap();plot->replot();
+        const QPoint upper(plot->axisRect()->rect().center().x(),plot->axisRect()->rect().top()-8);
+        QWheelEvent topWheel(upper,plot->mapToGlobal(upper),QPoint(),QPoint(0,120),
+                             Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QCoreApplication::sendEvent(plot,&topWheel);
+        QVERIFY(plot->xAxis->range().size()<epochs.size());
+        QCOMPARE(plot->yAxis->range(),velocities);
+        QCOMPARE(plot->xAxis2->range(),plot->xAxis->range());
+        QCOMPARE(view->lcsPlot->xAxis2->range(),view->lcsPlot->xAxis->range());
     }
 
     void heterogeneousGeometryAndSelection()
@@ -1337,6 +1353,8 @@ private slots:
         for(auto& record:sameTime) record.mjd=55000;
         data=spectral_container(std::move(sameTime));
         view.firstPlotOnDynamicSpectrum();
+        QCOMPARE(view.heatMapPlot->xAxis2->range(),view.heatMapPlot->xAxis->range());
+        QCOMPARE(view.lcsPlot->xAxis2->range(),view.lcsPlot->xAxis->range());
         QCOMPARE(map->timeCenters().size(),std::size_t(1));
         QCOMPARE(map->fullTimeRange(),QCPRange(54999.5,55000.5));
         QCOMPARE(map->epochAt(55000),0);
@@ -1435,6 +1453,9 @@ private slots:
         QVERIFY(view->lcsPlot->yAxis->label().contains("(K)"));
         QVERIFY(window.ssWidget->SingleSpectrumWidget->yAxis->label().contains("(K)"));
         QVERIFY(collection->plot->yAxis->label().contains("(K)"));
+        QCOMPARE(view->heatMapPlot->xAxis2->range(),view->heatMapPlot->xAxis->range());
+        QCOMPARE(view->lcsPlot->xAxis2->range(),view->lcsPlot->xAxis->range());
+        QVERIFY(view->spectrumPlot->xAxis2->label().isEmpty());
         view->setMapPressed(1, 1000);
         view->choosePolV();
         QTimer::singleShot(0, &window, [] {
@@ -1541,6 +1562,8 @@ private slots:
         emit welcome->sessionRequested(definition(root.path(), InputType::Files, {"jy.fits"}));
         QVERIFY(view->colorbar->label().contains("(Jy)"));
         QVERIFY(collection->plot->yAxis->label().contains("(Jy)"));
+        QCOMPARE(view->heatMapPlot->xAxis2->range(),view->heatMapPlot->xAxis->range());
+        QCOMPARE(view->lcsPlot->xAxis2->range(),view->lcsPlot->xAxis->range());
     }
 
     void timeSeriesAnalysisWorkflow()
@@ -1681,6 +1704,45 @@ private slots:
         int dataRows=0;for(auto line:folded.split('\n'))if(!line.startsWith('#')&&!line.isEmpty()&&!line.startsWith("observation_number"))++dataRows;
         QCOMPARE(dataRows,220);
         QVERIFY(QFileInfo::exists(prefix+"periodogram.csv"));QVERIFY(QFileInfo::exists(prefix+"window.csv"));
+        QVERIFY(!analysis->logarithmicX->isChecked());
+        const auto* resultIdentity=&*analysis->result();
+        const auto trialsBefore=analysis->result()->trials;
+        const auto statusBefore=analysis->status->text(),periodBefore=analysis->selectedPeriod->text();
+        const auto currentX=periodPlot->xAxis->range(),currentY=periodPlot->yAxis->range();
+        const auto wY=analysis->spectralWindow->yAxis->range();
+        const auto phaseRange=analysis->phasePlot->xAxis->range();
+        for(auto format:{spectral_container::ExportFormat::Csv,spectral_container::ExportFormat::Text}) {
+            data->setExportFormat(format,';');
+            const QString extension=format==spectral_container::ExportFormat::Csv?".csv":".txt";
+            analysis->exportPeriodogram();analysis->exportWindow();analysis->exportFolded();
+            const auto p=contents(prefix+"periodogram"+extension),w=contents(prefix+"window"+extension),f=contents(prefix+"folded"+extension);
+            QVERIFY(!p.isEmpty()&&!w.isEmpty()&&!f.isEmpty());
+            analysis->logarithmicX->setChecked(true);
+            QCOMPARE(periodPlot->xAxis->scaleType(),QCPAxis::stLogarithmic);
+            QCOMPARE(analysis->spectralWindow->xAxis->scaleType(),QCPAxis::stLogarithmic);
+            QCOMPARE(analysis->phasePlot->xAxis->scaleType(),QCPAxis::stLinear);
+            QCOMPARE(periodPlot->xAxis->range(),currentX);
+            QCOMPARE(analysis->spectralWindow->xAxis->range(),currentX);
+            QCOMPARE(periodPlot->yAxis->range(),currentY);
+            QCOMPARE(analysis->spectralWindow->yAxis->range(),wY);
+            QCOMPARE(analysis->phasePlot->xAxis->range(),phaseRange);
+            QCOMPARE(analysis->selectedPeriod->text(),periodBefore);
+            QCOMPARE(analysis->status->text(),statusBefore);
+            QVERIFY(analysis->currentResult()&&!analysis->busy());
+            QCOMPARE(&*analysis->result(),resultIdentity);
+            for(std::size_t i=0;i<trialsBefore.size();++i){
+                const auto& a=trialsBefore[i];const auto& b=analysis->result()->trials[i];
+                QCOMPARE(a.frequency,b.frequency);QCOMPARE(a.power,b.power);
+                QCOMPARE(a.window,b.window);QCOMPARE(a.weightedWindow,b.weightedWindow);QCOMPARE(a.fap,b.fap);
+            }
+            analysis->exportPeriodogram();analysis->exportWindow();analysis->exportFolded();
+            QCOMPARE(contents(prefix+"periodogram"+extension),p);
+            QCOMPARE(contents(prefix+"window"+extension),w);
+            QCOMPARE(contents(prefix+"folded"+extension),f);
+            analysis->logarithmicX->setChecked(false);
+            QCOMPARE(periodPlot->xAxis->scaleType(),QCPAxis::stLinear);
+            QCOMPARE(periodPlot->xAxis->range(),currentX);
+        }
         data->setExportFormat(spectral_container::ExportFormat::Text,',');
         analysis->exportFolded();QVERIFY(contents(prefix+"folded.txt").contains("unique_valid_samples = 220"));
         // Stale controls must not publish earlier work.
@@ -1740,6 +1802,60 @@ private slots:
         QCOMPARE(collection->tabs->count(),1);QCOMPARE(collection->curveCount(),std::size_t(0));
     }
 
+    void decimalYearPresentation()
+    {
+        namespace dy=decimal_year_axis;
+        QCOMPARE(dy::year(51544),2000.);
+        QCOMPARE(dy::year(0),1858.+320./365.);
+        QCOMPARE(dy::year(dy::mjd(QDate(2000,3,1))+.5),2000.+60.5/366.);
+        QCOMPARE(dy::year(dy::mjd(QDate(1900,3,1))+.5),1900.+59.5/365.);
+        QCOMPARE(dy::year(dy::mjd(QDate(2100,3,1))),2100.+59./365.);
+        QCOMPARE(dy::year(dy::mjd(QDate(2024,12,31))+.5),2024.+365.5/366.);
+        QCOMPARE(dy::year(dy::mjd(QDate(2025,1,1))),2025.);
+        for(double date:{51544.12345,dy::mjd(QDate(1900,7,1))+.75,60000.5})
+            QVERIFY(std::abs(dy::time(dy::year(date))-date)<1e-9);
+        spectral_container dummy;
+        light_curve_widget view(&dummy);
+        view.resize(1100,700);view.show();
+        auto* plot=view.plot;
+        auto check=[&](const QCPRange& range){
+            plot->xAxis->setRange(range);plot->replot();
+            QCOMPARE(plot->xAxis2->range(),range);
+            QCOMPARE(plot->xAxis2->label(),QString("Decimal year"));
+            QVERIFY(!plot->xAxis2->grid()->visible());
+            const auto ticks=plot->xAxis2->tickVector(); const auto labels=plot->xAxis2->tickVectorLabels();
+            QVERIFY(!ticks.isEmpty());QCOMPARE(ticks.size(),labels.size());
+            for(int i=0;i<ticks.size();++i){
+                bool ok=false;
+                const double decimal=plot->locale().toDouble(labels[i],&ok);
+                QVERIFY(ok);
+                QVERIFY(std::abs(dy::time(decimal)-ticks[i])<1e-7);
+                QCOMPARE(plot->xAxis2->coordToPixel(ticks[i]),plot->xAxis->coordToPixel(ticks[i]));
+                QVERIFY(range.contains(ticks[i]));
+            }
+        };
+        check(QCPRange(51000,53000));check(QCPRange(51544-.5,51544+.5));
+        check(QCPRange(60000,60000+.001));check(QCPRange(60000,60000.0000001));
+        plot->xAxis->setRange(55000,55010);plot->replot();
+        const auto rect=plot->axisRect()->rect();
+        const QPoint top(rect.center().x(),rect.top()-8);
+        const auto x=plot->xAxis->range(),y=plot->yAxis->range();
+        QWheelEvent wheel(top,plot->mapToGlobal(top),QPoint(),QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QCoreApplication::sendEvent(plot,&wheel);
+        QVERIFY(plot->xAxis->range().size()<x.size());
+        QCOMPARE(plot->xAxis->range(),plot->xAxis2->range());QCOMPARE(plot->yAxis->range(),y);
+        plot->replot();
+        const auto before=plot->xAxis->range();
+        const QPoint start(plot->axisRect()->rect().center().x(),plot->axisRect()->rect().top()-8);
+        const QPoint end=start+QPoint(30,0);
+        QTest::mousePress(plot,Qt::LeftButton,Qt::NoModifier,start);
+        QMouseEvent move(QEvent::MouseMove,end,plot->mapToGlobal(end),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(plot,&move);
+        QTest::mouseRelease(plot,Qt::LeftButton,Qt::NoModifier,end);
+        QVERIFY(plot->xAxis->range().lower<before.lower);
+        QCOMPARE(plot->xAxis->range(),plot->xAxis2->range());QCOMPARE(plot->yAxis->range(),y);
+    }
+
     void timeWarpCollectedRanges()
     {
         spectral_container dummy;
@@ -1764,6 +1880,7 @@ private slots:
         view.addCurve(makeCurve({{55000,1e-12,0}}),StokesI,false);
         QVERIFY(contains(view.plot->xAxis->range(),55000,55000));
         QVERIFY(view.plot->xAxis->range().size()<2);
+        QCOMPARE(view.plot->xAxis2->range(),view.plot->xAxis->range());
         QVERIFY(contains(view.plot->yAxis->range(),1e-12,1e-12));
         QVERIFY(view.plot->yAxis->range().size()<1e-12);
         view.clear();
@@ -2000,6 +2117,57 @@ private slots:
         wide->computeButton->click();QTRY_VERIFY_WITH_TIMEOUT(!wide->busy(),15000);QVERIFY(wide->currentResult());
         verifyTransform(wide);verifyFit(wide);verifyPhase(wide);
         QVERIFY(wide->periodogram->xAxis->range().size()<60);
+        wide->periodogram->xAxis->setRange(-5,45);
+        wide->logarithmicX->setChecked(true);
+        QVERIFY(wide->periodogram->xAxis->range().lower>0);
+        QCOMPARE(wide->periodogram->xAxis->range(),wide->spectralWindow->xAxis->range());
+        QVERIFY(!low->logarithmicX->isChecked());
+        QCOMPARE(low->periodogram->xAxis->scaleType(),QCPAxis::stLinear);
+        wide->resetZoom();
+        const auto logFull=plot->xAxis->range();
+        plot->replot();
+        const auto logRect=plot->axisRect()->rect();
+        const QPoint mid=logRect.center();
+        const QPoint axisPoint(mid.x(),logRect.bottom()+8);
+        QWheelEvent zoom(axisPoint,plot->mapToGlobal(axisPoint),QPoint(),QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QCoreApplication::sendEvent(plot,&zoom);
+        QVERIFY(plot->xAxis->range().size()<logFull.size());
+        const auto before=plot->xAxis->range();
+        QTest::mousePress(plot,Qt::MiddleButton,Qt::NoModifier,mid);
+        const QPoint end=mid+QPoint(30,0);
+        QMouseEvent move(QEvent::MouseMove,end,plot->mapToGlobal(end),Qt::NoButton,Qt::MiddleButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(plot,&move);QTest::mouseRelease(plot,Qt::MiddleButton,Qt::NoModifier,end);
+        QVERIFY(plot->xAxis->range()!=before&&plot->xAxis->range().lower>0);
+        QVERIFY(std::abs(plot->xAxis->range().upper/plot->xAxis->range().lower-before.upper/before.lower)<1e-10);
+        QCOMPARE(plot->xAxis->range(),wide->spectralWindow->xAxis->range());
+        wide->resetZoom();plot->replot();
+        const QPoint a=mid-QPoint(30,20),b=mid+QPoint(30,20);
+        QTest::mousePress(plot,Qt::LeftButton,Qt::NoModifier,a);
+        QMouseEvent box(QEvent::MouseMove,b,plot->mapToGlobal(b),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(plot,&box);QTest::keyClick(plot,Qt::Key_Escape);
+        QTest::mouseRelease(plot,Qt::LeftButton,Qt::NoModifier,b);
+        QCOMPARE(plot->xAxis->range(),logFull);
+        QTest::mousePress(plot,Qt::LeftButton,Qt::NoModifier,a);QCoreApplication::sendEvent(plot,&box);
+        QTest::mouseRelease(plot,Qt::LeftButton,Qt::NoModifier,b);
+        QVERIFY(plot->xAxis->range().size()<logFull.size());
+        QCOMPARE(plot->xAxis->range(),wide->spectralWindow->xAxis->range());
+        wide->resetZoom();
+        const auto& logTrials=wide->result()->trials;
+        const double longP=1/logTrials[0].frequency,shortP=1/logTrials[1].frequency;
+        plot->xAxis->setRange(shortP,longP);plot->replot();
+        // Between geometric and arithmetic means the linear and logarithmic
+        // nearest trials differ. Compare to actual screen-pixel distance.
+        int discriminating=-1;
+        for(int x=plot->axisRect()->left()+1;x<plot->axisRect()->right();++x){
+            const double p=plot->xAxis->pixelToCoord(x);
+            if(p>std::sqrt(shortP*longP)&&p<(shortP+longP)/2){discriminating=x;break;}
+        }
+        QVERIFY(discriminating>=0);
+        QTest::mouseClick(plot,Qt::LeftButton,Qt::NoModifier,QPoint(discriminating,plot->axisRect()->rect().center().y()));
+        QCOMPARE(wide->selectedPeriod->text().toDouble(),longP);
+        QCOMPARE(qobject_cast<QCPItemStraightLine*>(plot->item(0))->point1->key(),longP);
+        wide->resetZoom();verifyFit(wide);
+        QVERIFY(wide->currentResult()&&!wide->busy());
     }
 
     void timeWarpObservationalFirstPaint()
@@ -2020,8 +2188,20 @@ private slots:
         view->setMapPressed(0,1000);
         auto source=view->selectedLightCurve();
         auto* collection=window.lightCurveWidget;
-        collection->addCurve(std::move(source),StokesI,false);
         window.openLightCurveA->trigger();
+        const auto captures=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!captures.isEmpty()) {
+            QDir().mkpath(captures);
+            for(bool dark:{true,false}) {
+                window.set_dark_mode(dark);window.resize(1024,600);QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(captures).filePath(dark?"polish-empty-dark.png":"polish-empty-light.png")));
+            }
+        }
+        collection->addCurve(std::move(source),StokesI,false);
+        if(!captures.isEmpty())for(bool dark:{true,false}) {
+            window.set_dark_mode(dark);window.resize(1440,900);QCoreApplication::processEvents();
+            QVERIFY(window.grab().save(QDir(captures).filePath(dark?"polish-collection-dark.png":"polish-collection-light.png")));
+        }
         QVERIFY(collection->plot->xAxis->range().size()>0);
         const auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
         if(!screenshots.isEmpty()) {
@@ -2044,8 +2224,22 @@ private slots:
             const auto frame=window.grab();
             QCOMPARE(analysis->periodogram->viewport(),analysis->periodogram->rect());
             QCOMPARE(analysis->phasePlot->xAxis->range(),QCPRange(0,1));
-            if(!screenshots.isEmpty())
+            if(!screenshots.isEmpty()) {
                 QVERIFY(frame.save(QDir(screenshots).filePath(dark?"warp-observed-initial-dark.png":"warp-observed-initial-light.png")));
+                auto* controls=analysis->findChild<QTabWidget*>("analysisControlTabs");
+                for(const auto size:{QSize(1024,600),QSize(1440,900),QSize(1920,1080),QSize(3440,1440)}) {
+                    window.resize(size);
+                    for(bool log:{false,true}) {
+                        analysis->logarithmicX->setChecked(log);
+                        controls->setCurrentIndex(log?1:0);QCoreApplication::processEvents();
+                        QCOMPARE(window.size(),size);
+                        QVERIFY(analysis->status->isVisible()&&analysis->computeButton->isVisible());
+                        const auto filename=QString("polish-%1-%2-%3x%4.png").arg(dark?"dark":"light",log?"log":"linear").arg(size.width()).arg(size.height());
+                        QVERIFY(window.grab().save(QDir(screenshots).filePath(filename)));
+                    }
+                }
+                analysis->logarithmicX->setChecked(false);
+            }
         }
     }
 

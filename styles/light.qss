@@ -191,33 +191,40 @@ QLineEdit:disabled {
     border-color: #D6C4CC;
 }
 
+QListWidget#collectedCurveList::indicator,
 QCheckBox::indicator {
     border-radius: 2px;
 }
 
+QListWidget#collectedCurveList::indicator:unchecked,
 QCheckBox::indicator:unchecked {
     background-color: transparent;
     border-color: #514349;
 }
 
+QListWidget#collectedCurveList::indicator:unchecked:hover:enabled,
 QCheckBox::indicator:unchecked:hover:enabled {
     background-color: #F5E5ED;
 }
 
+QListWidget#collectedCurveList::indicator:checked,
 QCheckBox::indicator:checked,
 QCheckBox::indicator:indeterminate {
     background-color: #8E3D61;
     border-color: #8E3D61;
 }
 
+QListWidget#collectedCurveList::indicator:checked:hover:enabled,
 QCheckBox::indicator:checked:hover:enabled {
     background-color: #98506F;
 }
 
+QListWidget#collectedCurveList::indicator:disabled,
 QCheckBox::indicator:disabled {
     border-color: #AEA0A6;
 }
 
+QListWidget#collectedCurveList::indicator:checked:disabled,
 QCheckBox::indicator:checked:disabled,
 QCheckBox::indicator:indeterminate:disabled {
     background-color: #74686D;
@@ -336,4 +343,14 @@ QTableView#periodogramPeaks {
 QTableView#periodogramPeaks QHeaderView::section {
     background-color: #EFE3E8;
     border-bottom-color: #D6C4CC;
+}
+
+QLabel[textRole="secondary"] {
+    color: #514349;
+}
+QSplitter#analysisSplitter::handle {
+    background-color: #D6C4CC;
+}
+QTableView#periodogramPeaks {
+    alternate-background-color: #FBF0F3;
 }

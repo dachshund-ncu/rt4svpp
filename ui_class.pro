@@ -68,6 +68,7 @@ SOURCES += \
     UI/action_icon.cpp
 
 HEADERS += \
+    UI/decimal_year_axis.h \
     UI/light_curve_plot.h \
     UI/time_series_widget.h \
     data/time_series_analysis.h \

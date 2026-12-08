@@ -89,21 +89,25 @@ QComboBox:hover:enabled {
     background-color: #303030;
 }
 
+QListWidget#collectedCurveList::indicator:unchecked,
 QCheckBox::indicator:unchecked {
     background-color: #252525;
     border-color: #788087;
 }
 
+QListWidget#collectedCurveList::indicator:unchecked:hover:enabled,
 QCheckBox::indicator:unchecked:hover:enabled {
     background-color: #303030;
 }
 
+QListWidget#collectedCurveList::indicator:disabled,
 QCheckBox::indicator:disabled,
 QComboBox:disabled {
     background-color: #1C1C1C;
     border-color: #484848;
 }
 
+QListWidget#collectedCurveList::indicator:checked:disabled,
 QCheckBox::indicator:checked:disabled {
     background-color: #8B8B8B;
 }
@@ -168,4 +172,14 @@ QTableView#periodogramPeaks {
 QTableView#periodogramPeaks QHeaderView::section {
     background-color: #2A2A2A;
     border-bottom-color: #484848;
+}
+
+QLabel[textRole="secondary"] {
+    color: #BDBDBD;
+}
+QSplitter#analysisSplitter::handle {
+    background-color: #484848;
+}
+QTableView#periodogramPeaks {
+    alternate-background-color: #252525;
 }

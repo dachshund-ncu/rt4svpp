@@ -1,9 +1,11 @@
+#include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "light_curve_widget.h"
 #include "light_curve_plot.h"
 #include "custom_ui_elements.h"
 #include "action_icon.h"
 #include <QTabBar>
+#include <QStackedWidget>
 #include <QToolButton>
 #include <QSignalBlocker>
 #include <QMenu>
@@ -27,7 +29,7 @@ light_curve_widget::light_curve_widget(spectral_container* dataset)
     auto* outer=new QVBoxLayout(this);
     outer->setContentsMargins(0,0,0,0);
     tabs=new QTabWidget(this);tabs->setObjectName("lightCurveTabs");tabs->setTabsClosable(true);
-    tabs->setElideMode(Qt::ElideRight);outer->addWidget(tabs);
+    tabs->setElideMode(Qt::ElideRight);tabs->setUsesScrollButtons(true);outer->addWidget(tabs);
     collectionPage_=new QWidget(tabs);
     tabs->addTab(collectionPage_,tr("Collected curves"));
     tabs->tabBar()->setTabButton(0,QTabBar::RightSide,nullptr);
@@ -39,31 +41,50 @@ light_curve_widget::light_curve_widget(spectral_container* dataset)
     auto* layout=new QHBoxLayout(collectionPage_);layout->setContentsMargins(4,4,4,4);layout->setSpacing(6);
     auto* panel=new customWidget(collectionPage_);auto* plotLayout=new QVBoxLayout(panel);
     plotLayout->setContentsMargins(6,4,6,4);plotLayout->setSpacing(4);
-    auto* toolbar=new QHBoxLayout;
-    auto button=[&](const QString& text,const char* icon,auto action) {
-        auto* b=new QToolButton(panel);b->setText(text);b->setToolTip(text);if(*icon){b->setIcon(actionIcon(icon,true));b->setToolButtonStyle(Qt::ToolButtonIconOnly);b->setProperty("curveIcon",QString::fromLatin1(icon));}
+    auto* toolbar=new QHBoxLayout;toolbar->setSpacing(3);
+    auto button=[&](QHBoxLayout* row,const QString& text,const char* icon,auto action,const char* name) {
+        auto* b=new QToolButton(collectionPage_);b->setObjectName(name);b->setText(text);b->setToolTip(text);b->setAccessibleName(text);if(*icon){b->setIcon(actionIcon(icon,true));b->setToolButtonStyle(Qt::ToolButtonIconOnly);b->setProperty("curveIcon",QString::fromLatin1(icon));}
         else b->setToolButtonStyle(Qt::ToolButtonTextOnly);
-        connect(b,&QToolButton::clicked,this,action);toolbar->addWidget(b);
+        connect(b,&QToolButton::clicked,this,action);row->addWidget(b);return b;
     };
-    button(tr("Export collected curves"),"save",&light_curve_widget::exportCurves);
-    button(tr("Reset zoom"),"maximize",&light_curve_widget::resetZoom);
-    button(tr("Remove"),"",&light_curve_widget::removeSelected);
-    button(tr("Clear"),"",&light_curve_widget::clear);
+    auto* exportButton=button(toolbar,tr("Export collected curves"),"save",&light_curve_widget::exportCurves,"exportCollected");
+    auto* resetButton=button(toolbar,tr("Reset zoom"),"maximize",&light_curve_widget::resetZoom,"resetCollectedZoom");
     toolbar->addStretch();
     for(auto* check:{legend,connected,markers}){toolbar->addWidget(check);check->setChecked(true);connect(check,&QCheckBox::toggled,this,&light_curve_widget::style);}
     plotLayout->addLayout(toolbar);plotLayout->addWidget(plot,1);layout->addWidget(panel,1);
     auto* controls=new customWidget(collectionPage_);auto* listLayout=new QVBoxLayout(controls);listLayout->setContentsMargins(8,6,8,6);listLayout->setSpacing(6);
     auto* heading=new QLabel(tr("Collected curves"),controls);heading->setProperty("textRole","title");listLayout->addWidget(heading);
     curveList=new QListWidget(controls);curveList->setObjectName("collectedCurveList");curveList->setSelectionMode(QAbstractItemView::SingleSelection);
-    curveList->setTextElideMode(Qt::ElideRight);curveList->setContextMenuPolicy(Qt::CustomContextMenu);curveViewport_=curveList->viewport();curveViewport_->installEventFilter(this);
-    listLayout->addWidget(curveList,1);
-    auto* analyze=new QPushButton(tr("Periodogram"),controls);analyze->setObjectName("openPeriodogram");analyze->setProperty("buttonRole","primary");listLayout->addWidget(analyze);
+    curveList->setTextElideMode(Qt::ElideRight);curveList->setWordWrap(true);curveList->setResizeMode(QListView::Adjust);curveList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);curveList->setIconSize(QSize(14,14));curveList->setContextMenuPolicy(Qt::CustomContextMenu);curveViewport_=curveList->viewport();curveViewport_->installEventFilter(this);
+    auto* stack=new QStackedWidget(controls);stack->addWidget(curveList);
+    auto* empty=new QLabel(tr("No collected curves yet.\n\nAdd a velocity sample or averaged interval from Dynamic Spectrum."),stack);
+    empty->setWordWrap(true);empty->setAlignment(Qt::AlignCenter);empty->setProperty("textRole","secondary");stack->addWidget(empty);stack->setCurrentWidget(empty);
+    listLayout->addWidget(stack,1);
+    auto* actions=new QHBoxLayout;actions->setSpacing(4);
+    auto* removeButton=button(actions,tr("Remove"),"",&light_curve_widget::removeSelected,"removeCollected");
+    auto* clearButton=button(actions,tr("Clear"),"",&light_curve_widget::clear,"clearCollected");
+    actions->addStretch();listLayout->addLayout(actions);
+    auto refreshActions=[=]{
+        const bool any=curveList->count()>0;
+        stack->setCurrentWidget(any?static_cast<QWidget*>(curveList):empty);
+        exportButton->setEnabled(any);
+        resetButton->setEnabled(any);
+        clearButton->setEnabled(any);
+        removeButton->setEnabled(curveList->currentRow()>=0);
+        heading->setText(tr("Collected curves (%1)").arg(curveList->count()));
+    };
+    connect(curveList->model(),&QAbstractItemModel::rowsInserted,this,refreshActions);
+    connect(curveList->model(),&QAbstractItemModel::rowsRemoved,this,refreshActions);
+    connect(curveList->model(),&QAbstractItemModel::modelReset,this,refreshActions);
+    connect(curveList,&QListWidget::currentRowChanged,this,refreshActions);
+    refreshActions();
+    auto* analyze=new QPushButton(tr("Periodogram"),controls);analyze->setObjectName("openPeriodogram");analyze->setProperty("buttonRole","primary");analyze->setProperty("curveIcon","chart-no-axes-combined");listLayout->addWidget(analyze);
     analyze->setEnabled(false);
     connect(analyze,&QPushButton::clicked,this,[this]{openAnalysis();});
     connect(curveList,&QListWidget::currentRowChanged,this,[this,analyze](int row){analyze->setEnabled(row>=0);style();});
     connect(curveList,&QListWidget::itemChanged,this,[this](QListWidgetItem*){style();});
     connect(curveList,&QListWidget::customContextMenuRequested,this,[this](const QPoint& point){showCurveMenu(curveList->viewport()->mapToGlobal(point));});
-    controls->setMinimumWidth(210);controls->setMaximumWidth(310);layout->addWidget(controls);
+    controls->setMinimumWidth(238);controls->setMaximumWidth(330);layout->addWidget(controls);
     plot->xAxis->setLabel(tr("MJD"));
     plot->setInteractions(QCP::iRangeZoom | QCP::iRangeDrag);
     plot->axisRect()->setRangeDrag(Qt::Horizontal | Qt::Vertical);
@@ -72,6 +93,7 @@ light_curve_widget::light_curve_widget(spectral_container* dataset)
     plot->setCursor(Qt::CrossCursor);
     plot->installEventFilter(this);
     plot->setPlottingHint(QCP::phFastPolylines);
+    decimal_year_axis::install(plot);
     darthMode(true);
 }
 
@@ -165,7 +187,7 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
     auto snapshot=std::make_shared<const spectral_container::VelocityAverage>(std::move(result));
     const auto id=nextCurve_++;
     curves.push_back({snapshot,polarization,id,graph,errors});
-    auto* item=new QListWidgetItem(QString("[%1] ").arg(id)+graph->name()+QString(" · %1").arg(QString::fromStdString(snapshot->intensityUnit.empty()?"undeclared":snapshot->intensityUnit)),curveList);
+    auto* item=new QListWidgetItem(QString("[%1] ").arg(id)+graph->name()+QString("\n%1").arg(QString::fromStdString(snapshot->intensityUnit.empty()?"undeclared":snapshot->intensityUnit)),curveList);
     item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(Qt::Checked);item->setToolTip(item->text());
     curveList->setCurrentRow(curveList->count()-1);
     style();
@@ -177,7 +199,16 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
     plot->replot(QCustomPlot::rpQueuedReplot);
 }
 
-light_curve_widget::~light_curve_widget(){plot->removeEventFilter(this);curveViewport_->removeEventFilter(this);closeAnalyses();}
+light_curve_widget::~light_curve_widget()
+{
+    // The collection model may emit removal/current-row notifications while
+    // its sibling controls are being destroyed. Disconnect while all exist.
+    disconnect(curveList->model(),nullptr,this,nullptr);
+    disconnect(curveList,nullptr,this,nullptr);
+    plot->removeEventFilter(this);
+    curveViewport_->removeEventFilter(this);
+    closeAnalyses();
+}
 
 void light_curve_widget::showCurveMenu(const QPoint& global)
 {
@@ -264,7 +295,8 @@ void light_curve_widget::style()
         curve.graph->setPen(QPen(color, curveList->currentRow()==int(i)?2:1));
         const bool visible=curveList->item(int(i))&&curveList->item(int(i))->checkState()==Qt::Checked;
         curve.graph->setVisible(visible);curve.errors->setVisible(visible);
-        QPixmap swatch(12,12);swatch.fill(color);
+        QPixmap swatch(28,28);swatch.setDevicePixelRatio(2);swatch.fill(Qt::transparent);
+        QPainter painter(&swatch);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawRoundedRect(QRectF(1,3,12,8),2,2);painter.end();
         if(auto* item=curveList->item(int(i))){QSignalBlocker block(curveList);item->setIcon(QIcon(swatch));}
         curve.graph->setLineStyle(connected->isChecked() ? QCPGraph::lsLine : QCPGraph::lsNone);
         curve.graph->setScatterStyle(markers->isChecked() ? QCPScatterStyle(QCPScatterStyle::ssDisc, color, 5) : QCPScatterStyle());
@@ -278,12 +310,12 @@ void light_curve_widget::style()
 void light_curve_widget::darthMode(bool enabled)
 {
     dark = enabled;
-    for(auto* button:collectionPage_->findChildren<QToolButton*>())if(button->property("curveIcon").isValid())button->setIcon(actionIcon(button->property("curveIcon").toString().toLatin1().constData(),dark));
+    for(auto* button:collectionPage_->findChildren<QAbstractButton*>())if(button->property("curveIcon").isValid())button->setIcon(actionIcon(button->property("curveIcon").toString().toLatin1().constData(),dark || button->property("buttonRole")=="primary"));
     for(int i=1;i<tabs->count();++i)if(auto* a=qobject_cast<TimeSeriesWidget*>(tabs->widget(i)))a->darthMode(dark);
     const QColor foreground = dark ? Qt::white : QColor("#514349");
     plot->setBackground(Qt::transparent);
     plot->axisRect()->setBackground(Qt::transparent);
-    for (auto* axis : {plot->xAxis, plot->yAxis}) {
+    for (auto* axis : {plot->xAxis, plot->xAxis2, plot->yAxis}) {
         axis->setBasePen(QPen(foreground));
         axis->setTickPen(QPen(foreground));
         axis->setSubTickPen(QPen(foreground));

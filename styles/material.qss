@@ -205,6 +205,7 @@ QCheckBox:focus:enabled {
     border-color: #C2185B;
 }
 
+QListWidget#collectedCurveList::indicator,
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
@@ -212,6 +213,7 @@ QCheckBox::indicator {
     border-radius: 3px;
 }
 
+QListWidget#collectedCurveList::indicator:checked,
 QCheckBox::indicator:checked {
     background-color: #C2185B;
     border-color: #C2185B;
@@ -317,4 +319,32 @@ QTableView#periodogramPeaks QHeaderView::section {
     border: none;
     padding: 4px;
     font-weight: 600;
+}
+
+/* Compact scientific workspaces share the main Material control roles. */
+QTabWidget#lightCurveTabs::pane,
+QTabWidget#analysisControlTabs::pane {
+    border-radius: 8px;
+}
+QTabWidget#lightCurveTabs QTabBar::tab {
+    padding: 5px 10px;
+}
+QLabel[textRole="section"] {
+    font-weight: 600;
+}
+QListWidget#collectedCurveList::item {
+    padding: 5px 4px;
+}
+QWidget#timeSeriesAnalysis QPushButton {
+    padding: 3px 10px;
+    border-radius: 12px;
+}
+QWidget#timeSeriesAnalysis QCheckBox {
+    padding: 1px;
+}
+QSplitter#analysisSplitter::handle {
+    border-radius: 2px;
+}
+QTableView#periodogramPeaks::item {
+    padding: 2px 4px;
 }

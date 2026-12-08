@@ -2,6 +2,7 @@
 #include "light_curve_plot.h"
 #include "export_destination.h"
 #include "custom_ui_elements.h"
+#include "action_icon.h"
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -35,7 +36,7 @@ QLineEdit* numberEdit(QWidget* parent,double value,const char* name)
 }
 void setupPlot(QCustomPlot* plot,const QString& x,const QString& y)
 {
-    plot->setMinimumHeight(120);plot->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+    plot->setMinimumHeight(100);plot->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
     plot->setBackground(Qt::transparent);plot->axisRect()->setBackground(Qt::transparent);
     plot->xAxis->setLabel(x);plot->yAxis->setLabel(y);plot->setPlottingHint(QCP::phFastPolylines);
     plot->setCursor(Qt::CrossCursor);plot->setFocusPolicy(Qt::StrongFocus);
@@ -56,10 +57,16 @@ public:
         return QStringList{"P (d)","f (d⁻¹)","Power","FAP"}.value(section);
     }
     QVariant data(const QModelIndex& index,int role) const override {
+        if(role==Qt::TextAlignmentRole)return int(Qt::AlignRight|Qt::AlignVCenter);
         if((role!=Qt::DisplayRole&&role!=Qt::ToolTipRole)||!index.isValid()||!data_)return {};
         const auto& trial=data_->trials[data_->peaks[index.row()]];
         double values[]={1/trial.frequency,trial.frequency,trial.power,trial.fap};
-        return num(values[index.column()],role==Qt::ToolTipRole?17:8);
+        const double value=values[index.column()];
+        if(role==Qt::ToolTipRole)return num(value,17);
+        // Scientific notation keeps tiny FAPs readable in compact columns.
+        if(std::isfinite(value)&&value!=0&&std::abs(value)<1e-4)
+            return QString::number(value,'e',2);
+        return num(value,4);
     }
 };
 
@@ -71,13 +78,15 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     auto* outer=new QVBoxLayout(this);outer->setContentsMargins(4,4,4,4);outer->setSpacing(4);
     auto* title=new QLabel(label_+tr(" · Unit: ")+QString::fromStdString(source_->intensityUnit.empty()?"undeclared":source_->intensityUnit),this);
     title->setProperty("textRole","title");title->setWordWrap(true);outer->addWidget(title);
-    auto* split=new QSplitter(Qt::Horizontal,this);outer->addWidget(split,1);
+    auto* split=new QSplitter(Qt::Horizontal,this);split->setObjectName("analysisSplitter");outer->addWidget(split,1);
     auto* controlTabs=new QTabWidget(split);controlTabs->setObjectName("analysisControlTabs");
     auto* scroll=new QScrollArea(controlTabs);scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
     scroll->setObjectName("analysisScroll");scroll->viewport()->setObjectName("analysisViewport");
     controlTabs->addTab(scroll,tr("Search"));
     auto* controls=new QWidget(scroll);controls->setObjectName("analysisControls");controls->setAttribute(Qt::WA_StyledBackground);auto* left=new QVBoxLayout(controls);left->setContentsMargins(6,4,6,4);left->setSpacing(5);scroll->setWidget(controls);
-    controlTabs->setMinimumWidth(300);controlTabs->setMaximumWidth(485);
+    controlTabs->setMinimumWidth(300);controlTabs->setMaximumWidth(420);
+    auto heading=[](QVBoxLayout* layout,const QString& text){auto* l=new QLabel(text);l->setProperty("textRole","section");layout->addWidget(l);};
+    heading(left,tr("Search parameters"));
     auto* form=new QFormLayout;form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);form->setSpacing(4);left->addLayout(form);
     double lo=std::numeric_limits<double>::infinity(),hi=-lo;
     for(const auto& epoch:source_->epochs)if(std::isfinite(epoch.mjd)){lo=std::min(lo,epoch.mjd);hi=std::max(hi,epoch.mjd);}
@@ -92,22 +101,28 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
         form->addRow(pair.first,pair.second);
     form->addRow(weighted);form->addRow(calibration);form->addRow(tr("Calibration (%)"),calibrationPercent);
     try{auto bounds=ts::suggestedPeriods(ts::prepare(source_,pol_,selection()));periodMin->setText(num(bounds.first,17));periodMax->setText(num(bounds.second,17));}catch(const std::exception&){}
+    heading(left,tr("Sampling and grid"));
     sampleStatistics=new QLabel(controls);sampleStatistics->setObjectName("sampleStatistics");sampleStatistics->setWordWrap(true);left->addWidget(sampleStatistics);
     gridInfo=new QLabel(controls);gridInfo->setWordWrap(true);left->addWidget(gridInfo);
-    auto* buttons=new QHBoxLayout;computeButton=new QPushButton(tr("Compute"),controls);computeButton->setObjectName("computePeriodogram");computeButton->setProperty("buttonRole","primary");
-    cancelButton=new QPushButton(tr("Cancel"),controls);cancelButton->setObjectName("cancelPeriodogram");buttons->addWidget(computeButton);buttons->addWidget(cancelButton);left->addLayout(buttons);
-    progressBar=new QProgressBar(controls);progressBar->setRange(0,100);progressBar->setValue(0);left->addWidget(progressBar);
-    status=new QLabel(tr("Ready to compute"),controls);status->setWordWrap(true);status->setObjectName("analysisStatus");outer->insertWidget(1,status);
+    auto* buttons=new QHBoxLayout;buttons->setSpacing(5);computeButton=new QPushButton(tr("Compute"),this);computeButton->setObjectName("computePeriodogram");computeButton->setProperty("buttonRole","primary");
+    cancelButton=new QPushButton(tr("Cancel"),this);cancelButton->setObjectName("cancelPeriodogram");buttons->addWidget(computeButton);buttons->addWidget(cancelButton);
+    progressBar=new QProgressBar(this);progressBar->setRange(0,100);progressBar->setValue(0);progressBar->setFixedWidth(96);
+    buttons->addWidget(progressBar);
+    buttons->addStretch();
+    status=new QLabel(tr("Ready to compute"),this);status->setWordWrap(true);status->setObjectName("analysisStatus");status->setProperty("textRole","section");
+    outer->insertLayout(1,buttons);outer->insertWidget(2,status);
     auto* method=new QLabel(tr("Baluev FAP: independent Gaussian noise, 0–fmax. Not proof of astrophysical periodicity."),controls);
-    method->setWordWrap(true);left->addWidget(method);left->addStretch();
+    method->setProperty("textRole","secondary");method->setWordWrap(true);left->addWidget(method);left->addStretch();
     auto* detailScroll=new QScrollArea(controlTabs);detailScroll->setWidgetResizable(true);detailScroll->setFrameShape(QFrame::NoFrame);
     detailScroll->setObjectName("analysisScroll");detailScroll->viewport()->setObjectName("analysisViewport");
     auto* details=new QWidget(detailScroll);details->setObjectName("analysisControls");details->setAttribute(Qt::WA_StyledBackground);
     detailScroll->setWidget(details);controlTabs->addTab(detailScroll,tr("Peaks / fold"));
     auto* detailLayout=new QVBoxLayout(details);detailLayout->setContentsMargins(6,4,6,4);detailLayout->setSpacing(5);
+    heading(detailLayout,tr("Detected peaks"));
     peakTable=new QTableView(details);peakTable->setObjectName("periodogramPeaks");peakModel_=new Peaks(peakTable);peakTable->setModel(peakModel_);
     peakTable->setSelectionBehavior(QAbstractItemView::SelectRows);peakTable->setSelectionMode(QAbstractItemView::SingleSelection);
-    peakTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);peakTable->verticalHeader()->setVisible(false);peakTable->setMinimumHeight(95);peakTable->setMaximumHeight(165);detailLayout->addWidget(peakTable);
+    peakTable->setShowGrid(false);peakTable->setAlternatingRowColors(true);peakTable->verticalHeader()->setDefaultSectionSize(24);peakTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);peakTable->verticalHeader()->setVisible(false);peakTable->setMinimumHeight(95);peakTable->setMaximumHeight(165);detailLayout->addWidget(peakTable);
+    heading(detailLayout,tr("Phase folding"));
     auto* foldForm=new QFormLayout;foldForm->setSpacing(4);selectedPeriod=numberEdit(details,1,"selectedPeriod");referenceMjd=numberEdit(details,lo,"referenceMjd");
     foldForm->addRow(tr("Selected P (d)"),selectedPeriod);foldForm->addRow(tr("Reference MJD"),referenceMjd);detailLayout->addLayout(foldForm);
     peakInfo=new QLabel(details);peakInfo->setWordWrap(true);detailLayout->addWidget(peakInfo);
@@ -118,23 +133,29 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     modelOverlay=new QCheckBox(tr("Fitted GLS model"),details);modelOverlay->setChecked(true);
     detailLayout->addWidget(weightedWindow);detailLayout->addWidget(twoCycles);
     auto* checkRow=new QHBoxLayout;checkRow->addWidget(markers);checkRow->addWidget(errorBars);detailLayout->addLayout(checkRow);detailLayout->addWidget(modelOverlay);
-    auto addExport=[&](QString text,auto fn){auto* button=new QPushButton(text,details);connect(button,&QPushButton::clicked,this,fn);detailLayout->addWidget(button);exports_.push_back(button);};
+    heading(detailLayout,tr("Export"));
+    auto addExport=[&](QString text,auto fn){auto* button=new QPushButton(text,details);button->setProperty("analysisIcon","file-output");connect(button,&QPushButton::clicked,this,fn);detailLayout->addWidget(button);exports_.push_back(button);};
     addExport(tr("Export periodogram"),&TimeSeriesWidget::exportPeriodogram);addExport(tr("Export spectral window"),&TimeSeriesWidget::exportWindow);addExport(tr("Export folded samples"),&TimeSeriesWidget::exportFolded);
-    auto* zoom=new QPushButton(tr("Reset zoom"),details);connect(zoom,&QPushButton::clicked,this,&TimeSeriesWidget::resetZoom);detailLayout->addWidget(zoom);
-    auto* png=new QPushButton(tr("Export plots as PNG"),details);detailLayout->addWidget(png);
+    auto* zoom=new QToolButton(this);zoom->setText(tr("Reset zoom"));zoom->setToolTip(tr("Reset zoom"));zoom->setAccessibleName(tr("Reset zoom"));zoom->setProperty("analysisIcon","maximize");connect(zoom,&QToolButton::clicked,this,&TimeSeriesWidget::resetZoom);buttons->addWidget(zoom);
+    logarithmicX=new QCheckBox(tr("Logarithmic X scale"),this);logarithmicX->setObjectName("logarithmicXScale");buttons->addWidget(logarithmicX);
+    connect(logarithmicX,&QCheckBox::toggled,this,&TimeSeriesWidget::setLogarithmicX);
+    auto* png=new QPushButton(tr("Export plots as PNG"),details);png->setProperty("analysisIcon","save");detailLayout->addWidget(png);
     connect(png,&QPushButton::clicked,this,[this]{
         auto path=chooseExportPath(this,exportPath("plots.png").toStdString());
         if(path && !periodogram->parentWidget()->grab().save(QString::fromStdString(*path)))
             QMessageBox::warning(this,tr("Export error"),tr("Could not save PNG."));
     });
     detailLayout->addStretch();split->addWidget(controlTabs);
-    auto* plots=new QSplitter(Qt::Vertical,split);split->addWidget(plots);split->setStretchFactor(1,1);split->setSizes({320,900});
+    auto* plots=new QSplitter(Qt::Vertical,split);plots->setObjectName("analysisSplitter");split->addWidget(plots);split->setStretchFactor(1,1);split->setSizes({320,900});
     periodogram=new LightCurvePlot(plots);spectralWindow=new LightCurvePlot(plots);phasePlot=new LightCurvePlot(plots);
-    setupPlot(periodogram,tr("Period (days)"),tr("GLS power (standard)"));
-    setupPlot(spectralWindow,tr("Period (days)"),tr("Sampling window"));
-    setupPlot(phasePlot,tr("Phase"),tr("Amplitude (%1)").arg(QString::fromStdString(source_->intensityUnit.empty()?"undeclared":source_->intensityUnit)));
+    setupPlot(periodogram,tr("Period (days)"),tr("GLS power"));
+    periodogram->setAccessibleName(tr("Periodogram — standard GLS power"));
+    setupPlot(spectralWindow,tr("Period (days)"),tr("Window"));
+    spectralWindow->setAccessibleName(tr("Spectral sampling window"));
+    setupPlot(phasePlot,tr("Phase"),source_->intensityUnit.empty()?tr("Amplitude"):tr("Amplitude (%1)").arg(QString::fromStdString(source_->intensityUnit)));
+    phasePlot->setAccessibleName(tr("Phase-folded light curve — %1").arg(QString::fromStdString(source_->intensityUnit.empty()?"undeclared":source_->intensityUnit)));
     for(auto* p:{periodogram,spectralWindow,phasePlot}){p->installEventFilter(this);p->setMouseTracking(true);}
-    plots->setContentsMargins(10,10,10,10);
+    plots->setContentsMargins(4,2,4,2);
     plots->setHandleWidth(6);
     auto* margins = new QCPMarginGroup(periodogram);
     for (auto* plot : {periodogram,spectralWindow,phasePlot}) {
@@ -267,7 +288,7 @@ void TimeSeriesWidget::updateWindow()
         y.push_back(weightedMode?it->weightedWindow:it->window);
     }
     spectralWindow->graph(0)->setData(x,y,true);
-    spectralWindow->yAxis->setLabel(weightedMode?tr("Weighted window"):tr("Sampling window"));
+    spectralWindow->yAxis->setLabel(weightedMode?tr("Wtd. window"):tr("Window"));
     fitWindowY();
     spectralWindow->replot(QCustomPlot::rpQueuedReplot);
 }
@@ -345,6 +366,41 @@ void TimeSeriesWidget::fitPhaseY(bool force)
     }
 }
 
+void TimeSeriesWidget::setLogarithmicX(bool enabled)
+{
+    cancelGesture();
+    auto range=periodogram->xAxis->range();
+    if(enabled && (!std::isfinite(range.lower)||!std::isfinite(range.upper)||range.lower<=0)) {
+        if(result_ && !result_->trials.empty()) {
+            const QCPRange available(1/result_->trials.back().frequency,1/result_->trials.front().frequency);
+            const double lo=std::max(available.lower,range.lower),hi=std::min(available.upper,range.upper);
+            range=lo<hi && QCPRange::validRange(lo,hi)?QCPRange(lo,hi):available;
+        } else {
+            bool ok1=false,ok2=false;
+            const double lo=periodMin->text().toDouble(&ok1),hi=periodMax->text().toDouble(&ok2);
+            if(ok1&&ok2&&lo>0&&hi>lo&&QCPRange::validRange(lo,hi))range=QCPRange(lo,hi);
+        }
+        if(range.lower<=0||!QCPRange::validRange(range)) {
+            const QSignalBlocker block(logarithmicX);
+            logarithmicX->setChecked(false);
+            return;
+        }
+    }
+    // Disable range forwarding during the scale transition: QCP may sanitize
+    // its previous range when entering log mode. Both get the exact same range.
+    syncing_=true;
+    for(auto* plot:{periodogram,spectralWindow}) {
+        auto* axis=plot->xAxis;
+        axis->setRange(range);
+        axis->setScaleType(enabled?QCPAxis::stLogarithmic:QCPAxis::stLinear);
+        axis->setTicker(enabled?QSharedPointer<QCPAxisTicker>(new QCPAxisTickerLog):
+                                QSharedPointer<QCPAxisTicker>::create());
+        axis->setRange(range);
+        plot->replot(QCustomPlot::rpQueuedReplot);
+    }
+    syncing_=false;
+}
+
 void TimeSeriesWidget::resetZoom()
 {
     if(!result_)return;
@@ -371,6 +427,11 @@ const ts::Trial* TimeSeriesWidget::nearestPeriodTrial(double period) const
     if(it==trials.rbegin())return &*it;
     if(it==trials.rend())return &trials.front();
     const auto previous=std::prev(it);
+    if(logarithmicX->isChecked()) {
+        const double left=std::log(period)-std::log(1/previous->frequency);
+        const double right=std::log(1/it->frequency)-std::log(period);
+        return left<=right?&*previous:&*it;
+    }
     return period-1/previous->frequency<=1/it->frequency-period ? &*previous : &*it;
 }
 QString TimeSeriesWidget::exportPath(const QString& suffix) const
@@ -391,7 +452,9 @@ void TimeSeriesWidget::exportWindow(){exportData(ts::ExportKind::Window);}
 void TimeSeriesWidget::exportFolded(){exportData(ts::ExportKind::Folded);}
 void TimeSeriesWidget::darthMode(bool dark)
 {
-    dark_=dark;const QColor ink=dark?Qt::white:QColor("#514349"),line=dark?QColor("#68AFFF"):QColor("#1764B7");
+    dark_=dark;
+    for(auto* button:findChildren<QAbstractButton*>())if(button->property("analysisIcon").isValid())button->setIcon(actionIcon(button->property("analysisIcon").toString().toLatin1().constData(),dark));
+    const QColor ink=dark?Qt::white:QColor("#514349"),line=dark?QColor("#68AFFF"):QColor("#1764B7");
     for(auto* plot:{periodogram,spectralWindow,phasePlot}){
         for(auto* axis:{plot->xAxis,plot->yAxis}){axis->setBasePen(QPen(ink));axis->setTickPen(QPen(ink));axis->setSubTickPen(QPen(ink));axis->setTickLabelColor(ink);axis->setLabelColor(ink);axis->grid()->setPen(QPen(dark?QColor("#454545"):QColor("#DDDDDD")));}
         plot->graph(0)->setPen(QPen(line));plot->replot(QCustomPlot::rpQueuedReplot);
@@ -406,6 +469,13 @@ void TimeSeriesWidget::cancelGesture(){if(rubber_){delete rubber_;rubber_=nullpt
 bool TimeSeriesWidget::eventFilter(QObject* watched,QEvent* event)
 {
     auto* plot=qobject_cast<QCustomPlot*>(watched);if(!plot)return QWidget::eventFilter(watched,event);
+    if(event->type()==QEvent::Resize) {
+        // A short splitter pane may have only a few dozen pixels of
+        // vertical plotting space. Keep tick labels separated without
+        // changing the data or either camera.
+        const auto size=static_cast<QResizeEvent*>(event)->size();
+        plot->yAxis->ticker()->setTickCount(std::clamp((size.height()-48)/28,2,6));
+    }
     const QRect rect=plot->axisRect()->rect();
     if(event->type()==QEvent::Wheel){
         auto* e=static_cast<QWheelEvent*>(event);const auto pos=e->position();double factor=std::pow(.85,e->angleDelta().y()/120.);
@@ -422,7 +492,16 @@ bool TimeSeriesWidget::eventFilter(QObject* watched,QEvent* event)
     }
     if(gesture_==plot&&event->type()==QEvent::MouseMove){
         auto pos=static_cast<QMouseEvent*>(event)->position();
-        if(panning_){plot->xAxis->moveRange(plot->xAxis->pixelToCoord(lastPan_.x())-plot->xAxis->pixelToCoord(pos.x()));plot->yAxis->moveRange(plot->yAxis->pixelToCoord(lastPan_.y())-plot->yAxis->pixelToCoord(pos.y()));lastPan_=pos;plot->replot(QCustomPlot::rpQueuedReplot);}
+        if(panning_){
+            auto* axis=plot->xAxis;
+            const double before=axis->pixelToCoord(lastPan_.x()),after=axis->pixelToCoord(pos.x());
+            const auto range=axis->range();
+            if(axis->scaleType()==QCPAxis::stLogarithmic) {
+                const double factor=before/after;
+                const QCPRange moved(range.lower*factor,range.upper*factor);
+                if(moved.lower>0&&QCPRange::validRange(moved))axis->setRange(moved);
+            } else axis->moveRange(before-after);
+            plot->yAxis->moveRange(plot->yAxis->pixelToCoord(lastPan_.y())-plot->yAxis->pixelToCoord(pos.y()));lastPan_=pos;plot->replot(QCustomPlot::rpQueuedReplot);}
         else if(rubber_||(pos-gestureStart_).manhattanLength()>=8){if(!rubber_)rubber_=new QRubberBand(QRubberBand::Rectangle,plot);rubber_->setGeometry(QRect(gestureStart_.toPoint(),pos.toPoint()).normalized().intersected(rect));rubber_->show();}
         return true;
     }

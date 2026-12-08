@@ -35,7 +35,7 @@ public:
     QCustomPlot* spectralWindow;
     QCustomPlot* phasePlot;
     QLineEdit *epochMin, *epochMax, *periodMin, *periodMax, *samplesPerPeak, *calibrationPercent, *selectedPeriod, *referenceMjd;
-    QCheckBox *weighted, *calibration, *weightedWindow, *twoCycles, *markers, *errorBars, *modelOverlay;
+    QCheckBox *weighted, *calibration, *weightedWindow, *twoCycles, *markers, *errorBars, *modelOverlay, *logarithmicX;
     QLabel *sampleStatistics, *gridInfo, *status, *peakInfo;
     QPushButton *computeButton, *cancelButton;
     QTableView* peakTable;
@@ -98,5 +98,6 @@ private:
     void exportData(time_series::ExportKind kind);
     QString exportPath(const QString& suffix) const;
     void cancelGesture();
+    void setLogarithmicX(bool enabled);
 };
 #endif

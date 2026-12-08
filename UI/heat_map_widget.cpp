@@ -1,3 +1,4 @@
+#include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "heat_map_widget.h"
 #include "action_icon.h"
@@ -428,7 +429,8 @@ void heat_map_widget::connectForAxis()
     connect(spectrumPlot->xAxis, SIGNAL(rangeChanged(QCPRange)), spectrumPlot->xAxis2, SLOT(setRange(QCPRange)));
     connect(spectrumPlot->yAxis, SIGNAL(rangeChanged(QCPRange)), spectrumPlot->yAxis2, SLOT(setRange(QCPRange)));
     // lcs
-    connect(lcsPlot->xAxis, SIGNAL(rangeChanged(QCPRange)), lcsPlot->xAxis2, SLOT(setRange(QCPRange)));
+    decimal_year_axis::install(heatMapPlot);
+    decimal_year_axis::install(lcsPlot);
     connect(lcsPlot->yAxis, SIGNAL(rangeChanged(QCPRange)), lcsPlot->yAxis2, SLOT(setRange(QCPRange)));
     auto rangeChanged = [this](QCPAxis* axis, QCPRange full) {
         if (!firstPlotDone) return;

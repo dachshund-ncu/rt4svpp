@@ -1,3 +1,4 @@
+#include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "rms_sec_widget.h"
 
@@ -167,11 +168,11 @@ void Rms_sec_widget::setUpPlottables()
     intVsTime->legend->setBrush(QColor(255, 255, 255, 50));
     intVsTime->legend->setBorderPen(QPen(Qt::transparent));
     // -- connecting the axis --
-    connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis2, SLOT(setRange(QCPRange)) );
+    decimal_year_axis::install(RmsVsTime);
     connect(RmsVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->yAxis2, SLOT(setRange(QCPRange)) );
-    connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis2, SLOT(setRange(QCPRange)) );
+    decimal_year_axis::install(tsysVsTime);
     connect(tsysVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->yAxis2, SLOT(setRange(QCPRange)) );
-    connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis2, SLOT(setRange(QCPRange)) );
+    decimal_year_axis::install(intVsTime);
     connect(intVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->yAxis2, SLOT(setRange(QCPRange)) );
     connect(spectrumOnPopupWindow->xAxis, SIGNAL(rangeChanged(QCPRange)), spectrumOnPopupWindow->xAxis2, SLOT(setRange(QCPRange)) );
     connect(spectrumOnPopupWindow->yAxis, SIGNAL(rangeChanged(QCPRange)), spectrumOnPopupWindow->yAxis2, SLOT(setRange(QCPRange)) );
