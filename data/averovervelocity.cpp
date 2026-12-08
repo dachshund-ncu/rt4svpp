@@ -1,36 +1,49 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::averageOverVelocity4Pols(int min_channel, int max_channel, bool isotimeInclude) const
+spectral_container::VelocityAverage spectral_container::averageOverVelocity(int first, int last) const
 {
-    validateChannelRange(min_channel, max_channel);
-    PolarizationSeries results;
+    validateChannelRange(first, last);
+    const auto& velocity = observation(0).velocityKmPerSecond;
+    VelocityAverage result{first, last, velocity[first - 1], velocity[last - 1],
+                          spectral_analysis::mean(velocity.values(), first, last), intensityUnit(), {}};
+    result.epochs.reserve(size());
     for (const auto& epoch : observations()) {
+        VelocityAverageEpoch row{epoch.mjd, epoch.decimalYear, epoch.isoTime, {}, epoch.rms};
         for (std::size_t pol = 0; pol < polarizationCount; ++pol)
-            results[pol].push_back(spectral_analysis::mean(epoch.flux[pol], min_channel, max_channel));
+            row.flux[pol] = spectral_analysis::mean(epoch.flux[pol], first, last);
+        result.epochs.push_back(std::move(row));
     }
-    saveAveragingToFile(min_channel, max_channel, results, isotimeInclude);
+    return result;
 }
 
-void spectral_container::saveAveragingToFile(int min_channel, int max_channel, const PolarizationSeries& averagingResults, bool isotimeInclude) const
+void spectral_container::averageOverVelocity4Pols(int first, int last, bool includeIsoTime, const std::string& path) const
 {
-    // otwieramy plik do zapistwania
-    ExportFile averVel(getAverOverVelFileName(min_channel, max_channel));
+    exportVelocityAverage(averageOverVelocity(first, last), includeIsoTime, path);
+}
+
+void spectral_container::exportVelocityAverage(const VelocityAverage& result, bool isotimeInclude,
+                                               const std::string& path) const
+{
+    const auto min_channel = result.first;
+    const auto max_channel = result.last;
+    ExportFile averVel(path.empty() ? getAverOverVelFileName(min_channel, max_channel) : path);
 
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(averVel, exportSeparator());
+    table.intensityComment(result.intensityUnit);
     if (table.isCsv()) {
         if (isotimeInclude)
             table.text("time_in_isoformat");
         table.columns({"MJD", "year"});
-        table.fluxColumns();
+        table.fluxColumns(result.intensityUnit);
         table.endRow();
     } else {
         averVel << "# ----------------------------------------------" << std::endl;
         averVel << "# averaged over velocity from channel " << min_channel << " to " << max_channel << std::endl;
-        averVel << "# velocity range: " << observation(0).velocityKmPerSecond[min_channel-1] << " to " << observation(0).velocityKmPerSecond[max_channel-1] << " km/s" << std::endl;
-        averVel << "# central velocity: " << spectral_analysis::mean(observation(0).velocityKmPerSecond, min_channel, max_channel) << " km/s" << std::endl;
+        averVel << "# velocity range: " << result.lowerVelocity << " to " << result.upperVelocity << " km/s" << std::endl;
+        averVel << "# central velocity: " << result.centralVelocity << " km/s" << std::endl;
         averVel << "# columns:" << std::endl;
         averVel << "# " << std::left;
         if(isotimeInclude)
@@ -45,16 +58,16 @@ void spectral_container::saveAveragingToFile(int min_channel, int max_channel, c
     }
 
     averVel << std::right << std::fixed << std::setprecision(7);
-    for (std::size_t i = 0; i < averagingResults[0].size(); ++i)
+    for (const auto& epoch : result.epochs)
     {
         if (isotimeInclude)
-            table.text(observation(i).isoTime);
-        table.number(observation(i).mjd, columnw + 1);
-        table.number(observation(i).decimalYear, columnw - 1);
+            table.text(epoch.isoTime);
+        table.number(epoch.mjd, columnw + 1);
+        table.number(epoch.decimalYear, columnw - 1);
         for (int pol = 0; pol < 4; ++pol)
         {
-            table.number(averagingResults[pol][i], columnw - 1);
-            table.number(observation(i).rms[pol], columnw - 1);
+            table.number(epoch.flux[pol], columnw - 1);
+            table.number(epoch.rms[pol], columnw - 1);
         }
         table.endRow();
     }

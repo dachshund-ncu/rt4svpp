@@ -1,7 +1,7 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::extractLCS4Pol(int min_channel, int max_channel, bool isotimeInclude) const
+void spectral_container::extractLCS4Pol(int min_channel, int max_channel, bool isotimeInclude, const std::string& path) const
 {
     validateChannelRange(min_channel, max_channel);
     PolarizationSeries results;
@@ -13,23 +13,24 @@ void spectral_container::extractLCS4Pol(int min_channel, int max_channel, bool i
         for (std::size_t pol = 0; pol < polarizationCount; ++pol)
             results[pol].push_back(peak.flux[pol]);
     }
-    saveExtractingToFile(min_channel, max_channel, results, velocities, isotimeInclude);
+    saveExtractingToFile(min_channel, max_channel, results, velocities, isotimeInclude, path);
 }
 
 void spectral_container::saveExtractingToFile(int min_channel, int max_channel, const PolarizationSeries& extractingResults,
-                                             const std::vector<double>& extractingVels, bool isotimeInclude) const
+                                             const std::vector<double>& extractingVels, bool isotimeInclude, const std::string& path) const
 {
     // otwieramy plik do zapistwania
-    ExportFile extractVel(getExtractedFileName(min_channel, max_channel));
+    ExportFile extractVel(path.empty() ? getExtractedFileName(min_channel, max_channel) : path);
 
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(extractVel, exportSeparator());
+    table.intensityComment(intensityUnit());
     if (table.isCsv()) {
         if (isotimeInclude)
             table.text("time_in_isoformat");
         table.columns({"MJD", "year", "V_central (km/s)"});
-        table.fluxColumns();
+        table.fluxColumns(intensityUnit());
         table.endRow();
     } else {
         extractVel << "# ----------------------------------------------" << std::endl;

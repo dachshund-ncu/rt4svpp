@@ -28,6 +28,7 @@ public:
     const Observation& observation(std::size_t index) const { return observations_.at(index); }
     const std::vector<Observation>& observations() const { return observations_; }
     const std::string& sourceName() const { return sourceName_; }
+    std::string intensityUnit() const { return empty() ? std::string{} : observation(0).intensityUnit; }
     const RmsWindows& rmsWindows() const { return rmsWindows_; }
     bool canReload() const { return !inputSelection_.empty(); }
 
@@ -55,27 +56,41 @@ public:
     void validateChannelRange(int first, int last) const;
     void validateEpochRange(int first, int last) const;
     void validateCommonGrid(int first, int last) const;
-    void integrate4Pols(int first, int last, bool includeIsoTime) const;
+    void integrate4Pols(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
     PolarizationSeries getIntegrate(int first, int last) const;
     std::string getIntegrationFileName(int first, int last) const;
-    void averageOverVelocity4Pols(int first, int last, bool includeIsoTime) const;
+    struct VelocityAverageEpoch {
+        double mjd, decimalYear;
+        std::string isoTime;
+        std::array<double, polarizationCount> flux, rms;
+    };
+    struct VelocityAverage {
+        int first, last;
+        double lowerVelocity, upperVelocity, centralVelocity;
+        std::string intensityUnit;
+        std::vector<VelocityAverageEpoch> epochs;
+    };
+    VelocityAverage averageOverVelocity(int first, int last) const;
+    void exportVelocityAverage(const VelocityAverage& result, bool includeIsoTime,
+                               const std::string& path = {}) const;
+    void averageOverVelocity4Pols(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
     std::string getAverOverVelFileName(int first, int last) const;
-    void averOverTime4Pols(int first, int last) const;
+    void averOverTime4Pols(int first, int last, const std::string& path = {}) const;
     std::string getAverOverTimeFileName(int first, int last) const;
     void saveDynamicSpectrumToFile(int firstEpoch, int lastEpoch, int firstChannel, int lastChannel,
-                                   bool includeIsoTime) const;
+                                   bool includeIsoTime, const std::string& path = {}) const;
     std::string getDynSpecFileName(int first, int last) const;
     void spectralIndex4Pol(int first, int last, double relativeError = 0.0) const;
     std::string getVIFileName(int first, int last) const;
     std::string getFIFileName(int first, int last) const;
     std::string getChi2RedFileName(int first, int last) const;
-    void extractLCS4Pol(int first, int last, bool includeIsoTime) const;
+    void extractLCS4Pol(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
     std::string getExtractedFileName(int first, int last) const;
-    void saveSpectrum(int epoch) const;
+    void saveSpectrum(int epoch, const std::string& path = {}) const;
     void saveAllSpectra() const;
     std::string getFileNameForAsciiSave(int epoch) const;
-    void exportRmsData() const;
-    void exportTsysData() const;
+    void exportRmsData(const std::string& path = {}) const;
+    void exportTsysData(const std::string& path = {}) const;
     std::string getFileNameForExportedRms() const;
     std::string getFileNameForExportedTsys() const;
 
@@ -110,14 +125,13 @@ private:
     }
 
     void saveIntegrationToFile(int first, int last, const PolarizationSeries& results,
-                               const PolarizationSeries& errors, bool includeIsoTime) const;
-    void saveAveragingToFile(int first, int last, const PolarizationSeries& results, bool includeIsoTime) const;
+                               const PolarizationSeries& errors, bool includeIsoTime, const std::string& path) const;
     void saveAverOverTime(int first, int last, const PolarizationSeries& results,
-                          const std::array<double, polarizationCount>& errors) const;
+                          const std::array<double, polarizationCount>& errors, const std::string& path) const;
     void saveVariabilitySpectrum(const std::string& path, const char* label, int first, int last,
                                  double relativeError, const PolarizationSeries& values) const;
     void saveExtractingToFile(int first, int last, const PolarizationSeries& results,
-                             const std::vector<double>& velocities, bool includeIsoTime) const;
+                             const std::vector<double>& velocities, bool includeIsoTime, const std::string& path) const;
 
     std::vector<Observation> observations_;
     std::size_t commonChannelCount_ = 0;

@@ -1,7 +1,7 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::integrate4Pols(int min_channel, int max_channel, bool isotimeInclude) const
+void spectral_container::integrate4Pols(int min_channel, int max_channel, bool isotimeInclude, const std::string& path) const
 {
     const auto results = getIntegrate(min_channel, max_channel);
     PolarizationSeries errors;
@@ -11,7 +11,7 @@ void spectral_container::integrate4Pols(int min_channel, int max_channel, bool i
                 epoch.velocityKmPerSecond, epoch.rms[pol], min_channel, max_channel));
         }
     }
-    saveIntegrationToFile(min_channel, max_channel, results, errors, isotimeInclude);
+    saveIntegrationToFile(min_channel, max_channel, results, errors, isotimeInclude, path);
 }
 
 spectral_container::PolarizationSeries spectral_container::getIntegrate(int min_channel, int max_channel) const
@@ -28,19 +28,20 @@ spectral_container::PolarizationSeries spectral_container::getIntegrate(int min_
 }
 
 void spectral_container::saveIntegrationToFile(int min_channel, int max_channel, const PolarizationSeries& integrationResults,
-                                               const PolarizationSeries& integrationErrors, bool isotimeInclude) const
+                                               const PolarizationSeries& integrationErrors, bool isotimeInclude, const std::string& path) const
 {
     // otwieramy plik do zapistwania
-    ExportFile integ(getIntegrationFileName(min_channel, max_channel));
+    ExportFile integ(path.empty() ? getIntegrationFileName(min_channel, max_channel) : path);
 
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(integ, exportSeparator());
+    table.intensityComment(intensityUnit().empty() ? std::string{} : intensityUnit() + " km/s");
     if (table.isCsv()) {
         if (isotimeInclude)
             table.text("time_in_isoformat");
         table.columns({"MJD", "year"});
-        table.fluxColumns();
+        table.fluxColumns(intensityUnit().empty() ? std::string{} : intensityUnit() + " km/s");
         table.endRow();
     } else {
         integ << "# ----------------------------------------------" << std::endl;

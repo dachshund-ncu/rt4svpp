@@ -1,0 +1,156 @@
+// Controlled desktop science and GUI benchmark. Run in a disposable fixture directory.
+#include "UI/heat_map_widget.h"
+#include "data/observation_io.h"
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QFile>
+#include <QTextStream>
+
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+
+namespace {
+qint64 memoryKiB(const QString& key)
+{
+    QFile status("/proc/self/status");
+    if (!status.open(QIODevice::ReadOnly))
+        return -1;
+    for (const auto& bytes : status.readAll().split('\n')) {
+        const auto line = QString::fromLatin1(bytes);
+        if (line.startsWith(key + ':'))
+            return line.section(':', 1).simplified().section(' ', 0, 0).toLongLong();
+    }
+    return -1;
+}
+
+void settle()
+{
+    QCoreApplication::sendPostedEvents();
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents();
+    QCoreApplication::processEvents();
+}
+
+template<typename F>
+void measure(QJsonObject& result, const char* name, F action)
+{
+    QElapsedTimer timer;
+    timer.start();
+    action();
+    settle();
+    result[name] = timer.nsecsElapsed() / 1e6;
+}
+
+void science(spectral_container& data)
+{
+    std::ofstream exact("native.tsv");
+    exact << std::setprecision(17) << "epoch\tchannel\tmjd\tvelocity\tI\tV\tLHC\tRHC\trmsI\trmsV\trmsLHC\trmsRHC\n";
+    std::ofstream properties("properties.txt");
+    for (std::size_t epoch = 0; epoch < data.size(); ++epoch) {
+        const auto& record = data.observation(epoch);
+        properties << record.properties() << '\n';
+        for (std::size_t channel = 0; channel < record.channels.size(); ++channel) {
+            exact << epoch + 1 << '\t' << record.channels[channel] << '\t' << record.mjd
+                  << '\t' << record.velocityKmPerSecond[channel];
+            for (const auto& row : record.flux)
+                exact << '\t' << row[channel];
+            for (double rms : record.rms)
+                exact << '\t' << rms;
+            exact << '\n';
+        }
+    }
+    for (auto format : {spectral_container::ExportFormat::Legacy,
+                        spectral_container::ExportFormat::Text,
+                        spectral_container::ExportFormat::Csv}) {
+        data.setExportFormat(format, ',');
+        data.saveAllSpectra();
+        data.averageOverVelocity4Pols(100, 110, true);
+        data.averageOverVelocity4Pols(900, 1100, true);
+        data.averageOverVelocity4Pols(1024, 1024, true);
+        data.averOverTime4Pols(1, static_cast<int>(data.size()));
+        data.integrate4Pols(900, 1100, true);
+        data.integrate4Pols(1024, 1024, true);
+        data.extractLCS4Pol(900, 1100, true);
+        data.exportRmsData();
+        data.exportTsysData();
+        data.saveDynamicSpectrumToFile(1, static_cast<int>(data.size()), 100, 110, true);
+        data.spectralIndex4Pol(1, static_cast<int>(data.size()), 0.1);
+    }
+}
+}
+
+int main(int argc, char** argv)
+{
+    QElapsedTimer startup;
+    startup.start();
+    QApplication app(argc, argv);
+    QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+    if (argc != 3) {
+        std::cerr << "usage: modernization-benchmark science|benchmark list-file\n";
+        return 2;
+    }
+    QJsonObject result;
+    result["qt_startup_ms"] = startup.nsecsElapsed() / 1e6;
+    try {
+        spectral_container data;
+        const std::string list = argv[2];
+        result["initial_rss_kib"] = memoryKiB("VmRSS");
+        measure(result, "load_ms", [&] { data.load({list}); });
+        result["observations"] = static_cast<int>(data.size());
+        result["dataset_rss_kib"] = memoryKiB("VmRSS");
+        if (std::string(argv[1]) == "science") {
+            science(data);
+            return 0;
+        }
+        // Decode one record at a time, without retaining arrays.
+        measure(result, "decode_only_ms", [&] {
+            for (const auto& path : data.resolvedInputs())
+                (void)observation_io::read(path);
+        });
+        {
+            heat_map_widget view(&data);
+            view.resize(1440, 900);
+            view.show();
+            settle();
+            measure(result, "initial_workspace_ms", [&] { view.firstPlotOnDynamicSpectrum(); });
+            result["workspace_rss_kib"] = memoryKiB("VmRSS");
+            measure(result, "polarization_ms", [&] { view.choosePolV(); });
+            measure(result, "log_ms", [&] { view.setLogScale->setChecked(true); view.setLogScale_slot(); });
+            measure(result, "palette_ms", [&] { view.setColorGradient(QCPColorGradient::gpThermal); });
+            auto* plot = view.heatMapPlot;
+            measure(result, "zoom_ms", [&] {
+                plot->xAxis->scaleRange(0.5);
+                plot->yAxis->scaleRange(0.5);
+                plot->replot(QCustomPlot::rpQueuedReplot);
+            });
+            measure(result, "pan_ms", [&] {
+                plot->xAxis->moveRange(plot->xAxis->range().size() * 0.1);
+                plot->yAxis->moveRange(plot->yAxis->range().size() * 0.1);
+                plot->replot(QCustomPlot::rpQueuedReplot);
+            });
+            measure(result, "selection_both_ms", [&] { view.setMapPressed(data.size()/2, 1024); });
+            measure(result, "selection_epoch_ms", [&] { view.setMapPressed(data.size()/2+1, 1024); });
+            measure(result, "selection_channel_ms", [&] { view.setMapPressed(data.size()/2+1, 1025); });
+            result["post_interaction_rss_kib"] = memoryKiB("VmRSS");
+        }
+        measure(result, "aot_compute_ms", [&] {
+            auto average = spectral_analysis::averageOverTime(data.observations(), 0, data.size());
+            result["aot_check"] = average.flux[StokesI][1024];
+        });
+        measure(result, "aov_export_ms", [&] { data.averageOverVelocity4Pols(900, 1100, true); });
+        measure(result, "integration_export_ms", [&] { data.integrate4Pols(900, 1100, true); });
+        measure(result, "replace_ms", [&] { data.load({list}); });
+        result["replacement_rss_kib"] = memoryKiB("VmRSS");
+        data = spectral_container{};
+        result["closed_rss_kib"] = memoryKiB("VmRSS");
+        result["peak_rss_kib"] = memoryKiB("VmHWM");
+        std::cout << QJsonDocument(result).toJson(QJsonDocument::Compact).constData() << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

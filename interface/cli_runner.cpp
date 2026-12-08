@@ -80,7 +80,7 @@ std::vector<CliOptions::Range> prepareRanges(
 
 } // namespace
 
-void CliRunner::process(spectral_container& data, const CliOptions& options, std::ostream& output)
+void CliRunner::process(spectral_container& data, const CliOptions& options, std::ostream& output, const std::function<void()>& checkpoint)
 {
     const auto nEpochs = data.size();
     const auto nChannels = data.commonChannelCount();
@@ -103,6 +103,7 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
 
     // Average over velocity (channels).
     for (const auto& [first, last] : aovRanges) {
+        if (checkpoint) checkpoint();
 
         output << "AOV: channels "
                   << first << " -> " << last << '\n';
@@ -121,6 +122,7 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
 
     // Average over time (epochs).
     for (const auto& [first, last] : aotRanges) {
+        if (checkpoint) checkpoint();
 
         output << "AOT: epochs "
                   << first << " -> " << last << '\n';

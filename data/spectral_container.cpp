@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <map>
 
 namespace {
 
@@ -22,6 +23,36 @@ spectral_container::RmsWindows defaultRmsWindows(std::size_t channelCount)
     const int last = std::clamp(static_cast<int>(channelCount * 400 / 2048), first, count / 2);
     return {first, last, count + 1 - last, count + 1 - first};
 }
+
+void validateIntensityUnits(const std::vector<Observation>& observations)
+{
+    if (observations.empty())
+        return;
+    const auto& first = observations.front();
+    for (const auto& record : observations) {
+        if (record.intensityUnit != first.intensityUnit)
+            throw std::invalid_argument("Incompatible intensity units: " + first.filename +
+                " (" + (first.intensityUnit.empty() ? "undeclared" : first.intensityUnit) + ") and " +
+                record.filename + " (" + (record.intensityUnit.empty() ? "undeclared" : record.intensityUnit) + ")");
+    }
+}
+
+// Reuse exact immutable coordinates, not merely tolerance-compatible ones.
+class AxisPool {
+public:
+    void intern(Observation& record)
+    {
+        auto [it, inserted] = axes.try_emplace(record.channels.size(),
+            std::make_pair(record.channels, record.velocityKmPerSecond));
+        if (!inserted) {
+            record.channels = it->second.first;
+            if (record.velocityKmPerSecond == it->second.second)
+                record.velocityKmPerSecond = it->second.second;
+        }
+    }
+private:
+    std::map<std::size_t, std::pair<SharedAxis, SharedAxis>> axes;
+};
 
 std::size_t sortAndFindCommonWidth(std::vector<Observation>& observations)
 {
@@ -43,14 +74,17 @@ spectral_container::spectral_container(std::vector<Observation> observations, fs
     : observations_(std::move(observations)),
       exportDirectory_(fs::absolute(exportDirectory).lexically_normal().u8string())
 {
+    AxisPool axes;
     for (auto& observation : observations_) {
         spectral_analysis::validateObservation(observation);
+        axes.intern(observation);
         observation.normalization.fill(1.);
         observation.samplesEdited = false;
         observation.fitsStokesEdited = false;
     }
     if (empty())
         return;
+    validateIntensityUnits(observations_);
     sourceName_ = observations_.back().source;
     commonChannelCount_ = sortAndFindCommonWidth(observations_);
     rmsWindows_ = defaultRmsWindows(commonChannelCount_);
@@ -114,18 +148,23 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
 
     std::vector<Observation> loaded;
     loaded.reserve(paths.size());
+    AxisPool axes;
     if (progress)
         progress(0, paths.size());
     for (std::size_t index = 0; index < paths.size(); ++index) {
         const auto& path = paths[index];
-        if (!flags.count(path.filename().u8string()))
-            loaded.push_back(observation_io::read(path));
+        if (!flags.count(path.filename().u8string())) {
+            auto record = observation_io::read(path);
+            axes.intern(record);
+            loaded.push_back(std::move(record));
+        }
         if (progress)
             progress(index + 1, paths.size());
     }
     if (loaded.empty())
         throw std::runtime_error("All selected observations are flagged in " + flagFile.u8string());
 
+    validateIntensityUnits(loaded);
     auto source = loaded.back().source;
     const auto width = sortAndFindCommonWidth(loaded);
     const auto windows = customRmsWindows_.value_or(defaultRmsWindows(width));

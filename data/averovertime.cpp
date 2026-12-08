@@ -1,11 +1,11 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::averOverTime4Pols(int begin_epoch, int end_epoch) const
+void spectral_container::averOverTime4Pols(int begin_epoch, int end_epoch, const std::string& path) const
 {
     validateCommonGrid(begin_epoch, end_epoch);
     const auto result = spectral_analysis::averageOverTime(observations(), begin_epoch - 1, end_epoch);
-    saveAverOverTime(begin_epoch, end_epoch, result.flux, result.rms);
+    saveAverOverTime(begin_epoch, end_epoch, result.flux, result.rms, path);
 }
 
 std::string spectral_container::getAverOverTimeFileName(int begin_epoch, int end_epoch) const
@@ -16,17 +16,18 @@ std::string spectral_container::getAverOverTimeFileName(int begin_epoch, int end
 }
 
 void spectral_container::saveAverOverTime(int begin_epoch, int end_epoch, const PolarizationSeries& results,
-                                           const std::array<double, polarizationCount>& errors) const
+                                           const std::array<double, polarizationCount>& errors, const std::string& path) const
 {
     // otwieramy plik do zapistwania
-    ExportFile averTime(getAverOverTimeFileName(begin_epoch, end_epoch));
+    ExportFile averTime(path.empty() ? getAverOverTimeFileName(begin_epoch, end_epoch) : path);
 
     int columnw = 13;
     // piszemy nagłówek pliku
     ExportTable table(averTime, exportSeparator());
+    table.intensityComment(intensityUnit());
     if (table.isCsv()) {
         table.columns({"channel", "V_lsr (km/s)"});
-        table.fluxColumns();
+        table.fluxColumns(intensityUnit());
         table.endRow();
     } else {
         averTime << "# ----------------------------------------------" << std::endl;

@@ -1,3 +1,4 @@
+#include "export_destination.h"
 #include "rms_sec_widget.h"
 
 Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable)
@@ -157,6 +158,8 @@ void Rms_sec_widget::setUpPlottables()
     QFont f( "Arial", 10, QFont::Bold);
     RmsVsTime->legend->setVisible(true);
     RmsVsTime->legend->setFont(f);
+    RmsVsTime->legend->setTextColor(Qt::white);
+    intVsTime->legend->setTextColor(Qt::white);
     RmsVsTime->legend->setBrush(QColor(255, 255, 255, 50));
     RmsVsTime->legend->setBorderPen(QPen(Qt::transparent));
     intVsTime->legend->setVisible(true);
@@ -487,6 +490,12 @@ void Rms_sec_widget::fillWithData()
     // -- gdy nie załadowano danych --
     if (dataTable->empty())
         return;
+    const auto unit = QString::fromStdString(dataTable->intensityUnit());
+    RmsVsTime->yAxis->setLabel(unit.isEmpty() ? tr("RMS (undeclared)") : tr("RMS (%1)").arg(unit));
+    intVsTime->yAxis->setLabel(unit.isEmpty() ? tr("Integral (undeclared × km/s)") :
+        tr("Integral (%1 km/s)").arg(unit));
+    spectrumOnPopupWindow->yAxis->setLabel(unit.isEmpty() ? tr("Amplitude (undeclared)") :
+        tr("Amplitude (%1)").arg(unit));
     /* BUGFIX */
     // -- czyścimy zaznaczenia --
     clearGraphSelections();
@@ -600,6 +609,8 @@ setCrosshairPen(crossPen);
     tsysCshLabel->setColor(Qt::white);
     tintCshLabel->setColor(Qt::white);
     // --------------
+    RmsVsTime->legend->setTextColor(Qt::white);
+    intVsTime->legend->setTextColor(Qt::white);
     RmsVsTime->legend->setBrush(QColor(255, 255, 255, 50));
     intVsTime->legend->setBrush(QColor(255, 255, 255, 50));
     // replotujemy
@@ -625,6 +636,8 @@ void Rms_sec_widget::setLightMode()
     rmsCshLabel->setColor(foreground);
     tsysCshLabel->setColor(foreground);
     tintCshLabel->setColor(foreground);
+    RmsVsTime->legend->setTextColor(foreground);
+    intVsTime->legend->setTextColor(foreground);
     RmsVsTime->legend->setBrush(QColor("#FBF0F3"));
     intVsTime->legend->setBrush(QColor("#FBF0F3"));
     replotGraphs();
@@ -821,21 +834,25 @@ void Rms_sec_widget::setCrosshairPen(QPen pen)
 
 void Rms_sec_widget::exportRmsVsTimeSlot()
 {
-    if (!runDataAction(this, "RMS export error", [&] { dataTable->exportRmsData(); }))
+    const auto destination = chooseExportPath(this, dataTable->getFileNameForExportedRms());
+    if (!destination) return;
+    if (!runDataAction(this, "RMS export error", [&] { dataTable->exportRmsData(*destination); }))
         return;
-std::string message = "Saved Rms vs Time to\n" + dataTable->getFileNameForExportedRms();
+std::string message = "Saved Rms vs Time to\n" + *destination;
 CustomMessageBox ee(
         "Message to you",
 QString::fromStdString(message));
-    ee.exec();
+    if (automaticExportDestination()) ee.exec();
 }
 
 void Rms_sec_widget::exportTintVsTimeSlot()
 {
     int min = getChannel(RmsIntStart);
     int max = getChannel(RmsIntEnd);
+    const auto destination = chooseExportPath(this, dataTable->getIntegrationFileName(min, max));
+    if (!destination) return;
     try {
-        dataTable->integrate4Pols(min, max, dataTable->includesIsoTime());
+        dataTable->integrate4Pols(min, max, dataTable->includesIsoTime(), *destination);
     } catch (const std::exception& error) {
         CustomMessageBox message("Integration error", QString::fromUtf8(error.what()), this);
         message.exec();
@@ -843,23 +860,25 @@ void Rms_sec_widget::exportTintVsTimeSlot()
     }
     // --- wiadomość końcowa ---
 std::string message = "";
-    message = "Integrated over channels " + std::to_string(min) + " -> " + std::to_string(max) + "\n" + "Saved to " + dataTable->getIntegrationFileName(min, max);
+    message = "Integrated over channels " + std::to_string(min) + " -> " + std::to_string(max) + "\n" + "Saved to " + *destination;
 CustomMessageBox ee(
         "Message to you",
 QString::fromStdString(message));
-    ee.exec();
+    if (automaticExportDestination()) ee.exec();
 }
 
 void Rms_sec_widget::exportTsysVsTimeSlot()
 {
-    if (!runDataAction(this, "Tsys export error", [&] { dataTable->exportTsysData(); }))
+    const auto destination = chooseExportPath(this, dataTable->getFileNameForExportedTsys());
+    if (!destination) return;
+    if (!runDataAction(this, "Tsys export error", [&] { dataTable->exportTsysData(*destination); }))
         return;
-std::string message = "Saved Tsys vs Time to\n" + dataTable->getFileNameForExportedTsys();
+std::string message = "Saved Tsys vs Time to\n" + *destination;
     // QMessageBox::information(this, tr("Message to you"), QString::fromStdString(message));
 CustomMessageBox ee(
         "Message to you",
 QString::fromStdString(message));
-    ee.exec();
+    if (automaticExportDestination()) ee.exec();
 }
 
 void Rms_sec_widget::exportAllAboveSlot()
@@ -1036,7 +1055,9 @@ void Rms_sec_widget::setLabelOnPopupWindow(int index)
     label_to_popup_window = "Filename: " + dataTable->observation(index).filename + "\n";
     label_to_popup_window += "MJD: " + std::to_string(dataTable->observation(index).mjd) + "\n";
     label_to_popup_window += "Date (YYYY MM DD): " + dataTable->observation(index).isoTime +  "\n\n";
-    label_to_popup_window += "Tsys: " + std::to_string(dataTable->observation(index).systemTemperature) +"\n\n";
+    label_to_popup_window += "Tsys (K): " + std::to_string(dataTable->observation(index).systemTemperature) +"\n\n";
+    const auto unit = dataTable->intensityUnit();
+    label_to_popup_window += "RMS unit: " + (unit.empty() ? "undeclared" : unit) + "\n";
     label_to_popup_window += "RMS (I): " + std::to_string(dataTable->observation(index).rms[StokesI]) +"\n";
     label_to_popup_window += "RMS (V): " + std::to_string(dataTable->observation(index).rms[StokesV]) +"\n";
     label_to_popup_window += "RMS (LHC): " + std::to_string(dataTable->observation(index).rms[Lhc]) +"\n";

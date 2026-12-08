@@ -26,6 +26,7 @@ std::string Observation::properties() const
            << "MOLECULE = " << molecule << '\n'
            << "AZ = " << azimuth << '\n'
            << "Z = " << zenithDistance << '\n'
-           << "TSYS = " << systemTemperature << '\n';
+           << "TSYS = " << systemTemperature << '\n'
+           << "Intensity unit = " << (intensityUnit.empty() ? "Undeclared" : intensityUnit) << '\n';
     return output.str();
 }

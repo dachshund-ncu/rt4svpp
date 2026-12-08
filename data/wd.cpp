@@ -1,24 +1,25 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch, int min_channel, int max_channel, bool isotimeInclude) const
+void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch, int min_channel, int max_channel, bool isotimeInclude, const std::string& path) const
 {
     validateEpochRange(min_epoch, max_epoch);
     for (int epoch = min_epoch - 1; epoch < max_epoch; ++epoch)
         spectral_analysis::validateChannels(min_channel, max_channel, observation(epoch).channels.size());
 
     // otwieramy plik do zapistwania
-    ExportFile dynSpecFile(getDynSpecFileName(min_epoch, max_epoch));
+    ExportFile dynSpecFile(path.empty() ? getDynSpecFileName(min_epoch, max_epoch) : path);
 
     int columnw = 15;
     // nagłówek
     ExportTable table(dynSpecFile, exportSeparator());
+    table.intensityComment(intensityUnit());
     if (table.isCsv()) {
         table.text("nr");
         if (isotimeInclude)
             table.text("time_in_isoformat");
         table.columns({"MJD", "year", "channel", "V_lsr (km/s)"});
-        table.fluxColumns();
+        table.fluxColumns(intensityUnit());
         table.endRow();
     } else {
         dynSpecFile << "# ----------------------------------------------" << std::endl;

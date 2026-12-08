@@ -106,7 +106,7 @@ void spectral_container::calibrateAll(bool direction)
     for (std::size_t index = 0; index < size(); ++index) {
         auto& observation = observations_[index];
         for (std::size_t pol = Lhc; pol <= Rhc; ++pol) {
-            for (auto& sample : observation.flux[pol])
+            for (auto& sample : observation.flux[pol].writable())
                 sample = applyCoefficient(sample, coefficients[index][pol - Lhc], direction);
         }
         spectral_analysis::deriveStokes(observation);

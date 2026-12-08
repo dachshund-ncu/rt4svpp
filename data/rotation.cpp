@@ -23,7 +23,7 @@ void spectral_container::rotate(int epoch, int channels, bool direction,
     for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
         if (!selected[pol])
             continue;
-        auto& flux = observation.flux[pol];
+        auto& flux = observation.flux[pol].writable();
         std::rotate(flux.begin(), flux.begin() + offset, flux.end());
         if (canReload()) {
             // Both file readers mask these channels and AVR stores only the interior.

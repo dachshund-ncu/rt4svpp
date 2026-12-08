@@ -49,7 +49,10 @@ SOURCES += \
     UI/export_dynamic_spectrum_widget.cpp \
     UI/calsection.cpp \
     UI/heat_map_widget.cpp \
+    UI/scientific_color_map.cpp \
     UI/single_spec_widget.cpp \
+    UI/light_curve_widget.cpp \
+    UI/export_destination.cpp \
     UI/rms_sec_widget.cpp \
     UI/rms_selector.cpp \
     data/extractlcs.cpp \
@@ -68,6 +71,7 @@ HEADERS += \
     body.h \
     data/export_table.h \
     data/observation.h \
+    data/spectral_storage.h \
     data/observation_flags.h \
     data/observation_io.h \
     data/spectral_analysis.h \
@@ -78,7 +82,10 @@ HEADERS += \
     UI/export_dynamic_spectrum_widget.h \
     UI/calsection.h \
     UI/heat_map_widget.h \
+    UI/scientific_color_map.h \
     UI/single_spec_widget.h \
+    UI/light_curve_widget.h \
+    UI/export_destination.h \
     UI/rms_sec_widget.h \
     UI/rms_selector.h \
     UI/contentviewer.h \
@@ -129,4 +136,16 @@ contains(CONFIG, session_tests) {
     QT += testlib
     SOURCES -= main.cpp
     SOURCES += tests/test_sessions.cpp
+}
+
+contains(CONFIG, modernization_benchmark) {
+    TARGET = modernization-benchmark
+    SOURCES -= main.cpp
+    SOURCES += tests/modernization_benchmark.cpp
+}
+
+contains(CONFIG, modernization_session_benchmark) {
+    TARGET = modernization-session-benchmark
+    SOURCES -= main.cpp
+    SOURCES += tests/modernization_session_benchmark.cpp
 }

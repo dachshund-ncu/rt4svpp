@@ -55,9 +55,18 @@ public:
             text(name);
     }
 
-    void fluxColumns()
+    // Preserve historical headings for undeclared intensities. Known units
+    // annotate the existing fields without disturbing column order or data.
+    void fluxColumns(const std::string& unit = {})
     {
-        columns({"I", "I_error", "V", "V_error", "LHC", "LHC_error", "RHC", "RHC_error"});
+        for (const auto* name : {"I", "I_error", "V", "V_error", "LHC", "LHC_error", "RHC", "RHC_error"})
+            text(unit.empty() ? name : std::string(name) + " (" + unit + ")");
+    }
+
+    void intensityComment(const std::string& unit)
+    {
+        if (!isCsv() && !unit.empty())
+            output << "# Intensity unit: " << unit << '\n';
     }
 
     void text(std::string_view value, int width = 0)

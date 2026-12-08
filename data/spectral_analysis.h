@@ -12,9 +12,10 @@ using RmsWindows = std::array<int, 4>;
 void validateChannels(int first, int last, std::size_t channelCount);
 void validateRmsWindows(const RmsWindows& windows, std::size_t channelCount);
 void validateObservation(const Observation& observation);
-double rms(const std::vector<double>& flux, const RmsWindows& windows);
+double rms(const SampleRow& flux, const RmsWindows& windows);
 double mean(const std::vector<double>& flux, int first, int last);
-double integrate(const std::vector<double>& axis, const std::vector<double>& flux,
+double mean(const SampleRow& flux, int first, int last);
+double integrate(const std::vector<double>& axis, const SampleRow& flux,
                  int first, int last);
 double integrationNoise(const std::vector<double>& axis, double rms, int first, int last);
 void deriveStokes(Observation& observation);

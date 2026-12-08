@@ -1,6 +1,7 @@
 #ifndef RT4SV_OBSERVATION_H
 #define RT4SV_OBSERVATION_H
 
+#include "spectral_storage.h"
 #include <array>
 #include <filesystem>
 #include <string>
@@ -14,9 +15,11 @@ inline constexpr std::size_t maskedEdgeChannels = 24;
 
 struct Observation
 {
-    std::array<std::vector<double>, polarizationCount> flux;
-    std::vector<double> velocityKmPerSecond;
-    std::vector<double> channels;
+    std::array<SampleRow, polarizationCount> flux;
+    SharedAxis velocityKmPerSecond;
+    SharedAxis channels;
+    // Empty means undeclared; never infer or convert intensity units.
+    std::string intensityUnit;
     std::array<double, polarizationCount> rms{};
     std::array<double, polarizationCount> normalization{1., 1., 1., 1.};
 

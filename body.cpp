@@ -1,4 +1,5 @@
-﻿#include "body.h"
+﻿#include "UI/export_destination.h"
+#include "body.h"
 #include "UI/update_notifications.h"
 #include "interface/cli_runner.h"
 #include <QScopedValueRollback>
@@ -14,6 +15,9 @@
 #include <vector>
 #include <string>
 #include <QProgressDialog>
+#include <QThread>
+#include <atomic>
+#include <memory>
 #include <QMessageBox>
 #include <QCheckBox>
 #include <QComboBox>
@@ -166,7 +170,7 @@ body::body(
     window.setAttribute(Qt::WA_StyledBackground);
     setCentralWidget(&window);
     for (auto* view : {static_cast<QWidget*>(dynspecWidget), static_cast<QWidget*>(ssWidget),
-                       static_cast<QWidget*>(rms_sec_w)}) {
+                       static_cast<QWidget*>(rms_sec_w), static_cast<QWidget*>(lightCurveWidget)}) {
         view->setParent(&window);
         view->hide();
     }
@@ -207,6 +211,29 @@ body::body(
             [this](int epoch, Polarization polarization) {
         ssWidget->addSpectrumToPlot(epoch, polarization);
         ssWidget->setDefaultRangeSlot();
+    });
+    connect(dynspecWidget, &heat_map_widget::addLightCurveRequested, this,
+        [this](int channel, Polarization polarization) {
+            runDataAction(this, tr("Light curve error"), [&] {
+                lightCurveWidget->addCurve(dataTable.averageOverVelocity(channel + 1, channel + 1), polarization, false,
+                    dataTable.observation(dynspecWidget->xIndex).velocityKmPerSecond[channel]);
+            });
+        });
+    auto* addAov = new QPushButton(tr("Add to Light Curve View"), averOverVelocityWidget);
+    qobject_cast<QVBoxLayout*>(averOverVelocityWidget->layout())->insertWidget(2, addAov);
+    averOverVelocityWidget->make->setText(tr("Export"));
+    connect(addAov, &QPushButton::clicked, this, [this] {
+        if (dataTable.empty()) return;
+        const auto bounds = readMinMaxValuesFromChannels(*averOverVelocityWidget->startingChannelInt,
+                                                        *averOverVelocityWidget->endingChannelInt);
+        if (bounds[0] < 1) return;
+        if (runDataAction(this, tr("Velocity average error"), [&] {
+            lightCurveWidget->addCurve(dataTable.averageOverVelocity(bounds[0], bounds[1]),
+                                       dynspecWidget->selectedPolarization(), true);
+        })) {
+            closeAOVSection();
+            showView(lightCurveWidget);
+        }
     });
     // -- RMS SELECTION --
     connectButtonsOnRmsSelection();
@@ -256,6 +283,9 @@ body::body(
             break;
         case vbox_mainw::RmsSection:
             open_rms_section_slot();
+            break;
+        case vbox_mainw::LightCurve:
+            if (!dataTable.empty()) showView(lightCurveWidget);
             break;
         case vbox_mainw::NoView:
             break;
@@ -331,6 +361,28 @@ void body::showWelcome()
     showView(welcome);
 }
 
+void body::closeSession()
+{
+    if (loading || dataTable.empty()) return;
+    if (dataTable.hasEdits() && QMessageBox::question(this, tr("Unsaved spectrum edits"),
+        tr("Discard spectrum edits and close the session?")) != QMessageBox::Yes) return;
+    showWelcome();
+    dataTable = dataTable.emptyWithCurrentSettings(true);
+    currentSession.reset();
+    resumableView = nullptr;
+    dynspecWidget->clearDataset();
+    ssWidget->reset();
+    lightCurveWidget->reset();
+    for (auto* plot : {rms_sec_w->RmsVsTime, rms_sec_w->tsysVsTime,
+                      rms_sec_w->intVsTime, rms_sec_w->spectrumOnPopupWindow}) {
+        for (int graph = 0; graph < plot->graphCount(); ++graph)
+            plot->graph(graph)->data()->clear();
+    }
+    setWindowTitle("RT4SV++");
+    closeSessionAction->setEnabled(false);
+    welcome->refresh(false);
+}
+
 void body::openObservationList()
 {
     const auto path = QFileDialog::getOpenFileName(this, tr("Open observation list"), sessionDirectory(),
@@ -380,10 +432,12 @@ void body::showView(QWidget* view)
     left_hand_list->setVisible(displayedView != welcome);
     const bool showDataset = displayedView != welcome && !dataTable.empty();
     backToWelcome->setEnabled(showDataset);
+    closeSessionAction->setEnabled(!dataTable.empty());
     reload->setEnabled(showDataset);
     openDynamicSpectrumA->setEnabled(showDataset);
     openSingleSpectrumA->setEnabled(showDataset);
     openRmsSectionA->setEnabled(showDataset);
+    openLightCurveA->setEnabled(showDataset);
     auto tab = vbox_mainw::NoView;
     if (displayedView == dynspecWidget)
         tab = vbox_mainw::DynamicSpectrum;
@@ -391,10 +445,15 @@ void body::showView(QWidget* view)
         tab = vbox_mainw::SingleSpectrum;
     else if (displayedView == rms_sec_w)
         tab = vbox_mainw::RmsSection;
+    else if (displayedView == lightCurveWidget)
+        tab = vbox_mainw::LightCurve;
     left_hand_list->setActiveView(tab);
     updateBar();
-    if (displayedView)
+    if (displayedView) {
         displayedView->show();
+        grid->activate();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    }
 }
 
 void body::createMenuEntries()
@@ -404,6 +463,7 @@ void body::createMenuEntries()
     superMegaMenuBar->addMenu(dynSpecM);
     superMegaMenuBar->addMenu(singSpecM);
     superMegaMenuBar->addMenu(rmsSecM);
+    superMegaMenuBar->addMenu(lightCurveM);
 }
 
 void body::makeActions()
@@ -421,6 +481,8 @@ void body::makeActions()
     filesM->addAction(reload);
     backToWelcome = filesM->addAction(tr("Back to welcome screen"), this, &body::showWelcome);
     backToWelcome->setObjectName("backToWelcome");
+    closeSessionAction = filesM->addAction(tr("Close current session"), this, &body::closeSession);
+    closeSessionAction->setObjectName("closeCurrentSession");
     backToWelcome->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
     filesM->addSeparator();
     filesM->addAction(quit);
@@ -447,6 +509,15 @@ void body::makeActions()
     // --
     advancedM->addAction(openDynamicSpectrumA);
     advancedM->addAction(openSingleSpectrumA);
+    openLightCurveA->setText(tr("Show light curve"));
+    advancedM->addAction(openLightCurveA);
+    connect(openLightCurveA, &QAction::triggered, this, [this] {
+        if (!dataTable.empty()) showView(lightCurveWidget);
+    });
+    lightCurveM->addAction(tr("Remove last curve"), lightCurveWidget, &light_curve_widget::removeLast);
+    lightCurveM->addAction(tr("Clear collection"), lightCurveWidget, &light_curve_widget::clear);
+    lightCurveM->addAction(tr("Reset zoom"), lightCurveWidget, &light_curve_widget::resetZoom);
+    lightCurveM->addAction(tr("Export collected curves"), lightCurveWidget, &light_curve_widget::exportCurves);
     advancedM->addAction(openRmsSectionA);
     advancedM->addSeparator();
     advancedM->addAction(openIntegrationA);
@@ -619,6 +690,7 @@ void body::updateBar()
     dynSpecM->menuAction()->setVisible(displayedView == dynspecWidget);
     singSpecM->menuAction()->setVisible(displayedView == ssWidget);
     rmsSecM->menuAction()->setVisible(displayedView == rms_sec_w);
+    lightCurveM->menuAction()->setVisible(displayedView == lightCurveWidget);
 }
 
 void body::connectActionsInSuperBar()
@@ -748,7 +820,7 @@ void body::showShortcutHelp()
     layout.addRow(sessions);
     auto* resume = new QLabel(tr(
         "Choose File → Back to welcome screen from any data view. "
-        "Resume current session returns to that view with the in-memory data and edits."), &dialog);
+        "Resume current session returns to that view with the in-memory data and edits. Close current session releases the dataset and collected curves."), &dialog);
     resume->setWordWrap(true);
     resume->setMaximumWidth(590);
     layout.addRow(resume);
@@ -763,7 +835,7 @@ void body::showShortcutHelp()
     addShortcut(dynspecWidget->xUpBorder_shrt->key(), tr("Set the last epoch to the selection"));
     addShortcut(dynspecWidget->yDownBorder_shrt->key(), tr("Set the lower velocity limit to the selection"));
     addShortcut(dynspecWidget->yUpBorder_shrt->key(), tr("Set the upper velocity limit to the selection"));
-    addShortcut(dynspecWidget->heatMapReset->key(), tr("Reset the heat map range"));
+    addShortcut(dynspecWidget->heatMapReset->key(), tr("Restore complete view and analysis bounds"));
 
     addHeading(tr("Observation properties"));
     addShortcut(QKeySequence::Copy, tr("Copy selected cells"));
@@ -823,6 +895,9 @@ void body::showExportSettings()
         separator->setEnabled(index == 1);
     });
 
+    auto* automatic = new QCheckBox(tr("Automatic export destination"), &dialog);
+    automatic->setObjectName("automaticExportDestination");
+    automatic->setChecked(automaticExportDestination());
     auto* isoTime = new QCheckBox(tr("Include &ISO time"), &dialog);
     isoTime->setChecked(dataTable.includesIsoTime());
 
@@ -840,6 +915,7 @@ void body::showExportSettings()
     layout->addRow(tr("File &format"), format);
     layout->addRow(tr("CSV &separator"), separator);
     layout->addRow(isoTime);
+    layout->addRow(automatic);
     layout->addRow(buttons);
 
     if (dialog.exec() != QDialog::Accepted)
@@ -855,6 +931,7 @@ void body::showExportSettings()
     settings.setValue(exportFormatKey, useCsv ? QStringLiteral("csv") : QStringLiteral("txt"));
     settings.setValue(csvSeparatorKey, QString(QChar::fromLatin1(csvSeparator)));
     settings.setValue(includeIsoTimeKey, isoTime->isChecked());
+    settings.setValue("Export/automaticDestination", automatic->isChecked());
     settings.sync();
     if (settings.status() != QSettings::NoError)
         popupMessage("Export settings", "The export preferences apply to this session, but could not be saved to the configuration file.");
@@ -1068,15 +1145,17 @@ void body::performExtraction()
         hideExtractionWindow();
         return;
     }
+    const auto destination = chooseExportPath(this, dataTable.getExtractedFileName(chns[0], chns[1]));
+    if (!destination) return;
     if (!runDataAction(this, "Light curve export error", [&] {
-            dataTable.extractLCS4Pol(chns[0], chns[1], dataTable.includesIsoTime());
+            dataTable.extractLCS4Pol(chns[0], chns[1], dataTable.includesIsoTime(), *destination);
         }))
         return;
     hideExtractionWindow();
     // -- message to the user --
     string message = "";
-    message = "Extracted lifht curve from channels " + std::to_string(chns[0]) + " -> " + std::to_string(chns[1]) + "\n" + "Saved to " + dataTable.getExtractedFileName(chns[0], chns[1]);
-    popupMessage("Message to you", message);
+    message = "Extracted lifht curve from channels " + std::to_string(chns[0]) + " -> " + std::to_string(chns[1]) + "\n" + "Saved to " + *destination;
+    if (automaticExportDestination()) popupMessage("Message to you", message);
 }
 //-------------------------------------------------------------------------------
 
@@ -1148,17 +1227,19 @@ void body::integrate_time_series()
     if (min == -1 and max == -1)
         return;
     // --- całka właściwa ---
+    const auto destination = chooseExportPath(this, dataTable.getIntegrationFileName(min, max));
+    if (!destination) return;
     try {
-        dataTable.integrate4Pols(min, max, dataTable.includesIsoTime());
+        dataTable.integrate4Pols(min, max, dataTable.includesIsoTime(), *destination);
     } catch (const std::exception& error) {
         popupMessage("Integration error", error.what());
         return;
     }
     // --- wiadomość końcowa ---
     string message = "";
-    message = "Integrated over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable.getIntegrationFileName(min, max);
+    message = "Integrated over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + *destination;
     closeIntegrateSection();
-    popupMessage("Message to you", message);
+    if (automaticExportDestination()) popupMessage("Message to you", message);
 }
 
 
@@ -1309,15 +1390,17 @@ void body::calculate_aver_over_velocity()
         return;
 
     // liczymy aver over velocity
+    const auto destination = chooseExportPath(this, dataTable.getAverOverVelFileName(min, max));
+    if (!destination) return;
     if (!runDataAction(this, "Velocity average export error", [&] {
-            dataTable.averageOverVelocity4Pols(min, max, dataTable.includesIsoTime());
+            dataTable.averageOverVelocity4Pols(min, max, dataTable.includesIsoTime(), *destination);
         }))
         return;
 
     string message = "";
-    message = "Averaged over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable.getAverOverVelFileName(min, max);
+    message = "Averaged over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + *destination;
     closeAOVSection();
-    popupMessage("Message to you", message);
+    if (automaticExportDestination()) popupMessage("Message to you", message);
 
 }
 
@@ -1364,8 +1447,10 @@ void body::calculate_aver_over_time()
         return;
 
     // wykonujemy właściwej transformacji
+    const auto destination = chooseExportPath(this, dataTable.getAverOverTimeFileName(min, max));
+    if (!destination) return;
     try {
-        dataTable.averOverTime4Pols(min, max);
+        dataTable.averOverTime4Pols(min, max, *destination);
     } catch (const std::exception& error) {
         popupMessage("Time averaging error", error.what());
         return;
@@ -1374,9 +1459,9 @@ void body::calculate_aver_over_time()
     // wiadomość dla usera
     string message;
     message = "Averaged over epochs: " + to_string(min) + " " + " -> " + to_string(max) + "\n";
-    message = message + "Saved to " + dataTable.getAverOverTimeFileName(min, max);
+    message = message + "Saved to " + *destination;
     closeAOTSection();
-    popupMessage("Message to you", message);
+    if (automaticExportDestination()) popupMessage("Message to you", message);
 }
 
 
@@ -1424,11 +1509,7 @@ void body::calculate_spectral_index()
 
 void body::save_all_to_gnuplot_slot()
 {
-    if (!runDataAction(this, "Spectrum export error", [&] {
-            dataTable.saveAllSpectra();
-        }))
-        return;
-    popupMessage("Spectra exported", "Saved ASCII spectra beside the original observations.");
+    ssWidget->saveAllSpectraToGnuplotSlot();
 }
 
 // -- przeładowuje obecnie załadowane dane --
@@ -1454,15 +1535,17 @@ void body::export_file_for_dynamic_spectrum()
     max_epoch = minmaxepochs[1];
     if(min == -1 || max == -1 || min_epoch == -1 || max_epoch == -1)
         return;
+    const auto destination = chooseExportPath(this, dataTable.getDynSpecFileName(min_epoch, max_epoch));
+    if (!destination) return;
     if (!runDataAction(this, "Dynamic spectrum export error", [&] {
-            dataTable.saveDynamicSpectrumToFile(min_epoch, max_epoch, min, max, dataTable.includesIsoTime());
+            dataTable.saveDynamicSpectrumToFile(min_epoch, max_epoch, min, max, dataTable.includesIsoTime(), *destination);
         }))
         return;
 
     // wiadomość końcowa
     string message = "";
-    message = "Dynamic spectrum over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + dataTable.getDynSpecFileName(min_epoch, max_epoch);
-    popupMessage("Message to you", message);
+    message = "Dynamic spectrum over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + *destination;
+    if (automaticExportDestination()) popupMessage("Message to you", message);
 
     // -- zamykamy sekcje dynspec --
     closeWDSection();
@@ -1524,6 +1607,7 @@ void body::set_dark_mode(bool mode)
 
     dynspecWidget->darthMode(mode);
     ssWidget->darthMode(mode);
+    lightCurveWidget->darthMode(mode);
     rms_sec_w->darthMode(mode);
     left_hand_list->darthMode(mode);
     welcome->setDarkMode(mode);
@@ -1945,65 +2029,101 @@ void body::popupMessage(std::string message_type, std::string message_text)
 
 
 bool body::runLoading(
-    const std::function<void(
-        const spectral_container::ProgressCallback&
-    )>& loader
-)
+    const std::function<void(const spectral_container::ProgressCallback&)>& loader)
 {
-    QProgressDialog dialog(this);
-    dialog.setWindowTitle("Loading spectra");
-    dialog.setLabelText("Preparing files...");
-    dialog.setRange(0, 1);
-    dialog.setValue(0);
-    dialog.setCancelButton(nullptr);
-    dialog.setMinimumDuration(0);
-    dialog.setWindowModality(Qt::WindowModal);
-    dialog.setAutoClose(false);
-    dialog.setAutoReset(false);
-
-    // -- own style --
-    auto* bar = new QProgressBar(&dialog);
-    bar->setTextVisible(true);
-    dialog.setBar(bar);
-
-    dialog.show();
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-
-    bool initialized = false;
-
-    auto progress = [&dialog, &initialized](
-        std::size_t current,
-        std::size_t total)
-    {
-        if (!initialized) {
-            dialog.setRange(0, static_cast<int>(total));
-            initialized = true;
-        }
-
-        dialog.setLabelText(
-            QString("Loading spectra: %1 / %2")
-                .arg(current)
-                .arg(total)
-        );
-        
-
-        dialog.setValue(static_cast<int>(current));
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    // The main window remains alive throughout the nested GUI event loop.
+    // An application-modal dialog prevents conflicting user mutations. Only
+    // the worker accesses its staged dataset and Session while it is running.
+    std::atomic<bool> cancelled{false};
+    std::atomic<std::size_t> current{0}, total{0};
+    std::exception_ptr failure;
+    class LoadingDialog final : public QDialog {
+    public:
+        using QDialog::QDialog;
+        std::function<void()> cancel;
+        void reject() override { if (cancel) cancel(); }
+    protected:
+        void closeEvent(QCloseEvent* event) override { reject(); event->ignore(); }
     };
+    LoadingDialog dialog(this);
+    dialog.setObjectName("observationLoading");
+    dialog.setWindowTitle(tr("Loading spectra"));
+    dialog.setWindowModality(Qt::ApplicationModal);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* label = new QLabel(tr("Preparing observation paths…"), &dialog);
+    auto* bar = new QProgressBar(&dialog);
+    bar->setRange(0, 0);
+    auto* button = new QPushButton(tr("Cancel"), &dialog);
+    button->setObjectName("cancelObservationLoading");
+    layout->addWidget(label);
+    layout->addWidget(bar);
+    layout->addWidget(button, 0, Qt::AlignRight);
+    dialog.setMinimumWidth(350);
+    dialog.cancel = [&] {
+        cancelled.store(true);
+        label->setText(tr("Cancelling…"));
+        button->setEnabled(false);
+    };
+    connect(button, &QPushButton::clicked, &dialog, [&] { dialog.reject(); });
 
-    try {
-        loader(progress);
-    } catch (const std::exception& error) {
-        dialog.hide();
-        std::cerr << "Observation load error: " << error.what() << '\n';
+    // A cancellation request is checked between decoded files. No GUI object
+    // is touched from the worker, including from the progress callback.
+    std::unique_ptr<QThread> worker(QThread::create([&] {
+        try {
+            loader([&](std::size_t count, std::size_t maximum) {
+                if (cancelled.load())
+                    throw std::runtime_error("Observation loading cancelled");
+                current.store(count);
+                total.store(maximum);
+            });
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    }));
+    QEventLoop loop;
+    bool finishedSignal = false;
+    connect(worker.get(), &QThread::finished, &loop, [&] { finishedSignal = true; loop.quit(); });
+    connect(qApp, &QCoreApplication::aboutToQuit, &dialog, [&] {
+        dialog.reject();
+        loop.quit();
+    });
+    QTimer progressTimer;
+    connect(&progressTimer, &QTimer::timeout, &dialog, [&] {
+        if (cancelled.load()) return;
+        const auto maximum = total.load();
+        const auto count = current.load();
+        if (!maximum) return;
+        bar->setRange(0, static_cast<int>(maximum));
+        bar->setValue(static_cast<int>(count));
+        label->setText(count >= maximum ? tr("Preparing dataset and saved operations…") :
+            tr("Decoding observations: %1 / %2").arg(count).arg(maximum));
+    });
+    progressTimer.start(25);
+    dialog.show();
+    worker->start();
+    loop.exec();
+    // Even if the outer application is quitting, no stack references can
+    // outlive the worker. Cancellation never publishes the staged dataset.
+    if (!finishedSignal) cancelled.store(true);
+    worker->wait();
+    progressTimer.stop();
+    dialog.hide();
+    if (cancelled.load()) return false;
+    if (failure) {
+        QString message = tr("Unknown observation loading error");
+        try {
+            std::rethrow_exception(failure);
+        } catch (const std::exception& error) {
+            message = QString::fromUtf8(error.what());
+        } catch (...) {}
+        std::cerr << "Observation load error: " << message.toStdString() << '\n';
         QMessageBox errorDialog(QMessageBox::Warning, tr("Observation load error"),
-                                QString::fromUtf8(error.what()), QMessageBox::Ok, this);
+                                message, QMessageBox::Ok, this);
         errorDialog.setObjectName("sessionLoadError");
         errorDialog.setTextFormat(Qt::PlainText);
         errorDialog.exec();
         return false;
     }
-    dialog.hide();
     return true;
 }
 
@@ -2023,9 +2143,14 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
             const auto format = staged.getExportFormat();
             const auto separator = staged.getCsvSeparator();
             staged.setExportFormat(spectral_container::ExportFormat::Legacy, ',');
-            CliRunner::process(staged, session.options, std::cout);
+            const auto checkCancelled = [&] {
+                progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
+            };
+            checkCancelled();
+            CliRunner::process(staged, session.options, std::cout, checkCancelled);
             staged.setExportFormat(format, separator);
         }
+        progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
     }))
         return;
 
@@ -2057,14 +2182,17 @@ void body::refreshLoadedDataset()
     cancelNormalize->setEnabled(false);
     dynspecWidget->xIndex = 0;
     dynspecWidget->yIndex = 0;
-    if (!dynspecWidget->firstPlotDone)
-        dynspecWidget->firstPlotOnDynamicSpectrum();
-    else
-        dynspecWidget->resetHeatMap();
+    dynspecWidget->firstPlotOnDynamicSpectrum();
 
     ssWidget->reset();
+    lightCurveWidget->reset();
     if (displayedView == rms_sec_w)
         rms_sec_w->fillWithData();
+    else {
+        for (auto* plot : {rms_sec_w->RmsVsTime, rms_sec_w->tsysVsTime, rms_sec_w->intVsTime, rms_sec_w->spectrumOnPopupWindow})
+            for (int graph = 0; graph < plot->graphCount(); ++graph)
+                plot->graph(graph)->data()->clear();
+    }
     setWindowTitle(QString::fromStdString("RT4SV++: " + dataTable.sourceName()));
     selectorOfRMS->setMaximumValues(static_cast<int>(dataTable.commonChannelCount()));
     selectorOfRMS->setValuesOfBoxes(dataTable.rmsWindows());

@@ -194,13 +194,14 @@ void setAxes(Observation& observation, double velocity, std::size_t count)
     const double start = centre - bandwidth / 2.;
     const double step = bandwidth / count;
 
-    observation.channels.resize(count);
-    observation.velocityKmPerSecond.resize(count);
+    std::vector<double> channels(count), velocities(count);
     for (std::size_t channel = 0; channel < count; ++channel) {
         const double frequency = start + (count - 1 - channel) * step;
-        observation.channels[channel] = channel + 1;
-        observation.velocityKmPerSecond[channel] = -speedOfLight * (frequency / rest - 1.);
+        channels[channel] = channel + 1;
+        velocities[channel] = -speedOfLight * (frequency / rest - 1.);
     }
+    observation.channels = SharedAxis(std::move(channels));
+    observation.velocityKmPerSecond = SharedAxis(std::move(velocities));
 }
 
 std::string formatPosition(const std::array<double, 6>& coordinates, std::size_t start,
@@ -262,7 +263,7 @@ void readAvr(Observation& observation)
     setAxes(observation, tuning[3], avrChannelCount);
 
     for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-        auto& flux = observation.flux[pol];
+        auto& flux = observation.flux[pol].writable();
         flux.resize(avrChannelCount, 0.);
         std::size_t channel = maskedEdgeChannels;
         for (int row = 0; row < avrRowsPerPolarization; ++row) {
@@ -324,6 +325,32 @@ std::string readFitsText(CCfits::ExtHDU& table, const char* key)
     return value;
 }
 
+// A missing unit is routine for historical observations. Avoid throwing
+// CCfits exceptions for every missing card, and require actual string cards.
+std::string readFitsUnit(fitsfile* file, const std::string& key)
+{
+    char raw[FLEN_VALUE]{};
+    int status = 0;
+    fits_read_keyword(file, key.c_str(), raw, nullptr, &status);
+    if (status == KEY_NO_EXIST) {
+        fits_clear_errmsg();
+        return {};
+    }
+    if (status) throw CCfits::FitsError(status);
+    char type = 0;
+    fits_get_keytype(raw, &type, &status);
+    if (status) throw CCfits::FitsError(status);
+    if (type != 'C')
+        throw std::runtime_error("Expected a string intensity unit in " + key);
+    char text[FLEN_VALUE]{};
+    fits_read_key(file, TSTRING, key.c_str(), text, nullptr, &status);
+    if (status) throw CCfits::FitsError(status);
+    const std::string value(text);
+    const auto first = value.find_first_not_of(" \t\r\n");
+    return first == std::string::npos ? std::string{} :
+        value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+}
+
 void readFits(Observation& observation)
 {
     CCfits::FITS file(observation.absolutePath, CCfits::Read);
@@ -357,24 +384,53 @@ void readFits(Observation& observation)
     setAxes(observation, observation.systemicVelocityKmPerSecond + observation.dopplerTotalKmPerSecond, count);
 
     const std::array<const char*, 2> columnNames{"Pol 1", "Pol 2"};
+    auto* handle = file.fitsPointer();
+    auto leftUnit = readFitsUnit(handle, "TUNIT" + std::to_string(table.column(columnNames[0]).index()));
+    auto rightUnit = readFitsUnit(handle, "TUNIT" + std::to_string(table.column(columnNames[1]).index()));
+    if (leftUnit.empty() || rightUnit.empty()) {
+        const auto fallback = readFitsUnit(handle, "BUNIT");
+        if (leftUnit.empty()) leftUnit = fallback;
+        if (rightUnit.empty()) rightUnit = fallback;
+    }
+    if (leftUnit != rightUnit)
+        throw std::runtime_error("Incompatible polarization intensity units (Pol 1: " +
+                                 (leftUnit.empty() ? "undeclared" : leftUnit) + ", Pol 2: " +
+                                 (rightUnit.empty() ? "undeclared" : rightUnit) + ")");
+    observation.intensityUnit = leftUnit;
     for (std::size_t pol = Lhc; pol <= Rhc; ++pol) {
         auto& column = table.column(columnNames[pol - Lhc]);
         if (column.repeat() != 1 || column.varLength())
             throw std::runtime_error("Expected scalar samples in FITS polarization column");
-        auto& flux = observation.flux[pol];
-        // CFITSIO reports undefined values explicitly so a missing interior sample
-        // cannot be published as a zero by the reader.
-        flux.resize(count);
         int status = 0;
+        int typeCode = 0;
+        long repeat = 0, width = 0;
+        fits_get_coltype(handle, column.index(), &typeCode, &repeat, &width, &status);
+        if (status) throw CCfits::FitsError(status);
+        // Direct native Float32 reads are lossless for unscaled E columns.
+        // Scaled E, D, and other types retain the original physical TDOUBLE
+        // decode, including its treatment of null values and scaling.
         int anyNull = 0;
-        double nullValue = std::numeric_limits<double>::quiet_NaN();
-        fits_read_col(file.fitsPointer(), TDOUBLE, column.index(), 1, 1, count,
-                      &nullValue, flux.data(), &anyNull, &status);
-        if (status != 0)
-            throw CCfits::FitsError(status);
-        std::fill_n(flux.begin(), maskedEdgeChannels, 0.);
-        std::fill_n(flux.rbegin(), maskedEdgeChannels, 0.);
-        std::reverse(flux.begin(), flux.end());
+        const auto decode = [&](auto& flux, int type) {
+            using Value = typename std::decay_t<decltype(flux)>::value_type;
+            Value nullValue = std::numeric_limits<Value>::quiet_NaN();
+            fits_read_col(handle, type, column.index(), 1, 1, count,
+                          &nullValue, flux.data(), &anyNull, &status);
+            if (status) throw CCfits::FitsError(status);
+            std::fill_n(flux.begin(), maskedEdgeChannels, Value{0});
+            std::fill_n(flux.rbegin(), maskedEdgeChannels, Value{0});
+            std::reverse(flux.begin(), flux.end());
+        };
+        if (typeCode == TFLOAT && column.scale() == 1.0 && column.zero() == 0.0) {
+            std::vector<float> flux(count);
+            decode(flux, TFLOAT);
+            observation.flux[pol] = SampleRow(std::move(flux));
+        } else {
+            auto& flux = observation.flux[pol].writable();
+            flux.resize(count);
+            decode(flux, TDOUBLE);
+            if (typeCode == TFLOAT)
+                observation.flux[pol].compactIfExact();
+        }
     }
     spectral_analysis::deriveStokes(observation);
 
@@ -437,7 +493,10 @@ void writeFits(const fs::path& path, const Observation& observation)
         int column = 0;
         fits_get_colnum(handle, CASESEN, names[pol - Lhc].data(), &column, &status);
         const auto& flux = observation.flux[pol];
-        std::vector<double> samples(flux.rbegin() + maskedEdgeChannels, flux.rend() - maskedEdgeChannels);
+        std::vector<double> samples;
+        samples.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+            samples.push_back(flux[flux.size() - maskedEdgeChannels - 1 - i]);
         fits_write_col(handle, TDOUBLE, column, maskedEdgeChannels + 1, 1, count, samples.data(), &status);
     }
     if (status == 0) {

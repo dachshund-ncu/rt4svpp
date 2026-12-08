@@ -18,6 +18,7 @@
 #include "UI/calsection.h"
 #include "UI/heat_map_widget.h"
 #include "UI/single_spec_widget.h"
+#include "UI/light_curve_widget.h"
 #include "UI/rms_sec_widget.h"
 #include "UI/varcoefscalcwidget.h"
 #include "UI/rms_selector.h"
@@ -58,6 +59,7 @@ public:
     // -- do single spectrum --
     single_spec_widget * ssWidget = new single_spec_widget(&dataTable);
     // -- do RMS section --
+    light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable);
     Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable);
     // -- menu --
     rms_selector * selectorOfRMS = new rms_selector(this);
@@ -91,6 +93,7 @@ public:
     QMenu * advancedM = new QMenu(tr("&Advanced"));
     QMenu * dynSpecM = new QMenu(tr("&Dynamic spectrum"));
     QMenu * singSpecM = new QMenu(tr("&Single spectrum"));
+    QMenu* lightCurveM = new QMenu(tr("&Light curve"));
     QMenu * rmsSecM = new QMenu(tr("&RMS section"));
     // actions
     // FILE
@@ -101,6 +104,7 @@ public:
     // ADVANCED
     QAction * openDynamicSpectrumA = new QAction(advancedM);
     QAction * openSingleSpectrumA = new QAction(advancedM);
+    QAction * openLightCurveA = new QAction(advancedM);
     QAction * openRmsSectionA = new QAction(advancedM);
     QAction * openIntegrationA = new QAction(advancedM);
     QAction * openAverOverVelA = new QAction(advancedM);
@@ -234,6 +238,7 @@ private:
     void showAbout();
     WelcomeWidget* welcome = nullptr;
     QAction* backToWelcome = nullptr;
+    QAction* closeSessionAction = nullptr;
     QWidget* displayedView = nullptr;
     QWidget* resumableView = nullptr;
     std::optional<Session> currentSession;
@@ -241,6 +246,7 @@ private:
     bool loading = false;
     QString sessionDirectory() const;
     void showWelcome();
+    void closeSession();
     void openObservationList();
     void openDirectoryPattern();
     void showView(QWidget* view);

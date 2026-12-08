@@ -1,3 +1,4 @@
+#include "export_destination.h"
 #include "single_spec_widget.h"
 
 #include <QWheelEvent>
@@ -252,8 +253,10 @@ void single_spec_widget::addSpectrumToPlot(int epochNo, Polarization polarizatio
     const auto& velocity = observation.velocityKmPerSecond;
     const auto& flux = observation.flux[polarization];
     auto* graph = SingleSpectrumWidget->addGraph();
-    graph->setData(QVector<double>(velocity.begin(), velocity.end()),
-                   QVector<double>(flux.begin(), flux.end()), velocity.front() < velocity.back());
+    flux.visit([&](const auto& row) {
+        graph->setData(QVector<double>(velocity.begin(), velocity.end()),
+                       QVector<double>(row.begin(), row.end()), velocity.front() < velocity.back());
+    });
     static constexpr std::array polarizationNames = {"I", "V", "LHC", "RHC"};
     graph->setName(QStringLiteral("%1 · %2").arg(observationLabel(epochNo, observation),
                                                 QLatin1String(polarizationNames[polarization])));
@@ -292,31 +295,47 @@ void single_spec_widget::setDefaultRangeSlot()
 }
 void single_spec_widget::savePlotsOnSingleSpectrumSlot()
 {
-    if(epochsPlotted.size() <= 0)
-        return;
-
-    std::string message;
-    message = "Saved to: ";
+    if (epochsPlotted.empty()) return;
+    std::vector<int> epochs;
+    for (int epoch : epochsPlotted)
+        if (std::find(epochs.begin(), epochs.end(), epoch + 1) == epochs.end())
+            epochs.push_back(epoch + 1);
+    std::optional<std::vector<std::string>> paths;
+    if (epochs.size() == 1) {
+        const auto path = chooseExportPath(this, dataTable->getFileNameForAsciiSave(epochs.front()));
+        if (path) paths = std::vector<std::string>{*path};
+    } else {
+        paths = chooseSpectrumDestinations(this, *dataTable, epochs);
+    }
+    if (!paths) return;
+    std::string message = "Saved to: ";
     if (!runDataAction(this, "Spectrum export error", [&] {
-            for (const int epoch : epochsPlotted) {
-                dataTable->saveSpectrum(epoch + 1);
-                message += dataTable->getFileNameForAsciiSave(epoch + 1) + "\n";
-            }
-        }))
-        return;
-    CustomMessageBox ee(
-        "Message to you",
-        QString::fromStdString(message));
-    ee.exec();
+        for (std::size_t i = 0; i < epochs.size(); ++i) {
+            dataTable->saveSpectrum(epochs[i], (*paths)[i]);
+            message += (*paths)[i] + "\n";
+        }
+    })) return;
+    if (automaticExportDestination()) {
+        CustomMessageBox dialog("Message to you", QString::fromStdString(message), this);
+        dialog.exec();
+    }
 }
+
 void single_spec_widget::saveAllSpectraToGnuplotSlot()
 {
-    if (!runDataAction(this, "Spectrum export error", [&] { dataTable->saveAllSpectra(); }))
-        return;
-    CustomMessageBox ee(
-        "Message to you",
-        QString::fromStdString("Saved all spectra succesfully!"));
-    ee.exec();
+    std::vector<int> epochs;
+    for (std::size_t i = 0; i < dataTable->size(); ++i)
+        epochs.push_back(i + 1);
+    const auto paths = chooseSpectrumDestinations(this, *dataTable, epochs);
+    if (!paths) return;
+    if (!runDataAction(this, "Spectrum export error", [&] {
+        for (std::size_t i = 0; i < epochs.size(); ++i)
+            dataTable->saveSpectrum(epochs[i], (*paths)[i]);
+    })) return;
+    if (automaticExportDestination()) {
+        CustomMessageBox dialog("Message to you", tr("Saved all spectra successfully!"), this);
+        dialog.exec();
+    }
 }
 
 void single_spec_widget::darthMode(bool enabled)
@@ -368,6 +387,9 @@ void single_spec_widget::colorSpines(QCustomPlot *plot, QPen pendulum)
 
 void single_spec_widget::reset()
 {
+    const auto unit = dataTable->intensityUnit();
+    SingleSpectrumWidget->yAxis->setLabel(unit.empty() ? tr("Amplitude (undeclared)") :
+        tr("Amplitude (%1)").arg(QString::fromStdString(unit)));
     SingleSpectrumWidget->clearGraphs();
     epochsPlotted.clear();
     fitPending = false;

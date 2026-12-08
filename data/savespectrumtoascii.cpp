@@ -1,17 +1,18 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::saveSpectrum(int epoch) const
+void spectral_container::saveSpectrum(int epoch, const std::string& path) const
 {
     validateEpochRange(epoch, epoch);
-    ExportFile asciiSpec(getFileNameForAsciiSave(epoch));
+    ExportFile asciiSpec(path.empty() ? getFileNameForAsciiSave(epoch) : path);
 
     int columnw = 13;
     // piszemy nagłówek pliku
     ExportTable table(asciiSpec, exportSeparator());
+    table.intensityComment(intensityUnit());
     if (table.isCsv()) {
         table.columns({"channel", "V_lsr (km/s)"});
-        table.fluxColumns();
+        table.fluxColumns(intensityUnit());
         table.endRow();
     } else {
         asciiSpec << "# ----------------------------------------------" << std::endl;
