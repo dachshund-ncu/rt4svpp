@@ -15,12 +15,12 @@ public:
     void clearGeometry();
     void setSamples(Polarization pol, bool normalized);
     void invalidateSamples() { mMapImageInvalidated = true; statisticsValid_ = false; }
-    bool ordinalTime() const { return ordinal_; }
     bool ascendingVelocity() const { return ascending_; }
     const std::vector<double>& timeCenters() const { return times_; }
     const std::vector<double>& velocityCenters() const { return velocities_; }
     const std::vector<double>& timeEdges() const { return timeEdges_; }
     const std::vector<double>& velocityEdges() const { return velocityEdges_; }
+    QCPRange temporalCellRange(std::size_t epoch) const;
     QCPRange fullTimeRange() const;
     QCPRange fullVelocityRange() const;
     std::size_t rowForChannel(std::size_t channel) const;
@@ -31,7 +31,8 @@ public:
     QCPRange nativeCellRange(std::size_t epoch, std::size_t channel) const;
     bool homogeneous() const { return homogeneous_; }
     std::size_t geometryBytes() const {
-        return sizeof(double)*(times_.capacity()+timeEdges_.capacity()+velocities_.capacity()+velocityEdges_.capacity());
+        return sizeof(double)*(times_.capacity()+timeEdges_.capacity()+velocities_.capacity()+velocityEdges_.capacity()) +
+            sizeof(std::size_t)*(representatives_.capacity()+epochCells_.capacity());
     }
     const QImage& viewportRaster() const { return mMapImage; }
     double sample(std::size_t epoch, std::size_t channel) const;
@@ -49,10 +50,11 @@ protected:
 
 private:
     const spectral_container* dataset_;
-    bool ordinal_ = false, ascending_ = true, normalized_ = false, homogeneous_ = true;
+    bool ascending_ = true, normalized_ = false, homogeneous_ = true;
     QCPRange unionVelocity_;
     Polarization pol_ = StokesI;
     std::vector<double> times_, velocities_, timeEdges_, velocityEdges_;
+    std::vector<std::size_t> representatives_, epochCells_;
     QCPRange renderedX_, renderedY_;
     QSize renderedSize_;
     mutable bool statisticsValid_ = false, hasFiniteSamples_ = false;

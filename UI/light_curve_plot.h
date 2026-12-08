@@ -55,30 +55,31 @@ struct Bounds {
 enum class Domain { Unbounded, Positive, Power };
 
 inline std::optional<QCPRange> fitted(const Extent& extent, Domain domain = Domain::Unbounded,
-                                     double singletonPadding = 0)
+                                     double singletonPadding = 0, double lowerFraction = 0.05,
+                                     double upperFraction = 0.05)
 {
     if (extent.empty()) return {};
     const double span = extent.upper - extent.lower;
     const double magnitude = std::max(std::abs(extent.lower), std::abs(extent.upper));
-    double padding = span * 0.05;
+    double lowerPadding = span * lowerFraction;
+    double upperPadding = span * upperFraction;
     if (span == 0) {
         // An isolated epoch has a natural half-day/half-index margin.
         // A constant nonzero amplitude instead uses its own scale.
-        padding = singletonPadding > 0 ? singletonPadding :
+        const double padding = singletonPadding > 0 ? singletonPadding :
                   domain == Domain::Power ? 0.01 : magnitude > 0 ? magnitude * 0.05 : 0.5;
+        lowerPadding = upperPadding = padding;
     }
-    padding = std::max({padding, 8 * std::numeric_limits<double>::epsilon() * magnitude,
-                        10 * QCPRange::minRange});
-    QCPRange range(extent.lower - padding, extent.upper + padding);
+    const double minimumPadding = std::max(8 * std::numeric_limits<double>::epsilon() * magnitude,
+                                           10 * QCPRange::minRange);
+    QCPRange range(extent.lower - std::max(lowerPadding, minimumPadding),
+                   extent.upper + std::max(upperPadding, minimumPadding));
     if (domain == Domain::Positive) {
         // Keep a positive period lower edge even for very broad searches.
         if (range.lower <= 0) range.lower = extent.lower * 0.95;
-    } else if (domain == Domain::Power) {
-        // Keep normalized limits, while retaining an actual computed
-        // finite sample if roundoff in a window puts it just outside [0,1].
-        range.lower = std::max(std::min(0.0, extent.lower), range.lower);
-        range.upper = std::min(std::max(1.0, extent.upper), range.upper);
     }
+    // Power is normalized scientifically, but its visual camera may extend
+    // slightly outside [0,1] to keep peaks away from the plot boundary.
     if (QCPRange::validRange(range)) return range;
     // Never hand QCustomPlot a nonrepresentable range. If margin alone
     // exceeds its coordinate limits, try the actual extent.
@@ -88,10 +89,11 @@ inline std::optional<QCPRange> fitted(const Extent& extent, Domain domain = Doma
 }
 
 inline void apply(QCPAxis* axis, const Extent& extent, bool expand = false,
-                  Domain domain = Domain::Unbounded, double singletonPadding = 0)
+                  Domain domain = Domain::Unbounded, double singletonPadding = 0,
+                  double lowerFraction = 0.05, double upperFraction = 0.05)
 {
     if (expand && !extent.outside(axis->range())) return;
-    if (auto range = fitted(extent, domain, singletonPadding)) {
+    if (auto range = fitted(extent, domain, singletonPadding, lowerFraction, upperFraction)) {
         if (expand) range->expand(axis->range());
         if (QCPRange::validRange(*range)) axis->setRange(*range);
     }

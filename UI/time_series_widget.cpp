@@ -134,6 +134,28 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     setupPlot(spectralWindow,tr("Period (days)"),tr("Sampling window"));
     setupPlot(phasePlot,tr("Phase"),tr("Amplitude (%1)").arg(QString::fromStdString(source_->intensityUnit.empty()?"undeclared":source_->intensityUnit)));
     for(auto* p:{periodogram,spectralWindow,phasePlot}){p->installEventFilter(this);p->setMouseTracking(true);}
+    plots->setContentsMargins(10,10,10,10);
+    plots->setHandleWidth(6);
+    auto* margins = new QCPMarginGroup(periodogram);
+    for (auto* plot : {periodogram,spectralWindow,phasePlot}) {
+        plot->axisRect()->setMarginGroup(QCP::msLeft | QCP::msRight, margins);
+        plot->axisRect()->setMinimumMargins(QMargins(55,10,14,36));
+    }
+    // The axes belong to separate QCustomPlot widgets. A sibling can have
+    // fresh tick labels after this plot's layout pass; converge their margins
+    // in queued redraws rather than changing either camera.
+    for (auto* plot : {periodogram,spectralWindow,phasePlot})
+        connect(plot,&QCustomPlot::afterReplot,this,[this]{
+            const auto left=periodogram->axisRect()->margins().left();
+            const auto right=periodogram->axisRect()->margins().right();
+            for(auto* other:{spectralWindow,phasePlot})
+                if(other->axisRect()->margins().left()!=left ||
+                   other->axisRect()->margins().right()!=right) {
+                    for(auto* p:{periodogram,spectralWindow,phasePlot})
+                        p->replot(QCustomPlot::rpQueuedReplot);
+                    break;
+                }
+        });
     plots->setSizes({260,200,260});
     periodMarker_=new QCPItemStraightLine(periodogram);windowMarker_=new QCPItemStraightLine(spectralWindow);
     for(auto* item:{periodMarker_,windowMarker_})item->setVisible(false);
@@ -299,14 +321,14 @@ void TimeSeriesWidget::fitPeriodogramY()
     bounds.add(periodogram->graph(0));
     for(const auto* level:levels_)
         if(level->visible()) bounds.y.add(level->point1->value());
-    light_curve_plot::apply(periodogram->yAxis,bounds.y,false,light_curve_plot::Domain::Power);
+    light_curve_plot::apply(periodogram->yAxis,bounds.y,false,light_curve_plot::Domain::Power,0,0.03,0.15);
 }
 
 void TimeSeriesWidget::fitWindowY()
 {
     light_curve_plot::Bounds bounds;
     bounds.add(spectralWindow->graph(0));
-    light_curve_plot::apply(spectralWindow->yAxis,bounds.y,false,light_curve_plot::Domain::Power);
+    light_curve_plot::apply(spectralWindow->yAxis,bounds.y,false,light_curve_plot::Domain::Power,0,0.03,0.10);
 }
 
 void TimeSeriesWidget::fitPhaseY(bool force)

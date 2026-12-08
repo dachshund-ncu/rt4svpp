@@ -50,12 +50,16 @@ void ScientificColorMap::prepareGeometry()
 {
     if (dataset_->empty()) { clearGeometry(); return; }
     times_.clear();
-    times_.reserve(dataset_->size());
-    for (const auto& epoch : dataset_->observations())
-        times_.push_back(epoch.mjd);
-    ordinal_ = std::adjacent_find(times_.begin(), times_.end(), std::greater_equal<double>()) != times_.end();
-    if (ordinal_)
-        for (std::size_t i = 0; i < times_.size(); ++i) times_[i] = i + 1;
+    representatives_.clear();
+    epochCells_.clear();
+    for (std::size_t i = 0; i < dataset_->size(); ++i) {
+        const double mjd = dataset_->observation(i).mjd;
+        if (times_.empty() || mjd != times_.back()) {
+            times_.push_back(mjd);
+            representatives_.push_back(i);
+        }
+        epochCells_.push_back(times_.size()-1);
+    }
     const auto& axis = dataset_->observation(0).velocityKmPerSecond;
     velocities_.assign(axis.begin(), axis.end());
     ascending_ = velocities_.size() < 2 || velocities_.front() < velocities_.back();
@@ -81,6 +85,7 @@ void ScientificColorMap::prepareGeometry()
 void ScientificColorMap::clearGeometry()
 {
     times_.clear(); velocities_.clear(); timeEdges_.clear(); velocityEdges_.clear();
+    representatives_.clear(); epochCells_.clear();
     mMapImage = QImage();
     invalidateSamples();
 }
@@ -112,7 +117,17 @@ std::size_t ScientificColorMap::channelForRow(std::size_t row) const
     return ascending_ ? row : velocities_.size()-1-row;
 }
 
-int ScientificColorMap::epochAt(double time) const { return bin(timeEdges_, time); }
+int ScientificColorMap::epochAt(double time) const
+{
+    const int cell = bin(timeEdges_, time);
+    return cell < 0 ? -1 : static_cast<int>(representatives_[cell]);
+}
+
+QCPRange ScientificColorMap::temporalCellRange(std::size_t epoch) const
+{
+    const auto cell = epochCells_.at(epoch);
+    return {timeEdges_[cell], timeEdges_[cell+1]};
+}
 int ScientificColorMap::channelAt(std::size_t epoch, double velocity) const
 {
     if (epoch >= dataset_->size()) return -1;
@@ -169,7 +184,7 @@ QCPRange ScientificColorMap::visibleColorRange(const QCPRange& times, const QCPR
     const auto [firstRow,endRow]=visibleBins(velocityEdges_,velocities);
     std::unordered_map<const double*,std::pair<std::size_t,std::size_t>> cached;
     for(int i=firstEpoch;i<endEpoch;++i) {
-        const auto& axis=dataset_->observation(i).velocityKmPerSecond;
+        const auto& axis=dataset_->observation(representatives_[i]).velocityKmPerSecond;
         VelocityGrid grid(axis);
         std::pair<std::size_t,std::size_t> bounds;
         if(homogeneous_) bounds={firstRow,endRow};
@@ -195,7 +210,7 @@ QCPRange ScientificColorMap::visibleColorRange(const QCPRange& times, const QCPR
     for (int i = firstEpoch; i < endEpoch; ++i) {
         const auto [firstChannel,endChannel]=ranges[i-firstEpoch];
         if(firstChannel==endChannel) continue;
-        const auto& record = dataset_->observation(i);
+        const auto& record = dataset_->observation(representatives_[i]);
         const double divisor = normalized_ ? record.normalization[pol_] : 1.0;
         if (!std::isfinite(divisor) || divisor == 0.0) continue;
         const auto previousFinite=finiteCount;

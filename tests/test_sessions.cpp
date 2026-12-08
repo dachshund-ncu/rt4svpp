@@ -847,7 +847,7 @@ private slots:
         emit welcome->sessionRequested(definition(root.path(),InputType::Files,inputs));
         auto* view=window.dynspecWidget;
         QCOMPARE(view->dataTable->size(),std::size_t(8));
-        QVERIFY(view->heatMap->ordinalTime());
+        QCOMPARE(view->heatMapPlot->xAxis->label(),QString("MJD"));
         view->setMapPressed(0,75);
         const auto mapScreenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
         if(!mapScreenshots.isEmpty()) {
@@ -863,12 +863,14 @@ private slots:
                 auto* plot=view->heatMapPlot;
                 const auto& raster=view->heatMap->viewportRaster();
                 const auto rect=plot->axisRect()->rect();
-                const double time=2.0,velocity=1.3;
+                const auto cell=view->heatMap->temporalCellRange(1);
+                const double time=cell.lower+0.25*cell.size(),velocity=1.3;
+                const int representative=view->heatMap->epochAt(time);
                 const int rx=std::clamp(int((plot->xAxis->coordToPixel(time)-rect.left())*raster.width()/rect.width()),0,raster.width()-1);
                 const int ry=std::clamp(int((plot->yAxis->coordToPixel(velocity)-rect.top())*raster.height()/rect.height()),0,raster.height()-1);
                 const auto center=plot->yAxis->pixelToCoord(rect.top()+(ry+.5)*rect.height()/raster.height());
-                const auto channel=view->heatMap->channelAt(1,center);
-                const auto amplitude=view->heatMap->sample(1,channel);
+                const auto channel=view->heatMap->channelAt(representative,center);
+                const auto amplitude=view->heatMap->sample(representative,channel);
                 auto gradient=view->heatMap->gradient();
                 const auto expectedPixel=gradient.color(amplitude,view->heatMap->dataRange());
                 QCOMPARE(raster.pixel(rx,ry),expectedPixel);
@@ -889,7 +891,7 @@ private slots:
                 menu->close();
             }
         });
-        const auto pointer=QPoint(qRound(view->heatMapPlot->xAxis->coordToPixel(7)),
+        const auto pointer=QPoint(qRound(view->heatMapPlot->xAxis->coordToPixel(view->dataTable->observation(6).mjd)),
                                   qRound(view->heatMapPlot->yAxis->coordToPixel(30)));
         emit view->heatMapPlot->customContextMenuRequested(pointer);
         QCOMPARE(window.lightCurveWidget->curveCount(),std::size_t(1));
@@ -984,7 +986,7 @@ private slots:
         view.firstPlotOnDynamicSpectrum();
         QCoreApplication::processEvents();
         auto* map = view.heatMap;
-        QVERIFY(!map->ordinalTime());
+        QCOMPARE(view.heatMapPlot->xAxis->label(),QString("MJD"));
         QVERIFY(map->timeEdges() == std::vector<double>({54999.5, 55000.5, 55003, 55007}));
         QVERIFY(map->velocityEdges() == std::vector<double>({-5,-3,-0.5,4,10}));
         QCOMPARE(map->epochAt(55000.5), 1);
@@ -1024,12 +1026,42 @@ private slots:
         duplicateRecords[1].mjd = duplicateRecords[0].mjd;
         data = spectral_container(std::move(duplicateRecords));
         view.firstPlotOnDynamicSpectrum();
-        QVERIFY(map->ordinalTime());
-        QVERIFY(map->timeCenters() == std::vector<double>({1,2,3}));
-        QCOMPARE(map->epochAt(2), 1);
+        QCOMPARE(view.heatMapPlot->xAxis->label(),QString("MJD"));
+        QVERIFY(map->timeCenters() == std::vector<double>({55000,55005}));
+        QVERIFY(map->timeEdges() == std::vector<double>({54997.5,55002.5,55007.5}));
+        QCOMPARE(map->epochAt(55000), 0);
+        QCOMPARE(map->epochAt(55005), 2);
+        QCOMPARE(map->temporalCellRange(0),map->temporalCellRange(1));
+        view.setMapPressed(1,2);
+        QCOMPARE(view.xIndex,1UL);
+        QCOMPARE(view.rectangle->topLeft->key(),54997.5);
+        QCOMPARE(view.lcsPlot->graph(1)->data()->at(0)->key,55000.);
         QCOMPARE(view.lcsPlot->graph(0)->data()->size(), 3);
-        QCOMPARE(view.lcsPlot->graph(0)->data()->at(1)->key, 2.);
+        QCOMPARE(view.lcsPlot->graph(0)->data()->at(1)->key, 55000.);
         QCOMPARE(data.observation(1).mjd, data.observation(0).mjd);
+        auto sameTime=data.observations();
+        for(auto& record:sameTime) record.mjd=55000;
+        data=spectral_container(std::move(sameTime));
+        view.firstPlotOnDynamicSpectrum();
+        QCOMPARE(map->timeCenters().size(),std::size_t(1));
+        QCOMPARE(map->fullTimeRange(),QCPRange(54999.5,55000.5));
+        QCOMPARE(map->epochAt(55000),0);
+        view.setMapPressed(0,2);
+        view.nextEpoch();
+        QCOMPARE(view.xIndex,1UL);
+        view.nextEpoch();
+        QCOMPARE(view.xIndex,2UL);
+        QCOMPARE(view.lcsPlot->graph(0)->data()->size(),3);
+        for(int i=0;i<3;++i) QCOMPARE(view.lcsPlot->graph(0)->data()->at(i)->key,55000.);
+        QCOMPARE(view.rectangle->topLeft->key(),54999.5);
+        QCOMPARE(view.rectangle->bottomRight->key(),55000.5);
+        const auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!screenshots.isEmpty()){
+            QDir().mkpath(screenshots);
+            view.heatMapPlot->replot();
+            QVERIFY(view.grab().save(QDir(screenshots).filePath("duplicate-single-mjd.png")));
+        }
+
     }
 
     void exactVisiblePercentileAndMissing()
@@ -1103,7 +1135,7 @@ private slots:
         auto* view = window.dynspecWidget;
         auto* collection = window.lightCurveWidget;
         QCOMPARE(collection->curveCount(), std::size_t(0));
-        QVERIFY(view->heatMap->ordinalTime());
+        QCOMPARE(view->heatMapPlot->xAxis->label(),QString("MJD"));
         QVERIFY(view->colorbar->label().contains("(K)"));
         QVERIFY(view->spectrumPlot->yAxis->label().contains("(K)"));
         QVERIFY(view->lcsPlot->yAxis->label().contains("(K)"));
@@ -1123,14 +1155,14 @@ private slots:
             }
             menu->close();
         });
-        const auto pointer = QPoint(qRound(view->heatMapPlot->xAxis->coordToPixel(3)),
+        const auto pointer = QPoint(qRound(view->heatMapPlot->xAxis->coordToPixel(view->dataTable->observation(2).mjd)),
                                     qRound(view->heatMapPlot->yAxis->coordToPixel(view->heatMap->velocityCenters()[1400])));
         emit view->heatMapPlot->customContextMenuRequested(pointer);
         QCOMPARE(collection->curveCount(), std::size_t(1));
         QCOMPARE(view->xIndex, 1UL);
         QCOMPARE(view->yIndex, 1000UL);
         auto* graph = collection->plot->graph(0);
-        QCOMPARE(graph->data()->at(1)->key, 2.);
+        QCOMPARE(graph->data()->at(1)->key, view->dataTable->observation(1).mjd);
         QCOMPARE(graph->data()->at(1)->value, view->dataTable->observation(1).flux[StokesV][1000]);
         QVERIFY(graph->name().contains("Velocity"));
         QVERIFY(graph->name().endsWith("V"));
@@ -1159,8 +1191,8 @@ private slots:
         QVERIFY(collection->plot->graph(1)->name().contains("AOV"));
         // Adding data outside the manual camera expands it; previous range
         // stays included, and the complete new visible curve is accessible.
-        QVERIFY(collection->plot->xAxis->range().lower <= 1.);
-        QVERIFY(collection->plot->xAxis->range().upper >= 3.);
+        QVERIFY(collection->plot->xAxis->range().lower <= 1.2);
+        QVERIFY(collection->plot->xAxis->range().upper >= view->dataTable->observation(2).mjd);
         collection->legend->setChecked(true);
         collection->resetZoom();
 
@@ -1183,6 +1215,15 @@ private slots:
         QVERIFY(window.rms_sec_w->RmsVsTime->yAxis->label().contains("(K)"));
         QVERIFY(window.rms_sec_w->intVsTime->yAxis->label().contains("K km/s"));
         QVERIFY(window.rms_sec_w->tsysVsTime->yAxis->label().contains("(K)"));
+        for(auto* diagnostic:{window.rms_sec_w->RmsVsTime,window.rms_sec_w->tsysVsTime,window.rms_sec_w->intVsTime}) {
+            QCOMPARE(diagnostic->xAxis->label(),QString("MJD"));
+            auto points=diagnostic->graph(0)->data();
+            QCOMPARE(points->size(),int(view->dataTable->size()));
+            for(int i=0;i<points->size();++i)
+                QCOMPARE(points->at(i)->key,view->dataTable->observation(i).mjd);
+            QVERIFY(diagnostic->xAxis->range().size()>0);
+        }
+
         window.filesM->findChild<QAction*>("backToWelcome")->trigger();
         emit welcome->sessionRequested(session);
         QCOMPARE(collection->curveCount(), std::size_t(0));
@@ -1514,14 +1555,27 @@ private slots:
             const auto x=tab->periodogram->xAxis->range(),y=tab->periodogram->yAxis->range(),w=tab->spectralWindow->yAxis->range();
             QVERIFY(x.lower<=1/r.grid.maximum && x.upper>=1/r.grid.minimum);
             QCOMPARE(tab->spectralWindow->xAxis->range(),x);
-            QVERIFY(y.lower>=0 && y.upper<=1.000000000000001 && y.size()>0);
-            QVERIFY(w.lower>=0 && w.upper<=1.000000000000001 && w.size()>0);
+            double glsMin=std::numeric_limits<double>::infinity(),glsMax=-glsMin;
+            double winMin=glsMin,winMax=glsMax;
+            auto extend=[](double value,double& lo,double& hi) {
+                if(std::isfinite(value)){lo=std::min(lo,value);hi=std::max(hi,value);}
+            };
+            QVERIFY(y.size()>0 && w.size()>0);
             for(const auto& trial:r.trials) {
                 if(std::isfinite(trial.power))QVERIFY(y.lower<=trial.power&&y.upper>=trial.power);
+                extend(trial.power,glsMin,glsMax);
                 const auto value=tab->weightedWindow->isChecked()?trial.weightedWindow:trial.window;
                 if(std::isfinite(value))QVERIFY(w.lower<=value&&w.upper>=value);
+                extend(value,winMin,winMax);
             }
-            for(double level:r.thresholds)if(std::isfinite(level))QVERIFY(y.lower<=level&&y.upper>=level);
+            for(double level:r.thresholds) {
+                if(std::isfinite(level))QVERIFY(y.lower<=level&&y.upper>=level);
+                extend(level,glsMin,glsMax);
+            }
+            QCOMPARE(y.lower,glsMin-0.03*(glsMax-glsMin));
+            QCOMPARE(y.upper,glsMax+0.15*(glsMax-glsMin));
+            QCOMPARE(w.lower,winMin-0.03*(winMax-winMin));
+            QCOMPARE(w.upper,winMax+0.10*(winMax-winMin));
         };
         auto verifyPhase=[](TimeSeriesWidget* tab) {
             auto* plot=tab->phasePlot;auto range=plot->yAxis->range();
@@ -1530,19 +1584,29 @@ private slots:
             for(int i=0;i<plot->plottableCount();++i)
                 if(auto* e=qobject_cast<QCPErrorBars*>(plot->plottable(i)))errors=e;
             QVERIFY(errors);
+            double lo=std::numeric_limits<double>::infinity(),hi=-lo;
             for(int graph=0;graph<plot->graphCount();++graph) {
                 auto data=plot->graph(graph)->data();
                 for(int i=0;i<data->size();++i) {
                     const double value=data->at(i)->value;
                     if(!std::isfinite(value))continue;
                     QVERIFY(range.lower<=value&&range.upper>=value);
+                    lo=std::min(lo,value);hi=std::max(hi,value);
                     if(graph==0&&errors->visible()){
                         const auto error=errors->data()->at(i);
-                        if(std::isfinite(error.errorMinus))QVERIFY(range.lower<=value-error.errorMinus);
-                        if(std::isfinite(error.errorPlus))QVERIFY(range.upper>=value+error.errorPlus);
+                        if(std::isfinite(error.errorMinus)){
+                            QVERIFY(range.lower<=value-error.errorMinus);
+                            lo=std::min(lo,value-error.errorMinus);
+                        }
+                        if(std::isfinite(error.errorPlus)){
+                            QVERIFY(range.upper>=value+error.errorPlus);
+                            hi=std::max(hi,value+error.errorPlus);
+                        }
                     }
                 }
             }
+            QCOMPARE(range.lower,lo-0.05*(hi-lo));
+            QCOMPARE(range.upper,hi+0.05*(hi-lo));
         };
         for(auto* tab:{low,wide}){
             verifyTransform(tab);verifyFit(tab);verifyPhase(tab);
@@ -1555,6 +1619,8 @@ private slots:
         QVERIFY(low->periodogram->yAxis->range()!=low->spectralWindow->yAxis->range());
         const auto firstX=low->periodogram->xAxis->range(),firstY=low->periodogram->yAxis->range();
         collection.tabs->setCurrentWidget(low);
+        QTRY_COMPARE(low->periodogram->axisRect()->rect().left(),low->spectralWindow->axisRect()->rect().left());
+        QTRY_COMPARE(low->periodogram->axisRect()->rect().right(),low->spectralWindow->axisRect()->rect().right());
         const auto initialFrame=window.grab(); // first exposed frame, no manual reset
         QVERIFY(!initialFrame.isNull());
         QCOMPARE(low->periodogram->viewport(),low->periodogram->rect());

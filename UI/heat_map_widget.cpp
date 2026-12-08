@@ -297,7 +297,7 @@ void heat_map_widget::managePlottables()
     heatMapPlot->setInteractions(QCP::iRangeZoom);
     heatMapPlot->axisRect()->setRangeZoom(Qt::Horizontal | Qt::Vertical);
     heatMapPlot->setContextMenuPolicy(Qt::CustomContextMenu);
-    heatMapPlot->xAxis->setLabel("Observation number");
+    heatMapPlot->xAxis->setLabel("MJD");
     heatMapPlot->yAxis->setLabel("Vel");
     heatMap->setInterpolate(false);
     heatMap->setTightBoundary(false);
@@ -401,21 +401,12 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
 
     firstPlotDone = true;
     heatMap->prepareGeometry();
-    heatMapPlot->xAxis->setLabel(heatMap->ordinalTime() ? tr("Observation number (duplicate MJD)") : tr("MJD"));
+    heatMapPlot->xAxis->setLabel(tr("MJD"));
     heatMapPlot->yAxis->setLabel(tr("Velocity (km/s)"));
-    lcsPlot->xAxis->setLabel(heatMapPlot->xAxis->label());
-    const auto format = heatMap->ordinalTime() ? QStringLiteral("g") : QStringLiteral("f");
-    heatMapPlot->xAxis->setNumberFormat(format);
-    lcsPlot->xAxis->setNumberFormat(format);
-    QSharedPointer<QCPAxisTicker> ticker;
-    if (heatMap->ordinalTime()) {
-        auto ordinal = QSharedPointer<QCPAxisTickerFixed>::create();
-        ordinal->setTickStep(1);
-        ordinal->setScaleStrategy(QCPAxisTickerFixed::ssMultiples);
-        ticker = ordinal;
-    } else {
-        ticker = QSharedPointer<QCPAxisTicker>::create();
-    }
+    lcsPlot->xAxis->setLabel(tr("MJD"));
+    heatMapPlot->xAxis->setNumberFormat("f");
+    lcsPlot->xAxis->setNumberFormat("f");
+    auto ticker = QSharedPointer<QCPAxisTicker>::create();
     heatMapPlot->xAxis->setTicker(ticker);
     lcsPlot->xAxis->setTicker(ticker);
     xIndex = std::min<unsigned long>(xIndex, dataTable->size()-1);
@@ -725,7 +716,7 @@ void heat_map_widget::addGraphs()
 
 void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
 {
-    const double time = heatMap->timeCenters()[x];
+    const double time = dataTable->observation(x).mjd;
     const double velocity = selectedChannelAvailable_ ? dataTable->observation(x).velocityKmPerSecond[y] : requestedVelocity_;
     x_axis_line->start->setCoords(time, -QCPRange::maxRange);
     x_axis_line->end->setCoords(time, QCPRange::maxRange);
@@ -734,8 +725,8 @@ void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
     rectangle->setVisible(selectedChannelAvailable_);
     if(selectedChannelAvailable_) {
         const auto cell=heatMap->nativeCellRange(x,y);
-        rectangle->topLeft->setCoords(heatMap->timeEdges()[x],cell.upper);
-        rectangle->bottomRight->setCoords(heatMap->timeEdges()[x+1],cell.lower);
+        rectangle->topLeft->setCoords(heatMap->temporalCellRange(x).lower,cell.upper);
+        rectangle->bottomRight->setCoords(heatMap->temporalCellRange(x).upper,cell.lower);
     }
 }
 
@@ -766,7 +757,7 @@ void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData
         const auto polarization = selectedPolarization();
         const int sharedChannel=heatMap->homogeneous()?heatMap->channelAt(0,requestedVelocity_):-1;
         for (std::size_t i = 0; i < count; ++i) {
-            epochs[i] = heatMap->timeCenters()[i];
+            epochs[i] = dataTable->observation(i).mjd;
             const int channel=heatMap->homogeneous()?sharedChannel:heatMap->channelAt(i,requestedVelocity_);
             fluxes[i]=channel<0 ? std::numeric_limits<double>::quiet_NaN() : heatMap->sample(i,channel);
             errors[i]=std::isfinite(fluxes[i]) ? dataTable->observation(i).rms[polarization] : std::numeric_limits<double>::quiet_NaN();
@@ -775,7 +766,7 @@ void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData
         errorBars->setData(errors);
         errorBars->setVisible(!normalizationB);
     }
-    const double time = heatMap->timeCenters()[x];
+    const double time = dataTable->observation(x).mjd;
     if(selectedChannelAvailable_) lcsPlot->graph(1)->setData({time},{heatMap->sample(x,y)},true);
     else lcsPlot->graph(1)->data()->clear();
     lcsVline->start->setCoords(time, -QCPRange::maxRange);
@@ -791,8 +782,7 @@ void heat_map_widget::fitLinkedPreviews(bool force)
     const bool fitLight = force || fittedTime != timeRange;
     if (fitSpectrum) spectrumPlot->xAxis->setRange(velocityRange);
     if (fitLight) lcsPlot->xAxis->setRange(timeRange);
-    const int precision = heatMap->ordinalTime() ? 6 :
-        std::clamp(static_cast<int>(std::ceil(-std::log10(timeRange.size()))) + 2, 1, 9);
+    const int precision = std::clamp(static_cast<int>(std::ceil(-std::log10(timeRange.size()))) + 2, 1, 9);
     heatMapPlot->xAxis->setNumberPrecision(precision);
     lcsPlot->xAxis->setNumberPrecision(precision);
     auto fit = [](QCustomPlot* plot, QCPRange range, auto errorAt) {
@@ -941,7 +931,7 @@ void heat_map_widget::applyBoundary(bool time, bool lower)
         }
     }
     auto* axis=time ? heatMapPlot->xAxis : heatMapPlot->yAxis;
-    const auto cell=time ? QCPRange(heatMap->timeEdges()[index],heatMap->timeEdges()[index+1]) :
+    const auto cell=time ? heatMap->temporalCellRange(index) :
                           heatMap->nativeCellRange(xIndex,index);
     const auto full=time ? heatMap->fullTimeRange() : heatMap->fullVelocityRange();
     const bool lowerCoordinate=lower;

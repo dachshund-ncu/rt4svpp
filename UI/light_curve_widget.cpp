@@ -121,18 +121,15 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
     for (const auto& curve : curves) previous.add(curve.graph, curve.errors);
     QVector<double> x, y, rms;
     x.reserve(result.epochs.size()); y.reserve(result.epochs.size()); rms.reserve(result.epochs.size());
-    // Keep the ordinary duplicate-MJD ordinal display. Invalid display
-    // coordinates are excluded only from the plottable, never the snapshot.
-    const bool ordinal = std::adjacent_find(result.epochs.begin(), result.epochs.end(),
-        [](const auto& a, const auto& b) { return a.mjd == b.mjd; }) != result.epochs.end();
-    plot->xAxis->setLabel(ordinal ? tr("Observation number (duplicate MJD)") : tr("MJD"));
+    // Preserve duplicate observations at their exact physical times.
+    plot->xAxis->setLabel(tr("MJD"));
     struct Point { double key, value, error; };
     std::vector<Point> points;
     points.reserve(result.epochs.size());
     const auto missing = std::numeric_limits<double>::quiet_NaN();
     for (std::size_t i = 0; i < result.epochs.size(); ++i) {
         const auto& epoch = result.epochs[i];
-        const double key = ordinal ? static_cast<double>(i + 1) : epoch.mjd;
+        const double key = epoch.mjd;
         if (!std::isfinite(key)) continue;
         const double value = epoch.flux[polarization];
         const double error = epoch.rms[polarization];
@@ -147,20 +144,12 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
         y.push_back(point.value);
         rms.push_back(point.error);
     }
-    if (ordinal) {
-        auto ticker = QSharedPointer<QCPAxisTickerFixed>::create();
-        ticker->setTickStep(1);
-        ticker->setScaleStrategy(QCPAxisTickerFixed::ssMultiples);
-        plot->xAxis->setTicker(ticker);
-        plot->xAxis->setNumberFormat("g");
-    } else {
-        plot->xAxis->setTicker(QSharedPointer<QCPAxisTicker>::create());
-        plot->xAxis->setNumberFormat("f");
-        const double span = x.isEmpty() ? 0 : x.back() - x.front();
-        const int precision = span > 0 && std::isfinite(span)
-            ? std::clamp(static_cast<int>(std::ceil(-std::log10(span))) + 2, 1, 9) : 4;
-        plot->xAxis->setNumberPrecision(precision);
-    }
+    plot->xAxis->setTicker(QSharedPointer<QCPAxisTicker>::create());
+    plot->xAxis->setNumberFormat("f");
+    const double span = x.isEmpty() ? 0 : x.back() - x.front();
+    const int precision = span > 0 && std::isfinite(span)
+        ? std::clamp(static_cast<int>(std::ceil(-std::log10(span))) + 2, 1, 9) : 4;
+    plot->xAxis->setNumberPrecision(precision);
     auto* graph = plot->addGraph();
     graph->setData(x, y, true);
     static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};

@@ -525,12 +525,12 @@ void Rms_sec_widget::fillWithData()
     recalculateIntegrationSlot();
     // -- dodajemy do graphów --
     // - RMS -
-    RmsVsTime->graph(0)->setData(mjdTab, iRms);
-    RmsVsTime->graph(1)->setData(mjdTab, vRms);
-    RmsVsTime->graph(2)->setData(mjdTab, lhcRms);
-    RmsVsTime->graph(3)->setData(mjdTab, rhcRms);
+    RmsVsTime->graph(0)->setData(mjdTab, iRms, true);
+    RmsVsTime->graph(1)->setData(mjdTab, vRms, true);
+    RmsVsTime->graph(2)->setData(mjdTab, lhcRms, true);
+    RmsVsTime->graph(3)->setData(mjdTab, rhcRms, true);
     // - tsys -
-    tsysVsTime->graph(0)->setData(mjdTab, tsys);
+    tsysVsTime->graph(0)->setData(mjdTab, tsys, true);
     // - skalowanie wykresów -
     autoscaleGraph(RmsVsTime);
     autoscaleGraph(tsysVsTime);
@@ -917,10 +917,10 @@ QVector < double > mjdTab(size), sintI(size), sintV(size), sintLhc(size), sintRh
         sintRhc[i] = calki[3][i];
     }
     // - INT -
-    intVsTime->graph(0)->setData(mjdTab, sintI);
-    intVsTime->graph(1)->setData(mjdTab, sintV);
-    intVsTime->graph(2)->setData(mjdTab, sintLhc);
-    intVsTime->graph(3)->setData(mjdTab, sintRhc);
+    intVsTime->graph(0)->setData(mjdTab, sintI, true);
+    intVsTime->graph(1)->setData(mjdTab, sintV, true);
+    intVsTime->graph(2)->setData(mjdTab, sintLhc, true);
+    intVsTime->graph(3)->setData(mjdTab, sintRhc, true);
 autoscaleGraph(intVsTime);
     intVsTime->replot();
 }
