@@ -2279,15 +2279,11 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     if (!runLoading([&](const auto& progress, const auto& cancelled) {
         session.load(staged, progress, cancelled);
         if (session.options.hasOperations()) {
-            const auto format = staged.getExportFormat();
-            const auto separator = staged.getCsvSeparator();
-            staged.setExportFormat(spectral_container::ExportFormat::Legacy, ',');
             const auto checkCancelled = [&] {
                 progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
             };
             checkCancelled();
             CliRunner::process(staged, session.options, std::cout, checkCancelled);
-            staged.setExportFormat(format, separator);
         }
         progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
     }))

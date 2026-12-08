@@ -650,6 +650,176 @@ private slots:
         QCOMPARE(QDir::currentPath(), launchDirectory_);
     }
 
+    void extendedCliExports_data()
+    {
+        QTest::addColumn<QString>("format");
+        QTest::addColumn<QString>("delimiter");
+        QTest::addColumn<bool>("metadata");
+        QTest::newRow("legacy") << QString("dat") << QString() << false;
+        QTest::newRow("csv-default") << QString("csv") << QString() << false;
+        QTest::newRow("csv-comma") << QString("csv") << QString("comma") << true;
+        QTest::newRow("csv-semicolon") << QString("csv") << QString("semicolon") << true;
+        QTest::newRow("txt") << QString("txt") << QString() << true;
+    }
+
+    void extendedCliExports()
+    {
+        const auto executable = qEnvironmentVariable("RT4SVPP_TEST_EXECUTABLE");
+        if (executable.isEmpty())
+            QSKIP("Set RT4SVPP_TEST_EXECUTABLE for the CLI comparison");
+#ifndef Q_OS_LINUX
+        QSKIP("Subprocess history uses XDG_CONFIG_HOME");
+#endif
+        QFETCH(QString, format);
+        QFETCH(QString, delimiter);
+        QFETCH(bool, metadata);
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir cwd(root.path());
+        copyFixture(earlyFixture, cwd.filePath("early,semi;.fits"));
+        copyFixture(nextFixture, cwd.filePath("next.fits"));
+        // Repeated observations preserve exact duplicate MJD and stable identities.
+        QVERIFY(put(cwd.filePath("observations.lst"), "early,semi;.fits\nnext.fits\nearly,semi;.fits\n"));
+        QSettings settings("NCU", "RT4SV++");
+        const bool desktopMetadata = !metadata;
+        const QString desktopFormat = format == "csv" ? "txt" : "csv";
+        settings.setValue("Export/format", desktopFormat);
+        settings.setValue("Export/csvSeparator", ";");
+        settings.setValue("Export/includeIsoTime", desktopMetadata);
+        settings.setValue("Export/includeVelocityInfo", desktopMetadata);
+        settings.sync();
+
+        const auto run = [&](const QStringList& args, int expectedExit) {
+            QProcess process;
+            process.setWorkingDirectory(root.path());
+            process.setProcessChannelMode(QProcess::MergedChannels);
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.remove("DISPLAY");
+            env.remove("WAYLAND_DISPLAY");
+            env.remove("QT_QPA_PLATFORM");
+            process.setProcessEnvironment(env);
+            process.start(executable, args);
+            QVERIFY(process.waitForFinished(15000));
+            QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(process.exitCode(), expectedExit);
+        };
+        const QStringList operations{"--input", "observations.lst", "--aov", "100", "110",
+                                     "--aot", "1", "1", "--aov", "101", "101", "--aot", "all"};
+        QStringList options{"--format", format};
+        if (!delimiter.isEmpty()) options << "--delimiter" << delimiter;
+        if (metadata) options << "--include-isotime" << "--include-velocity-info";
+        run(operations + options, 0);
+        const auto paths = cwd.entryList({"*." + format}, QDir::Files);
+        QCOMPARE(paths.size(), 4);
+        std::map<QString, QByteArray> reference;
+        for (const auto& name : paths) {
+            reference[name] = contents(cwd.filePath(name));
+            QVERIFY(!reference[name].isEmpty());
+            if (name.contains("averaged_over_velocity")) {
+                QCOMPARE(reference[name].contains("time_in_isoformat"), metadata);
+                QCOMPARE(reference[name].contains("native_first_channel"), metadata);
+                if (format == "csv") {
+                    const auto sep = delimiter == "semicolon" ? ';' : ',';
+                    QVERIFY(reference[name].contains(QByteArray("MJD") + sep + "year"));
+                    if (metadata) QVERIFY(reference[name].contains("\"early,semi;.fits") ||
+                                          reference[name].contains("/early,semi;.fits\""));
+                }
+            }
+            if (name.contains("averaged_over_time")) {
+                QVERIFY(!reference[name].contains("time_in_isoformat"));
+                QVERIFY(!reference[name].contains("native_first_channel"));
+            }
+        }
+        auto history = session_history::read();
+        QCOMPARE(history.size(), std::size_t(1));
+        QCOMPARE(history[0].options.exportFormat, format.toStdString());
+        QCOMPARE(history[0].options.delimiter, delimiter.toStdString());
+        QCOMPARE(history[0].options.includeIsoTime, metadata);
+        QCOMPARE(history[0].options.includeVelocityInfo, metadata);
+        if (format == "dat") {
+            // Explicit DAT and the historical default must write identical bytes.
+            run(operations, 0);
+            for (const auto& [name, bytes] : reference)
+                QCOMPARE(contents(cwd.filePath(name)), bytes);
+            // Simulate a version-1 entry written before export fields existed.
+            settings.sync();
+            auto json = QJsonDocument::fromJson(settings.value("Sessions/history").toByteArray()).object();
+            auto entries = json["entries"].toArray();
+            auto legacy = entries[0].toObject();
+            for (const auto* field : {"exportFormat", "delimiter", "includeIsoTime", "includeVelocityInfo"})
+                legacy.remove(field);
+            entries[0] = legacy;
+            json["entries"] = entries;
+            settings.setValue("Sessions/history", QJsonDocument(json).toJson(QJsonDocument::Compact));
+            settings.sync();
+            history = session_history::read();
+            QCOMPARE(history.size(), std::size_t(1));
+            QCOMPARE(history[0].options.exportFormat, std::string("dat"));
+            QVERIFY(!history[0].options.includeIsoTime && !history[0].options.includeVelocityInfo);
+        }
+
+        for (const auto& name : paths) QVERIFY(QFile::remove(cwd.filePath(name)));
+        // Invalid configuration or a later invalid epoch bound must not write an earlier AOV.
+        for (const auto& bad : {QStringList{"--format", "bad"}, QStringList{"--delimiter", "comma"},
+                               QStringList{"--include-isotime"}, QStringList{"--format", "txt", "--include-velocity-info", "--aot", "1", "4"}}) {
+            run(operations + bad, 1);
+            QVERIFY(cwd.entryList({"*.dat", "*.txt", "*.csv"}, QDir::Files).isEmpty());
+        }
+        body window;
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(history[0]);
+        QVERIFY(window.dynspecWidget->isVisible());
+        auto* data = window.dynspecWidget->dataTable;
+        QCOMPARE(data->size(), std::size_t(3));
+        QCOMPARE(data->observation(0).mjd, data->observation(1).mjd);
+        for (const auto& [name, bytes] : reference)
+            QCOMPARE(contents(cwd.filePath(name)), bytes);
+        // The staged batch must restore the desktop configuration, not leave CLI options active.
+        using Format = spectral_container::ExportFormat;
+        QCOMPARE(data->getExportFormat(), desktopFormat == "csv" ? Format::Csv : Format::Text);
+        QCOMPARE(data->getCsvSeparator(), ';');
+        QCOMPARE(data->includesIsoTime(), desktopMetadata);
+        QCOMPARE(data->includesVelocityInfo(), desktopMetadata);
+        QCOMPARE(settings.value("Export/format").toString(), desktopFormat);
+        QCOMPARE(settings.value("Export/csvSeparator").toString(), QString(";"));
+        QCOMPARE(settings.value("Export/includeIsoTime").toBool(), desktopMetadata);
+        QCOMPARE(settings.value("Export/includeVelocityInfo").toBool(), desktopMetadata);
+
+        // Direct GUI scientific exporter calls with identical local-channel settings.
+        data->setExportFormat(format == "csv" ? Format::Csv : format == "txt" ? Format::Text : Format::Legacy,
+                              delimiter == "semicolon" ? ';' : ',');
+        data->setIncludeIsoTime(metadata);
+        data->setIncludeVelocityInfo(metadata);
+        data->averageOverVelocity4Pols(100, 110, data->includesIsoTime());
+        data->averageOverVelocity4Pols(101, 101, data->includesIsoTime());
+        data->averOverTime4Pols(1, 1);
+        data->averOverTime4Pols(1, 3);
+        for (const auto& [name, bytes] : reference)
+            QCOMPARE(contents(cwd.filePath(name)), bytes);
+
+        // Distinct batch configurations must not overwrite one another in history.
+        auto alternative = history[0];
+        alternative.id.clear();
+        alternative.options.exportFormat = format == "dat" ? "txt" : "dat";
+        alternative.options.delimiter.clear();
+        alternative.options.includeIsoTime = false;
+        alternative.options.includeVelocityInfo = false;
+        const auto distinct = session_history::record(alternative);
+        QVERIFY(distinct.id != history[0].id);
+        QCOMPARE(session_history::read().size(), std::size_t(2));
+
+        // A genuine write error in AOT must leave previously completed AOVs intact.
+        const auto blocked = QString::fromStdString(data->getAverOverTimeFileName(1, 1));
+        const auto firstAov = QString::fromStdString(data->getAverOverVelFileName(100, 110));
+        const auto secondAov = QString::fromStdString(data->getAverOverVelFileName(101, 101));
+        const auto lastAot = QString::fromStdString(data->getAverOverTimeFileName(1, 3));
+        for (const auto& name : paths) QVERIFY(QFile::remove(cwd.filePath(name)));
+        QVERIFY(QDir().mkdir(blocked));
+        run(operations + options, 1);
+        QCOMPARE(contents(firstAov), reference.at(QFileInfo(firstAov).fileName()));
+        QCOMPARE(contents(secondAov), reference.at(QFileInfo(secondAov).fileName()));
+        QVERIFY(!QFileInfo::exists(lastAot));
+    }
+
     void contextMenuClassification()
     {
         QTemporaryDir root;

@@ -129,6 +129,50 @@ int main() {
             expectInvalid({"rt4sv++", "a.fits", "--aov", "10", "9"});
             expectInvalid({"rt4sv++", "a.fits", "--aot", "-1", "10"});
         });
+        test("export defaults and explicit DAT", [] {
+            for (const auto& args : {std::vector<std::string>{"rt4sv++", "a.fits", "--aot", "all"},
+                                     std::vector<std::string>{"rt4sv++", "--format", "dat", "a.fits", "--aot", "all"}}) {
+                const auto o = parse(args);
+                CHECK(o.exportFormat == "dat");
+                CHECK(o.delimiter.empty());
+                CHECK(o.csvSeparator() == ',');
+                CHECK(!o.includeIsoTime && !o.includeVelocityInfo);
+            }
+        });
+        test("export options independent of ordering and repeated identical values", [] {
+            const auto o = parse({"rt4sv++", "--delimiter", "semicolon", "--include-isotime", "a.fits",
+                                  "--aov", "1", "2", "--format", "csv", "--aot", "all",
+                                  "--include-velocity-info", "--format", "csv", "--delimiter", "semicolon",
+                                  "--include-isotime"});
+            CHECK(o.exportFormat == "csv" && o.delimiter == "semicolon" && o.csvSeparator() == ';');
+            CHECK(o.includeIsoTime && o.includeVelocityInfo);
+            CHECK(o.aovOperations.size() == 1 && o.aotOperations.size() == 1);
+            const auto txt = parse({"rt4sv++", "a.fits", "--include-velocity-info", "--format", "txt", "--aov", "all"});
+            CHECK(txt.exportFormat == "txt" && txt.includeVelocityInfo && !txt.includeIsoTime);
+            const auto csv = parse({"rt4sv++", "a.fits", "--format", "csv", "--aot", "all"});
+            CHECK(csv.csvSeparator() == ',');
+        });
+        test("error: unsupported or missing export values", [] {
+            for (const auto* option : {"--format", "--delimiter"}) {
+                expectInvalid({"rt4sv++", "a.fits", option});
+                expectInvalid({"rt4sv++", "a.fits", option, "--aot", "all"});
+                expectInvalid({"rt4sv++", "a.fits", option, ""});
+                expectInvalid({"rt4sv++", "a.fits", option, "invalid"});
+            }
+        });
+        test("error: incompatible metadata and delimiters", [] {
+            for (const auto* flag : {"--include-isotime", "--include-velocity-info"}) {
+                expectInvalid({"rt4sv++", "a.fits", flag, "--aov", "all"});
+                expectInvalid({"rt4sv++", "a.fits", "--format", "dat", flag, "--aot", "all"});
+            }
+            expectInvalid({"rt4sv++", "a.fits", "--delimiter", "comma", "--aot", "all"});
+            expectInvalid({"rt4sv++", "a.fits", "--format", "txt", "--delimiter", "semicolon"});
+        });
+        test("error: conflicting repeated export options", [] {
+            expectInvalid({"rt4sv++", "a.fits", "--format", "dat", "--format", "csv"});
+            expectInvalid({"rt4sv++", "a.fits", "--format", "csv", "--format", "txt"});
+            expectInvalid({"rt4sv++", "a.fits", "--format", "csv", "--delimiter", "comma", "--delimiter", "semicolon"});
+        });
         test("error: empty filename", [] {
             expectInvalid({"rt4sv++", ""});
             expectInvalid({"rt4sv++", "--input", ""});

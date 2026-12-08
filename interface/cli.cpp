@@ -61,6 +61,7 @@ CliOptions CliParser::parse(int argc, char* argv[]) const {
         }
     }
 
+    bool formatSpecified = false;
     for (int i = 1; i < argc; ++i) {
         if (argv[i] == nullptr) {
             throw std::invalid_argument(
@@ -113,6 +114,30 @@ CliOptions CliParser::parse(int argc, char* argv[]) const {
                 );
             }
 
+        } else if (arg == "--format" || arg == "--delimiter") {
+            if (i + 1 >= argc || argv[i + 1] == nullptr ||
+                isOption(argv[i + 1]) || std::string(argv[i + 1]).empty())
+                throw std::invalid_argument(arg + " requires a value");
+
+            const std::string value(argv[++i]);
+            if (arg == "--format") {
+                if (value != "dat" && value != "txt" && value != "csv")
+                    throw std::invalid_argument("Unsupported --format: " + value + " (expected dat, txt or csv)");
+                if (formatSpecified && options.exportFormat != value)
+                    throw std::invalid_argument("Conflicting repeated --format options");
+                options.exportFormat = value;
+                formatSpecified = true;
+            } else {
+                if (value != "comma" && value != "semicolon")
+                    throw std::invalid_argument("Unsupported --delimiter: " + value + " (expected comma or semicolon)");
+                if (!options.delimiter.empty() && options.delimiter != value)
+                    throw std::invalid_argument("Conflicting repeated --delimiter options");
+                options.delimiter = value;
+            }
+        } else if (arg == "--include-isotime") {
+            options.includeIsoTime = true;
+        } else if (arg == "--include-velocity-info") {
+            options.includeVelocityInfo = true;
         } else if (arg == "--aov" || arg == "--aot") {
 
             // Accept either:
@@ -178,7 +203,19 @@ CliOptions CliParser::parse(int argc, char* argv[]) const {
 }
 
 
+void CliOptions::validateExportOptions() const {
+    if (exportFormat != "dat" && exportFormat != "txt" && exportFormat != "csv")
+        throw std::invalid_argument("Unsupported --format: " + exportFormat + " (expected dat, txt or csv)");
+    if (!delimiter.empty() && delimiter != "comma" && delimiter != "semicolon")
+        throw std::invalid_argument("Unsupported --delimiter: " + delimiter + " (expected comma or semicolon)");
+    if (!delimiter.empty() && exportFormat != "csv")
+        throw std::invalid_argument("--delimiter requires --format csv");
+    if (exportFormat == "dat" && (includeIsoTime || includeVelocityInfo))
+        throw std::invalid_argument("--include-isotime and --include-velocity-info require --format txt or csv (not dat)");
+}
+
 void CliParser::validate(const CliOptions& options) {
+    options.validateExportOptions();
     if (options.hasOperations() && options.inputFiles.empty()) {
         throw std::invalid_argument("Input files are required for CLI operations");
     }
@@ -197,11 +234,17 @@ void CliParser::printHelp(const std::string& programName) {
         << "  --aov START END | all   Average over velocity (channels)\n"
         << "  --aot START END | all   Average over time (epochs)\n"
         << "  --flagged_files FILE    Flagged observations list (default: flagged_obs.dat)\n"
+        << "  --format dat|txt|csv    Scientific export format (default: dat)\n"
+        << "  --delimiter comma|semicolon  CSV separator (default: comma; CSV only)\n"
+        << "  --include-isotime       Include observation ISO timestamps where applicable\n"
+        << "  --include-velocity-info  Include native velocity/channel provenance where applicable\n"
         << "  -v, --version           Show the application version\n"
         << "  -h, --help              Show this help\n\n"
-        << "Operations are independent and may be repeated.\n\n"
+        << "Operations are independent and may be repeated. Export options apply to all operations.\n"
+        << "Optional metadata requires TXT or CSV. AOV uses local channels; AOT already includes channel/velocity.\n\n"
         << "Examples:\n"
         << "  " << programName << " observation.fits\n"
         << "  " << programName << " --input *.fits --aov 100 300\n"
-        << "  " << programName << " obs1.fits obs2.fits --aov 100 300 --aot 1 20\n";
+        << "  " << programName << " obs1.fits obs2.fits --aov 100 300 --aot 1 20\n"
+        << "  " << programName << " --input '*.fits' --aov 100 110 --format csv --delimiter semicolon --include-isotime --include-velocity-info\n";
 }

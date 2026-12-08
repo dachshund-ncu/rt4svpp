@@ -16,6 +16,15 @@ struct CliOptions {
     std::vector<Range> aovOperations;
     std::vector<Range> aotOperations;
 
+    // Batch export preferences are independent of the desktop settings.
+    std::string exportFormat = "dat";
+    std::string delimiter; // Empty means unspecified (effective CSV default: comma).
+    bool includeIsoTime = false;
+    bool includeVelocityInfo = false;
+
+    char csvSeparator() const noexcept { return delimiter == "semicolon" ? ';' : ','; }
+    void validateExportOptions() const;
+
     bool showHelp = false;
 
     bool hasOperations() const noexcept {

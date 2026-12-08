@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -130,6 +131,71 @@ void testTimeAveraging(spectral_container& data)
     expectNear(row.at(3), 4.0, "single epoch RMS");
 }
 
+void testVelocityExportMetadata(const std::filesystem::path& directory)
+{
+    auto observations = exampleObservations();
+    observations[1].mjd = observations[0].mjd;
+    observations[1].velocityKmPerSecond = {10, 12, 15};
+    observations[1].flux[StokesI].writable()[1] = std::numeric_limits<double>::quiet_NaN();
+    for (std::size_t i = 0; i < observations.size(); ++i) {
+        observations[i].intensityUnit = "Jy";
+        observations[i].absolutePath = "epoch-" + std::to_string(i + 1) + ".fits";
+    }
+    spectral_container data(observations, directory);
+    data.setExportFormat(spectral_container::ExportFormat::Csv, ';');
+    data.setIncludeVelocityInfo(true);
+    data.averageOverVelocity4Pols(1, 2, true);
+    const auto path = data.getAverOverVelFileName(1, 2);
+    const auto require = [](bool condition, const char* description) {
+        if (!condition) throw std::runtime_error(description);
+    };
+    require(std::filesystem::path(path).extension() == ".csv", "CSV extension");
+    std::ifstream stream(path);
+    std::string line;
+    std::getline(stream, line);
+    require(line.find("time_in_isoformat;MJD;year;I (Jy);I_error (Jy)") == 0, "ISO/unit column order");
+    require(line.find("native_first_channel;native_last_channel;native_channel_count;sampled_min (km/s);sampled_max (km/s);sampled_mean (km/s)") != std::string::npos,
+            "Native provenance headings");
+    for (std::size_t i = 0; i < observations.size(); ++i) {
+        require(static_cast<bool>(std::getline(stream, line)), "Missing export row");
+        std::istringstream row(line);
+        std::vector<std::string> columns;
+        std::string field;
+        while (std::getline(row, field, ';')) columns.push_back(field);
+        require(columns.size() == 26, "Unexpected AOV row width");
+        require(columns[0] == observations[i].isoTime, "Observation timestamp");
+        expectNear(std::stod(columns[1]), observations[i].mjd, "Duplicate MJD");
+        if (i == 1)
+            require(std::isnan(std::stod(columns[3])), "Missing sample must remain NaN");
+        else
+            expectNear(std::stod(columns[3]), (observations[i].flux[0][0]+observations[i].flux[0][1])/2,
+                       "Local-channel mean");
+        require(columns[11] == std::to_string(i + 1) && columns[12] == observations[i].absolutePath &&
+                columns[13] == "legacy_channels", "Stable row provenance");
+        require(columns[20] == "1" && columns[21] == "2" && columns[22] == "2", "Native channel bounds");
+        expectNear(std::stod(columns[23]), observations[i].velocityKmPerSecond[0], "Native minimum");
+        expectNear(std::stod(columns[24]), observations[i].velocityKmPerSecond[1], "Native maximum");
+        expectNear(std::stod(columns[25]), (observations[i].velocityKmPerSecond[0]+observations[i].velocityKmPerSecond[1])/2,
+                   "Native mean velocity");
+    }
+    require(!std::getline(stream, line), "Unexpected extra AOV row");
+    expectInvalid([&] { data.validateCommonGrid(1, 2); });
+
+    // Physical selection has no coverage in epoch 2, unlike CLI local channels.
+    const auto interval = data.averageVelocityInterval(0, 2);
+    require(interval.epochs[1].native.count == 0 && std::isnan(interval.epochs[1].native.mean) &&
+            std::isnan(interval.epochs[1].flux[StokesI]), "Missing physical coverage");
+    data.setExportFormat(spectral_container::ExportFormat::Text, ',');
+    data.exportVelocityAverage(interval, true);
+    const auto txtPath = data.getVelocityAverageFileName(interval);
+    require(std::filesystem::path(txtPath).extension() == ".txt", "TXT extension");
+    std::ifstream text(txtPath);
+    const std::string contents{std::istreambuf_iterator<char>(text), {}};
+    require(contents.find("# Intensity unit: Jy") != std::string::npos &&
+            contents.find("native_channel_count") != std::string::npos &&
+            contents.find("nan") != std::string::npos, "TXT missing data and units");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -151,6 +217,7 @@ int main(int argc, char** argv)
         spectral_container timeData(observations, argv[1]);
         timeData.setExportFormat(spectral_container::ExportFormat::Csv, ',');
         testTimeAveraging(timeData);
+        testVelocityExportMetadata(argv[1]);
 
         expectNear(spectral_analysis::peakMean(data.observation(0), 1, 3).flux[StokesI],
                    32.0 / 3.0, "three-channel peak mean");

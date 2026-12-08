@@ -135,7 +135,7 @@ session** returns to the previous view with its in-memory data and edits.
 Opening a recent session reads from disk and prompts before discarding pending
 spectrum edits. A failed opening leaves the active dataset available to resume.
 
-Use **Advanced → Export settings…** to choose fixed-width text (`.txt`) or CSV (`.csv`) with a comma or semicolon delimiter. **Include ISO time** adds a timestamp column to velocity averages, extracted light curves, integrated flux, and dynamic spectrum exports. The application saves these settings. New GUI configurations default to fixed-width text. Headless averaging writes fixed-width `.dat` files.
+Use **Advanced → Export settings…** to choose fixed-width text (`.txt`) or CSV (`.csv`) with a comma or semicolon delimiter. **Include ISO time** adds a timestamp column to velocity averages, extracted light curves, integrated flux, and dynamic spectrum exports. The application saves these settings. New GUI configurations default to fixed-width text. Headless averaging defaults to historical fixed-width `.dat` files and accepts explicit TXT/CSV export options independently of GUI preferences.
 
 Open **Help → Shortcuts** for keyboard shortcuts or **Help → About** for the application version.
 
@@ -163,6 +163,10 @@ rt4sv++ --input FILE [FILE ...] [OPTIONS]
 | `--aot START END` | Average over a specified range of observation epochs |
 | `--aot all` | Generate an average spectrum using all loaded epochs |
 | `--flagged_files FILE` | Use a custom file containing flagged observations |
+| `--format dat\|txt\|csv` | Scientific export format (default: `dat`) |
+| `--delimiter comma\|semicolon` | CSV separator (default: comma; CSV only) |
+| `--include-isotime` | Include observation ISO timestamps where applicable (TXT/CSV only) |
+| `--include-velocity-info` | Include native channel and velocity provenance where applicable (TXT/CSV only) |
 | `-h`, `--help` | Display command-line help |
 | `-v`, `--version` | Display the application version |
 
@@ -210,6 +214,25 @@ rt4sv++ --input observations/*.fits \
 ```
 
 Processing operations are independent. All AOV operations are performed before AOT operations.
+
+**Choose a scientific export format and metadata:**
+
+```bash
+rt4sv++ --input '*.fits' --aov 100 110 --format csv
+
+rt4sv++ --input '*.fits' --aov 100 110 \
+  --format csv --delimiter semicolon --include-isotime --include-velocity-info
+
+rt4sv++ --input '*.fits' --aot all --format txt
+
+rt4sv++ --input '*.fits' --aov 100 110 --aot all --format csv
+```
+
+The options apply to every requested operation regardless of argument order. TXT and CSV use the same exporters as the desktop application; filenames retain their existing stem with the selected extension. Omitting these options (or using `--format dat`) preserves legacy DAT output. Optional metadata requires TXT or CSV; an explicit delimiter requires CSV.
+
+CLI AOV always uses inclusive local channel numbers, including on heterogeneous native grids. Optional AOV metadata includes each observation's ISO timestamp and actual sampled native channels/velocities. AOT already exports channel and velocity coordinates; an averaged spectrum has no single observation timestamp, so the metadata flags do not append per-epoch columns to it. Its fixed-width header retains the existing MJD and ISO time range.
+
+Export options are independent of saved desktop preferences. Recent sessions retain their batch export configuration, and restoring one reruns those exports without changing the desktop's own export settings. Older sessions default to DAT.
 
 ### Observation lists
 
