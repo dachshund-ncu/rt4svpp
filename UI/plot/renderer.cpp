@@ -9,6 +9,7 @@
 #include <QOpenGLPaintDevice>
 #include <QPointer>
 #include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QOpenGLFunctions_3_3_Core>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QOpenGLShaderProgram>
@@ -20,6 +21,7 @@
 #include <cmath>
 #include <limits>
 #include <list>
+#include <deque>
 #include <set>
 #include <map>
 #include <stdexcept>
@@ -148,6 +150,34 @@ struct ResourceManager::Impl {
     Budgets budget;
     QThread* thread;
     ResourceCounters stats;
+    std::vector<RenderHost*> hosts;
+    std::optional<BackendChoice> choice;
+    bool profiling=false, checkQueued=false, workspaceReady=false, workspaceFailed=false;
+    Id profilingEpoch=0;
+    QObject timerContext;
+    QElapsedTimer workspace;
+    std::deque<double> latency;
+    Capabilities lastGpu;
+    std::map<QString,std::uint64_t> fallbackReasons;
+    std::uint64_t fallbackEvents=0,fallbackFrames=0,unavailableFrames=0,redrawRequests=0,coalescedRequests=0;
+    void fallback(const QString& reason){
+        ++fallbackEvents;
+        auto key=reason.isEmpty()?QString("Unspecified"):reason;
+        if(fallbackReasons.size()>=32&&!fallbackReasons.count(key))key="Other";
+        ++fallbackReasons[key];
+    }
+    void beginWorkspace(){if(profiling&&!workspace.isValid()){workspace.start();workspaceReady=false;workspaceFailed=false;}}
+    void checkWorkspace(){
+        if(!profiling||!workspace.isValid()||checkQueued)return;
+        checkQueued=true;
+        QTimer::singleShot(0,&timerContext,[this]{
+            checkQueued=false;
+            if(!profiling||!workspace.isValid())return;
+            for(auto* h:hosts)if(h->isVisible()&&h->hasPendingFrame())return;
+            if(workspaceReady&&!workspaceFailed){if(latency.size()==256)latency.pop_front();latency.push_back(elapsed(workspace));}
+            workspace.invalidate();
+        });
+    }
     double uploadMs=0;
     std::unordered_map<QOpenGLContextGroup*,Group> groups;
     std::unordered_map<Id,SurfaceAccount> surfaces;
@@ -279,7 +309,7 @@ struct ResourceManager::Impl {
     }
 };
 ResourceManager::ResourceManager(Budgets b):impl_(std::make_unique<Impl>(b)){}
-ResourceManager::~ResourceManager(){Q_ASSERT(impl_->groups.empty()&&impl_->surfaces.empty());}
+ResourceManager::~ResourceManager(){Q_ASSERT(impl_->groups.empty()&&impl_->surfaces.empty()&&impl_->hosts.empty());}
 const Budgets& ResourceManager::budgets()const{impl_->requireThread();return impl_->budget;}
 ResourceCounters ResourceManager::counters()const{impl_->requireThread();impl_->recount();return impl_->stats;}
 void ResourceManager::setBudgets(Budgets b){b.validate();if(!impl_->groups.empty()||!impl_->surfaces.empty())throw std::logic_error("Change renderer budget before creating surfaces");impl_->budget=b;}
@@ -385,14 +415,24 @@ struct RenderHost::Impl {
     std::function<std::vector<AxisDecoration>(const Viewport&)> axisDecorations;
     QSize minimumHint,preferredHint;
     FrameMetrics last;Capabilities caps;Viewport vp;AxisLayout axes;std::function<Viewport(QSize,double)> viewportLayout;
-    QElapsedTimer request;double initMs=0,swapMs=-1;std::uint64_t swaps=0;
+    QElapsedTimer request,preparation;double preparedMs=0;int preparationDepth=0;double initMs=0,swapMs=-1;std::uint64_t swaps=0;
     std::vector<GpuTiming> timings;bool scheduled=false,drag=false;
+    QString diagnosticName,fallbackReason;
+    ActualBackend actual=ActualBackend::Awaiting;
+    GpuTiming gpuTiming{0,-1};
+    double readyLatencyMs=-1;bool requestedFrame=false;
+    std::uint64_t frames=0,fallbackFrames=0,unavailableFrames=0,redrawRequests=0,coalescedRequests=0;
+    void setActual(ActualBackend next,const QString& reason={}){
+        if((next==ActualBackend::CPUFallback||next==ActualBackend::TemporarySoftware)
+            &&(actual!=next||fallbackReason!=reason))manager.impl_->fallback(reason);
+        actual=next;fallbackReason=reason;
+    }
     QPointF previous,boxStart;bool selecting=false;QRubberBand* rubber=nullptr;
     Impl(RenderHost&h,Scene&s,ResourceManager&m,BackendChoice b):host(h),scene(s),manager(m),choice(b){}
-    void start(){scheduled=false;if(scene.source){
+    void start(){requestedFrame=scheduled||last.pending;scheduled=false;if(scene.source){
         scene.interaction.refresh(*scene.source,scene.pol,scene.normalized);
         for(auto& trace:scene.traces)if(!trace.generation){trace.generation=scene.source->generation();trace.owner=scene.source->revisions()->owner;}
-        }else scene.interaction.reset();last={};last.frame=nextIdentity();
+        }else scene.interaction.reset();last={};last.frame=nextIdentity();last.preparationMs=preparedMs;preparedMs=0;
         if(mapping){
             scene.palette=mapping->palette();scene.logColor=mapping->logarithmic();
             if(automaticPending){
@@ -406,7 +446,22 @@ struct RenderHost::Impl {
         if(axisDecorations){axes={};axes.decorations=axisDecorations(vp);}
         else axes=prepareAxes(scene,vp,child->font());
         last.layoutMs=elapsed(t);}
-    void finish(){last.changedMs=request.isValid()?elapsed(request):last.cpuMs;last.complete=!last.pending;if(host.frameCompleted)host.frameCompleted(last);}
+    void finish(){
+        last.changedMs=request.isValid()?elapsed(request):last.cpuMs;last.complete=!last.pending;
+        readyLatencyMs=requestedFrame&&last.complete&&last.usable?last.changedMs:-1;
+        ++frames;
+        if(!last.usable)setActual(ActualBackend::Unavailable,last.reason);
+        else if(last.gpu)setActual(ActualBackend::GPU);
+        else if(qobject_cast<QOpenGLWidget*>(child))setActual(ActualBackend::TemporarySoftware,last.reason);
+        else if(choice!=BackendChoice::Software)setActual(ActualBackend::CPUFallback,caps.reason);
+        else setActual(ActualBackend::CPU);
+        auto& m=*manager.impl_;
+        if(actual==ActualBackend::TemporarySoftware||actual==ActualBackend::CPUFallback){++fallbackFrames;++m.fallbackFrames;}
+        if(actual==ActualBackend::Unavailable){++unavailableFrames;++m.unavailableFrames;}
+        if(m.profiling&&host.isVisible()&&last.complete){m.workspaceReady|=last.usable;m.workspaceFailed|=!last.usable;}
+        m.checkWorkspace();
+        if(host.frameCompleted)host.frameCompleted(last);
+    }
 };
 class SoftwareCanvas final:public QWidget{
     RenderHost& h_;
@@ -435,7 +490,7 @@ class GLCanvas final:public QOpenGLWidget{
     GLuint vao_=0,instance_=0,mapping_=0,palette_=0,dashPhase_=0,activeQuery_=0;
     std::unique_ptr<QOpenGLShaderProgram> map_,line_;
     bool attached_=false,ready_=false;
-    struct Query {GLuint name;Id frame;};
+    struct Query {GLuint name;Id frame,epoch;};
     std::vector<Query> queries_;
     QMetaObject::Connection destroyConnection_;
     SurfaceAccount surface_;
@@ -473,7 +528,7 @@ class GLCanvas final:public QOpenGLWidget{
         }else{if(attached_)cache().abandon(group_);map_.reset();line_.reset();}
         cache().releaseSurface(state().id);surface_={};pendingRaster_={};queries_.clear();vao_=instance_=mapping_=palette_=dashPhase_=0;dashKey_.reset();dashTextureRows_=0;mappingSize_={};mapGeometry_={};geometryKey_={};geometryRangeBytes_=0;mappingTextureValid_=false;paletteIndex_=-1;group_=nullptr;attached_=ready_=false;gl_=nullptr;
     }
-    void fail(QString reason){state().caps.reason=reason;ready_=false;QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self,reason]{if(self&&self->h_.canvas()==self)self->h_.forceSoftware(reason);});}
+    void fail(QString reason){state().caps.reason=reason;if(!state().caps.version.isEmpty())cache().lastGpu=state().caps;ready_=false;QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self,reason]{if(self&&self->h_.canvas()==self)self->h_.forceSoftware(reason);});}
     bool program(std::unique_ptr<QOpenGLShaderProgram>&p,const char*v,const char*f){
         p=std::make_unique<QOpenGLShaderProgram>();
         return p->addShaderFromSourceCode(QOpenGLShader::Vertex,h_.forceShaderFailure?"invalid shader":v)&&p->addShaderFromSourceCode(QOpenGLShader::Fragment,f)&&p->link();
@@ -517,10 +572,13 @@ class GLCanvas final:public QOpenGLWidget{
     void pollQueries(){
         for(auto it=queries_.begin();it!=queries_.end();){GLint available=0;gl_->glGetQueryObjectiv(it->name,GL_QUERY_RESULT_AVAILABLE,&available);if(!available){++it;continue;}
             GLuint64 ns=0;gl_->glGetQueryObjectui64v(it->name,GL_QUERY_RESULT,&ns);
-            if(state().timings.size()<4096)state().timings.push_back({it->frame,ns/1e6});
+            if(cache().profiling&&it->epoch==cache().profilingEpoch){
+                state().gpuTiming={it->frame,ns/1e6};
+                if(state().timings.size()<4096)state().timings.push_back(state().gpuTiming);
+            }
             gl_->glDeleteQueries(1,&it->name);it=queries_.erase(it);}
     }
-    void beginTimer(){if(queries_.size()<16){gl_->glGenQueries(1,&activeQuery_);if(activeQuery_)gl_->glBeginQuery(GL_TIME_ELAPSED,activeQuery_);}}
+    void beginTimer(){if(cache().profiling&&queries_.size()<16){gl_->glGenQueries(1,&activeQuery_);if(activeQuery_)gl_->glBeginQuery(GL_TIME_ELAPSED,activeQuery_);}}
     void drawMap(const Scene&s,const Viewport&v,Range range,Group&g,std::size_t&uploaded){
         auto&d=*s.source;const int w=v.physicalPlot.width(),height=v.physicalPlot.height();if(!w||!height)return;
         if(height>state().caps.maxTexture)throw Unavailable("Viewport lookup exceeds GL texture limit");
@@ -749,13 +807,18 @@ public:
 protected:
     void initializeGL()override{
         QElapsedTimer t;t.start();auto&i=state();auto*c=context();i.caps={};
+        // Probe the actual context even if it cannot run our 3.3 shaders.
+        auto* functions=c->functions();functions->initializeOpenGLFunctions();
+        auto str=[&](GLenum key){return QString::fromLatin1(reinterpret_cast<const char*>(functions->glGetString(key)));};
+        auto f=c->format();i.caps.major=f.majorVersion();i.caps.minor=f.minorVersion();i.caps.swapInterval=f.swapInterval();i.caps.vendor=str(GL_VENDOR);i.caps.renderer=str(GL_RENDERER);i.caps.version=str(GL_VERSION);
+        if(f.majorVersion()>=2)i.caps.glsl=str(GL_SHADING_LANGUAGE_VERSION);
+        functions->glGetIntegerv(GL_MAX_TEXTURE_SIZE,&i.caps.maxTexture);
+        if(f.majorVersion()>=3)functions->glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&i.caps.maxArrayLayers);
+        cache().lastGpu=i.caps;
         gl_=QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(c);
         if(!gl_||c->isOpenGLES()||!gl_->initializeOpenGLFunctions()){fail("OpenGL 3.3 core unavailable");return;}
-        auto str=[&](GLenum key){return QString::fromLatin1(reinterpret_cast<const char*>(gl_->glGetString(key)));};
-        auto f=c->format();i.caps.major=f.majorVersion();i.caps.minor=f.minorVersion();i.caps.swapInterval=f.swapInterval();i.caps.vendor=str(GL_VENDOR);i.caps.renderer=str(GL_RENDERER);i.caps.version=str(GL_VERSION);i.caps.glsl=str(GL_SHADING_LANGUAGE_VERSION);
-        gl_->glGetIntegerv(GL_MAX_TEXTURE_SIZE,&i.caps.maxTexture);gl_->glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&i.caps.maxArrayLayers);
         if(i.caps.maxTexture<slotWidth){fail("Texture limit insufficient");return;}
-        i.caps.supported=true;i.caps.timerQueries=true;
+        i.caps.supported=true;i.caps.timerQueries=true;cache().lastGpu=i.caps;
         if(!program(map_,mapVert,mapFrag)||!program(line_,lineVert,lineFrag)){i.initMs=elapsed(t);fail("Shader compilation/link failed");return;}
         group_=c->shareGroup();cache().attach(group_);attached_=true;
         gl_->glGenVertexArrays(1,&vao_);gl_->glGenBuffers(1,&instance_);gl_->glGenTextures(1,&mapping_);gl_->glGenTextures(1,&palette_);gl_->glGenTextures(1,&dashPhase_);
@@ -781,7 +844,7 @@ protected:
             i.last.gpu=true;
         }catch(const Pending&){i.last.pending=true;i.last.reason="Incremental upload";}catch(const Unavailable&e){i.last.reason=e.what();}catch(const std::bad_alloc&){i.last.reason="CPU staging allocation failed";}
         i.last.uploadMs=cache().uploadMs;
-        if(activeQuery_){gl_->glEndQuery(GL_TIME_ELAPSED);if(i.last.gpu)queries_.push_back({activeQuery_,i.last.frame});else gl_->glDeleteQueries(1,&activeQuery_);activeQuery_=0;}
+        if(activeQuery_){gl_->glEndQuery(GL_TIME_ELAPSED);if(i.last.gpu)queries_.push_back({activeQuery_,i.last.frame,cache().profilingEpoch});else gl_->glDeleteQueries(1,&activeQuery_);activeQuery_=0;}
         gl_->glDisable(GL_SCISSOR_TEST);gl_->glBindVertexArray(0);gl_->glBindBuffer(GL_ARRAY_BUFFER,0);gl_->glActiveTexture(GL_TEXTURE0);
         cache().finish(*gl_,g);
         // The data pass uses a sub-viewport. Qt's GL paint engine must
@@ -807,9 +870,9 @@ protected:
 };
 
 RenderHost::RenderHost(Scene&s,ResourceManager&m,BackendChoice b,QWidget*parent):QWidget(parent),impl_(std::make_unique<Impl>(*this,s,m,b)){
-    impl_->layout=new QVBoxLayout(this);impl_->layout->setContentsMargins(0,0,0,0);recreate(b);
+    impl_->layout=new QVBoxLayout(this);impl_->layout->setContentsMargins(0,0,0,0);m.impl_->hosts.push_back(this);recreate(m.impl_->choice.value_or(b));
 }
-RenderHost::~RenderHost(){if(impl_->child)impl_->child->removeEventFilter(this);delete impl_->child;impl_->child=nullptr;}
+RenderHost::~RenderHost(){auto& m=*impl_->manager.impl_;m.hosts.erase(std::remove(m.hosts.begin(),m.hosts.end(),this),m.hosts.end());m.checkWorkspace();if(impl_->child)impl_->child->removeEventFilter(this);delete impl_->child;impl_->child=nullptr;}
 QSize RenderHost::minimumSizeHint() const{return impl_->minimumHint.isValid()?impl_->minimumHint:QWidget::minimumSizeHint();}
 QSize RenderHost::sizeHint() const{return impl_->preferredHint.isValid()?impl_->preferredHint:QWidget::sizeHint();}
 void RenderHost::setLayoutHints(QSize minimum,QSize preferred){
@@ -817,11 +880,12 @@ void RenderHost::setLayoutHints(QSize minimum,QSize preferred){
     i.minimumHint=minimum;i.preferredHint=preferred;updateGeometry();
 }
 void RenderHost::recreate(BackendChoice b){
-    auto&i=*impl_;if(i.child){i.rubber=nullptr;i.child->removeEventFilter(this);delete i.child;i.child=nullptr;}
-    i.choice=b;i.caps={};i.scheduled=false;
+    auto&i=*impl_;if(i.child){QEvent cancel(QEvent::UngrabMouse);if(inputHandler)inputHandler(i.child,&cancel);i.drag=i.selecting=false;i.rubber=nullptr;i.child->removeEventFilter(this);delete i.child;i.child=nullptr;}
+    i.choice=b;i.caps={};i.last={};i.scheduled=false;i.actual=ActualBackend::Awaiting;i.fallbackReason.clear();i.gpuTiming={0,-1};i.readyLatencyMs=-1;
     // Offscreen/minimal are deterministic CPU fallback; no private QPA calls.
     if(b==BackendChoice::Software||QApplication::platformName()=="offscreen"||QApplication::platformName()=="minimal"){
         i.child=new SoftwareCanvas(*this);i.caps.reason=b==BackendChoice::Software?"software requested":"No native GL surface on this QPA";
+        i.setActual(b==BackendChoice::Software?ActualBackend::CPU:ActualBackend::CPUFallback,i.caps.reason);
     }else{
         auto*gl=new GLCanvas(*this);i.child=gl;
         connect(gl,&QOpenGLWidget::frameSwapped,this,[this]{auto&i=*impl_;++i.swaps;i.swapMs=i.request.isValid()?elapsed(i.request):-1;i.last.swapMs=i.swapMs;if(swapped)swapped();});
@@ -837,7 +901,11 @@ void RenderHost::releaseHiddenSurface(){
         if(gl->isValid())recreate(i.choice);
     }else i.manager.impl_->releaseSurface(i.id);
 }
-void RenderHost::forceSoftware(QString reason){auto caps=impl_->caps;recreate(BackendChoice::Software);impl_->caps=caps;impl_->caps.reason=std::move(reason);}
+void RenderHost::forceSoftware(QString reason){
+    auto caps=impl_->caps;auto requested=impl_->choice;
+    recreate(BackendChoice::Software);impl_->choice=requested;impl_->caps=caps;impl_->caps.reason=std::move(reason);
+    impl_->setActual(ActualBackend::CPUFallback,impl_->caps.reason);
+}
 void RenderHost::setViewportLayout(std::function<Viewport(QSize,double)> policy){impl_->viewportLayout=std::move(policy);requestFrame();}
 void RenderHost::setAxisDecorations(std::function<std::vector<AxisDecoration>(const Viewport&)> policy){impl_->axisDecorations=std::move(policy);requestFrame();}
 void RenderHost::bindColorMapping(ColorMapping* mapping){
@@ -846,7 +914,64 @@ void RenderHost::bindColorMapping(ColorMapping* mapping){
     requestFrame();
 }
 void RenderHost::requestAutomaticColorRange(){impl_->automaticPending=true;requestFrame();}
-void RenderHost::requestFrame(){auto&i=*impl_;if(!i.scheduled){i.request.start();i.scheduled=true;}if(i.child&&isVisible())i.child->update();}
+void RenderHost::beginPreparation(){
+    auto&i=*impl_;auto&m=*i.manager.impl_;
+    if(!m.profiling)return;
+    if(i.preparationDepth++==0){i.preparation.start();if(isVisible())m.beginWorkspace();}
+}
+void RenderHost::endPreparation(){
+    auto&i=*impl_;if(i.preparationDepth>0&&--i.preparationDepth==0)i.preparedMs+=elapsed(i.preparation);
+}
+void RenderHost::requestFrame(){
+    auto&i=*impl_;auto&m=*i.manager.impl_;
+    ++i.redrawRequests;++m.redrawRequests;
+    if(i.scheduled){++i.coalescedRequests;++m.coalescedRequests;}
+    else{if(!i.last.pending)i.request.start();i.scheduled=true;}
+    if(i.child&&isVisible()){m.beginWorkspace();i.child->update();}
+}
+void RenderHost::setDiagnosticName(QString name){impl_->diagnosticName=std::move(name);}
+PlotDiagnostics RenderHost::diagnostics()const{
+    const auto&i=*impl_;
+    const bool upload=i.last.pending&&i.last.reason=="Incremental upload";
+    return {i.id,i.diagnosticName.isEmpty()?objectName():i.diagnosticName,i.fallbackReason,isVisible(),i.scheduled,upload,i.last.pending&&!upload,
+        i.choice,i.actual,i.caps,i.last,i.gpuTiming,i.readyLatencyMs,i.frames,i.fallbackFrames,i.unavailableFrames,i.redrawRequests,i.coalescedRequests};
+}
+bool RenderHost::hasPendingFrame()const{return impl_->scheduled||impl_->last.pending;}
+void ResourceManager::setBackendChoice(BackendChoice b){
+    impl_->requireThread();const bool initial=!impl_->choice;impl_->choice=b;
+    std::vector<QPointer<RenderHost>> targets;targets.reserve(impl_->hosts.size());
+    for(auto* h:impl_->hosts)targets.emplace_back(h);
+    for(auto& h:targets)if(h&&(!initial||h->impl_->choice!=b))h->recreate(b);
+}
+bool ResourceManager::detailedProfiling()const{return impl_->profiling;}
+void ResourceManager::setDetailedProfiling(bool enabled){
+    impl_->requireThread();if(impl_->profiling==enabled)return;
+    impl_->profiling=enabled;++impl_->profilingEpoch;impl_->workspace.invalidate();
+    for(auto* h:impl_->hosts){h->impl_->timings.clear();h->impl_->gpuTiming={0,-1};}
+}
+std::vector<PlotDiagnostics> ResourceManager::plotDiagnostics()const{
+    impl_->requireThread();std::vector<PlotDiagnostics> out;out.reserve(impl_->hosts.size());
+    for(auto* h:impl_->hosts)out.push_back(h->diagnostics());
+    return out;
+}
+DiagnosticsSnapshot ResourceManager::diagnostics()const{
+    auto&m=*impl_;m.requireThread();DiagnosticsSnapshot out;
+    out.budgets=m.budget;out.resources=counters();out.lastGpu=m.lastGpu;out.detailedProfiling=m.profiling;
+    out.fallbackReasons=m.fallbackReasons;out.fallbackEvents=m.fallbackEvents;out.fallbackFrames=m.fallbackFrames;out.unavailableFrames=m.unavailableFrames;
+    out.redrawRequests=m.redrawRequests;out.coalescedRequests=m.coalescedRequests;
+    out.plots=plotDiagnostics();
+    out.workspaceLatencyMs.assign(m.latency.begin(),m.latency.end());auto sorted=out.workspaceLatencyMs;
+    std::sort(sorted.begin(),sorted.end());auto percentile=[&](double q){return sorted.empty()?-1.:sorted[std::size_t(std::ceil(q*sorted.size()))-1];};
+    out.p50=percentile(.50);out.p95=percentile(.95);out.p99=percentile(.99);return out;
+}
+void ResourceManager::resetStatistics(){
+    auto&m=*impl_;m.requireThread();auto&s=m.stats;
+    s.sampleUploads=s.sampleBytes=s.axisUploads=s.axisBytes=s.otherBytes=s.hits=s.misses=s.evictions=s.retired=0;
+    s.peakOwnedBytes=s.cacheBytes+s.surfaceBytes+s.stagingBytes;s.peakStagingBytes=s.stagingBytes;
+    m.fallbackReasons.clear();m.fallbackEvents=m.fallbackFrames=m.unavailableFrames=m.redrawRequests=m.coalescedRequests=0;
+    m.latency.clear();m.workspace.invalidate();++m.profilingEpoch;
+    for(auto*h:m.hosts){auto&i=*h->impl_;i.frames=i.fallbackFrames=i.unavailableFrames=i.redrawRequests=i.coalescedRequests=0;i.timings.clear();i.gpuTiming={0,-1};i.readyLatencyMs=-1;i.preparedMs=0;}
+}
 const FrameMetrics&RenderHost::lastFrame()const{return impl_->last;}
 ResourceCounters RenderHost::resourceCounters()const{return impl_->manager.counters();}
 const Capabilities&RenderHost::capabilities()const{return impl_->caps;}
@@ -869,6 +994,7 @@ bool RenderHost::eventFilter(QObject*o,QEvent*e){
         }
         return false;
     }
+    if(e->type()==QEvent::Hide)i.manager.impl_->checkWorkspace();
     if(inputHandler)return inputHandler(i.child,e);
     if(e->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(e)->key()==Qt::Key_Escape){i.selecting=i.drag=false;i.rubber->hide();return true;}
     if(e->type()==QEvent::Hide||e->type()==QEvent::UngrabMouse){i.selecting=i.drag=false;i.rubber->hide();}

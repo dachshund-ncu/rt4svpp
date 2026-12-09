@@ -172,6 +172,7 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     detailLayout->addStretch();split->addWidget(controlTabs);
     auto* plots=new QSplitter(Qt::Vertical,split);plots->setObjectName("analysisSplitter");split->addWidget(plots);split->setStretchFactor(1,1);split->setSizes({320,900});
     periodogram=new LightCurvePlot(plots,resources,nullptr,applicationPlotBackend());spectralWindow=new LightCurvePlot(plots,resources,nullptr,applicationPlotBackend());phasePlot=new LightCurvePlot(plots,resources,nullptr,applicationPlotBackend());
+    periodogram->host()->setDiagnosticName(tr("Periodogram (analysis %1)").arg(number));spectralWindow->host()->setDiagnosticName(tr("Spectral window (analysis %1)").arg(number));phasePlot->host()->setDiagnosticName(tr("Phase-folded light curve (analysis %1)").arg(number));
     setupPlot(periodogram,tr("Period (days)"),tr("GLS power"));
     periodogram->setAccessibleName(tr("Periodogram — standard GLS power"));
     setupPlot(spectralWindow,tr("Period (days)"),tr("Window"));

@@ -8,6 +8,7 @@ Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceM
 {
     RmsVsTime=new rt4plot::Chart(RmsVsTime_w,resources,nullptr,applicationPlotBackend());tsysVsTime=new rt4plot::Chart(tsysVsTime_w,resources,nullptr,applicationPlotBackend());intVsTime=new rt4plot::Chart(intVsTime_w,resources,nullptr,applicationPlotBackend());
     spectrumOnPopupWindow=new rt4plot::Chart(spectrumOnPopupWindow_w,resources,nullptr,applicationPlotBackend());
+    RmsVsTime->host()->setDiagnosticName(tr("RMS"));tsysVsTime->host()->setDiagnosticName(tr("Tsys"));intVsTime->host()->setDiagnosticName(tr("Integrated flux"));spectrumOnPopupWindow->host()->setDiagnosticName(tr("Diagnostic spectrum"));
     RmsXAxisLine=new rt4plot::LineAnnotation(RmsVsTime);RmsYAxisLine=new rt4plot::LineAnnotation(RmsVsTime);rmsCshLabel=new rt4plot::TextAnnotationItem(RmsVsTime);
     tsysXAxisLine=new rt4plot::LineAnnotation(tsysVsTime);tsysYAxisLine=new rt4plot::LineAnnotation(tsysVsTime);tsysCshLabel=new rt4plot::TextAnnotationItem(tsysVsTime);
     tintXAxisLine=new rt4plot::LineAnnotation(intVsTime);tintYAxisLine=new rt4plot::LineAnnotation(intVsTime);tintCshLabel=new rt4plot::TextAnnotationItem(intVsTime);

@@ -143,6 +143,154 @@ private slots:
         settings.setValue("Updates/automatic", false);
     }
 
+    void renderingBackendDiagnostics()
+    {
+        using namespace rt4plot;
+        QTemporaryDir root;QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("early.fits"));
+        copyFixture(nextFixture,root.filePath("next.fits"));
+        QSettings("NCU","RT4SV++").setValue("Rendering/backend","cpu");
+        {
+            body window;window.resize(1360,850);window.show();
+            auto* selector=window.findChild<QComboBox*>("renderingBackendSelector");QVERIFY(selector);
+            auto* status=window.findChild<QToolButton*>("renderingStatus");QVERIFY(status);
+            QCOMPARE(selector->currentIndex(),2);
+            emit window.findChild<WelcomeWidget*>()->sessionRequested(definition(root.path(),InputType::Files,{"early.fits","next.fits"}));
+            auto* view=window.dynspecWidget;auto* host=view->renderHost();auto& manager=view->heatMapPlot->resources();
+            QTRY_VERIFY(host->lastFrame().complete&&host->lastFrame().usable);
+            view->setMapPressed(1,1000);view->choosePolLHC();
+            const auto generation=view->nativeView().generation();
+            const auto sample=view->nativeView().sample(1,1000,view->selectedPolarization(),view->normalizationB),velocity=view->requestedVelocity();
+            auto* plot=view->heatMapPlot;
+            const auto frameBefore=host->lastFrame().frame;
+            const auto axis=plot->yAxis->range();
+            plot->yAxis->setRange(axis.lower+axis.span()*.1,axis.upper-axis.span()*.1);plot->replot();
+            QTRY_VERIFY(host->lastFrame().frame!=frameBefore&&host->lastFrame().complete);
+            QTRY_COMPARE(host->lastFrame().colorRange,view->colorMapping().range());
+            view->colorMapping().setRange({.5,4.5});
+            const auto x=plot->xAxis->range(),y=plot->yAxis->range(),color=view->colorMapping().range();
+            const auto selection=plot->scene().interaction.selection;QVERIFY(selection);
+            auto checkState=[&]{
+                QCOMPARE(view->nativeView().generation(),generation);QCOMPARE(view->nativeView().sample(1,1000,view->selectedPolarization(),view->normalizationB),sample);
+                QCOMPARE(view->requestedVelocity(),velocity);QCOMPARE(view->selectedPolarization(),Lhc);
+                QVERIFY(plot->scene().interaction.selection);QCOMPARE(plot->scene().interaction.selection->epoch,selection->epoch);QCOMPARE(plot->scene().interaction.selection->channel,selection->channel);
+                QCOMPARE(plot->xAxis->range(),x);QCOMPARE(plot->yAxis->range(),y);QCOMPARE(view->colorMapping().range(),color);
+            };
+            QVERIFY(!manager.detailedProfiling());
+            selector->setCurrentIndex(1);QTRY_VERIFY(host->lastFrame().complete&&host->lastFrame().usable);
+            QCOMPARE(host->diagnostics().requested,BackendChoice::OpenGL);
+            const bool native=QApplication::platformName()!="offscreen"&&QApplication::platformName()!="minimal";
+            if(native){
+                QTRY_COMPARE_WITH_TIMEOUT(host->diagnostics().actual,ActualBackend::GPU,10000);
+                QVERIFY(!manager.diagnostics().lastGpu.vendor.isEmpty());
+                QVERIFY(manager.counters().cacheBytes>0);
+                manager.setDetailedProfiling(true);
+                for(int i=0;i<8&&host->diagnostics().gpuTiming.ms<0;++i){host->requestFrame();QTest::qWait(40);}
+                QVERIFY(host->diagnostics().gpuTiming.ms>=0);
+                const auto retained=manager.counters().cacheBytes;
+                manager.resetStatistics();QCOMPARE(manager.counters().cacheBytes,retained);
+                QVERIFY(host->diagnostics().gpuTiming.ms<0);
+                manager.setDetailedProfiling(false);
+                manager.resetStatistics();
+                host->forceAllocationFailure=true;host->requestFrame();
+                QTRY_COMPARE(host->diagnostics().actual,ActualBackend::TemporarySoftware);
+                QVERIFY(host->diagnostics().reason.contains("Forced GPU allocation failure"));
+                QTRY_COMPARE(status->text(),QString("Actual: Mixed"));
+                QVERIFY(status->toolTip().contains("Temporary CPU fallback"));
+                host->forceAllocationFailure=false;host->requestFrame();
+                QTRY_COMPARE(host->diagnostics().actual,ActualBackend::GPU);
+            }else{
+                QCOMPARE(host->diagnostics().actual,ActualBackend::CPUFallback);
+                QVERIFY(host->diagnostics().reason.contains("QPA"));
+                QTRY_COMPARE(status->text(),QString("Actual: CPU fallback"));
+            }
+            checkState();
+            const QString permanentReason=native?"Shader compilation/link failed":"test persistent fallback";
+            if(native){host->forceShaderFailure=true;host->recreate(BackendChoice::OpenGL);}
+            else host->forceSoftware(permanentReason);
+            QTRY_COMPARE(host->diagnostics().actual,ActualBackend::CPUFallback);
+            host->forceShaderFailure=false;
+            QCOMPARE(host->diagnostics().requested,BackendChoice::OpenGL);
+            QCOMPARE(host->diagnostics().reason,permanentReason);
+            QVERIFY(manager.diagnostics().fallbackReasons.count(permanentReason));
+            if(native){
+                manager.setBackendChoice(BackendChoice::OpenGL); // explicit retry without changing preference
+                QTRY_COMPARE(host->diagnostics().actual,ActualBackend::GPU);
+                checkState();
+            }
+            selector->setCurrentIndex(2);
+            QTRY_COMPARE(host->diagnostics().actual,ActualBackend::CPU);
+            QTRY_VERIFY(host->lastFrame().complete);
+            QTRY_COMPARE(status->text(),QString("Actual: CPU"));
+            checkState();
+            QCOMPARE(manager.counters().cacheBytes,std::size_t(0));
+            QCOMPARE(manager.counters().groups,std::size_t(0));
+            QVERIFY(manager.diagnostics().workspaceLatencyMs.empty());
+            status->click();
+            auto* dialog=window.findChild<QDialog*>("renderingDiagnosticsDialog");QVERIFY(dialog&&dialog->isVisible());
+            auto* profiling=dialog->findChild<QCheckBox*>("renderingProfiling");QVERIFY(profiling);profiling->setChecked(true);
+            host->requestFrame();QTRY_VERIFY(!manager.diagnostics().workspaceLatencyMs.empty());
+            const auto measured=manager.diagnostics();QVERIFY(measured.p50>=0&&measured.p95>=measured.p50&&measured.p99>=measured.p95);
+            auto* reset=dialog->findChild<QPushButton*>("resetRenderingStatistics");QVERIFY(reset);
+            const auto owned=manager.counters().surfaceBytes;reset->click();
+            QCOMPARE(manager.counters().surfaceBytes,owned);QCOMPARE(manager.diagnostics().redrawRequests,std::uint64_t(0));
+            QVERIFY(manager.diagnostics().workspaceLatencyMs.empty());
+            auto* exp=dialog->findChild<QPushButton*>("exportRenderingDiagnostics");QVERIFY(exp);
+            const QString jsonPath=root.filePath("diagnostics.json");
+            const bool nativeDialogsDisabled=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+            const auto restoreDialogs=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,nativeDialogsDisabled);});
+            bool dialogSeen=false;
+            QTimer::singleShot(0,&window,[&]{if(auto* f=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())){dialogSeen=true;f->setDirectory(root.path());f->selectFile("diagnostics.json");QMetaObject::invokeMethod(f,"accept");}});exp->click();
+            QVERIFY(dialogSeen);QVERIFY2(QFileInfo::exists(jsonPath),qPrintable(jsonPath));
+            const auto json=QJsonDocument::fromJson(contents(jsonPath)).object();
+            QCOMPARE(json.value("requested").toString(),QString("CPU (Software)"));
+            QCOMPARE(json.value("actual_visible").toString(),QString("CPU"));
+            QVERIFY(json.value("actual_vram_bytes").isNull()&&json.value("presented_fps").isNull());
+            QVERIFY(json.value("plots").toArray().size()>=9);
+            const auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+            if(!screenshots.isEmpty()){
+                QDir().mkpath(screenshots);
+                QVERIFY(put(QDir(screenshots).filePath("rendering-diagnostics.json"),contents(jsonPath)));
+                auto* tabs=dialog->findChild<QTabWidget*>();QVERIFY(tabs);
+                for(bool dark:{true,false}){window.set_dark_mode(dark);QTest::qWait(1100);tabs->setCurrentIndex(0);
+                    QVERIFY(window.grab().save(QDir(screenshots).filePath(dark?"rendering-status-dark.png":"rendering-status-light.png")));
+                    QVERIFY(dialog->grab().save(QDir(screenshots).filePath(dark?"rendering-diagnostics-dark.png":"rendering-diagnostics-light.png")));
+                    tabs->setCurrentIndex(1);QCoreApplication::processEvents();
+                    QVERIFY(dialog->grab().save(QDir(screenshots).filePath(dark?"rendering-plots-dark.png":"rendering-plots-light.png")));
+                    tabs->setCurrentIndex(2);QCoreApplication::processEvents();
+                    QVERIFY(dialog->grab().save(QDir(screenshots).filePath(dark?"rendering-history-dark.png":"rendering-history-light.png")));}
+            }
+            dialog->hide();
+            // Preserve an overlaid native spectrum and its manually chosen camera.
+            auto* single=window.ssWidget->SingleSpectrumWidget;
+            window.ssWidget->addSpectrumToPlot(0,Lhc);window.ssWidget->addSpectrumToPlot(1,StokesI);
+            window.display_single_spectrum();QTRY_VERIFY(single->host()->lastFrame().complete);
+            const auto trace=single->graph(0);const auto point=trace->data()->at(1000);
+            const auto sx=single->xAxis->range();single->xAxis->setRange(sx.lower+sx.span()*.1,sx.upper);
+            const auto manual=single->xAxis->range();single->replot();
+            selector->setCurrentIndex(1);QTRY_VERIFY(single->host()->lastFrame().complete);
+            selector->setCurrentIndex(2);QTRY_VERIFY(single->host()->lastFrame().complete);
+            QCOMPARE(single->graphCount(),2);QCOMPARE(single->graph(0),trace);
+            QCOMPARE(trace->data()->at(1000).key,point.key);QCOMPARE(trace->data()->at(1000).value,point.value);
+            QCOMPARE(single->xAxis->range(),manual);
+            window.display_dynamic_spectrum();checkState();
+            // Existing hidden plots and future analysis tabs share the requested mode.
+            window.lightCurveWidget->addCurve(view->selectedLightCurve(),Lhc,false);
+            auto* tab=window.lightCurveWidget->openAnalysis();QVERIFY(tab);
+            QCOMPARE(tab->periodogram->host()->diagnostics().requested,BackendChoice::Software);
+            const auto snapshot=tab->source();const auto registered=manager.diagnostics().plots.size();
+            selector->setCurrentIndex(0);
+            for(const auto& p:manager.diagnostics().plots)QCOMPARE(p.requested,BackendChoice::Auto);
+            selector->setCurrentIndex(2);checkState();
+            QCOMPARE(tab->source().get(),snapshot.get());
+            emit window.lightCurveWidget->tabs->tabCloseRequested(1);
+            QCOMPARE(manager.diagnostics().plots.size()+3,registered);
+            QCOMPARE(QSettings("NCU","RT4SV++").value("Rendering/backend").toString(),QString("cpu"));
+        }
+        body restored;QCOMPARE(restored.findChild<QComboBox*>("renderingBackendSelector")->currentIndex(),2);
+        QVERIFY(restored.dynspecWidget->heatMapPlot->resources().detailedProfiling());
+    }
+
     void nativeDynamicSpectrum()
     {
         const auto previous=qgetenv("RT4SVPP_MAP_BACKEND");

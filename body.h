@@ -32,6 +32,8 @@
 
 using namespace std;
 
+class RenderingControls;
+
 class body : public QMainWindow
 {
 
@@ -39,6 +41,7 @@ class body : public QMainWindow
 
     spectral_container dataTable;
     rt4plot::ResourceManager plotResources;
+    RenderingControls* renderingControls=nullptr;
 
 public:
     explicit body(

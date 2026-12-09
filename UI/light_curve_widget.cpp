@@ -24,6 +24,7 @@ light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::Reso
       connected(new QCheckBox(tr("Connected points"), this)),
       markers(new QCheckBox(tr("Show markers"), this)), dataset(dataset)
 {
+    plot->host()->setDiagnosticName(tr("Collected light curves"));
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
     analysisPool_.setMaxThreadCount(1);

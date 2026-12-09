@@ -203,7 +203,7 @@ struct StatisticsMetrics {
 struct FrameMetrics {
     Id frame=0;
     Range colorRange;
-    double statsMs=0,layoutMs=0,geometryMs=0,uploadMs=0,cpuMs=0,gpuMs=-1,changedMs=0,swapMs=-1;
+    double preparationMs=0,statsMs=0,layoutMs=0,geometryMs=0,uploadMs=0,cpuMs=0,gpuMs=-1,changedMs=0,swapMs=-1;
     bool gpu=false,complete=false,pending=false,usable=true;
     double firstUsableMs=-1;
     QString reason;

@@ -117,7 +117,9 @@ Chart::Chart(QWidget* parent,ResourceManager* resources,Scene* scene,BackendChoi
         switch(e->type()){
         case QEvent::MouseButtonPress:case QEvent::MouseButtonDblClick:case QEvent::MouseButtonRelease:case QEvent::MouseMove:case QEvent::Wheel:case QEvent::KeyPress:case QEvent::ToolTip:case QEvent::ContextMenu:
             QCoreApplication::sendEvent(this,e);return true;
-        case QEvent::Hide:case QEvent::UngrabMouse:panning_=selecting_=false;if(rubber_)rubber_->hide();break;
+        case QEvent::Hide:case QEvent::UngrabMouse:panning_=selecting_=false;if(rubber_)rubber_->hide();
+            if(e->type()==QEvent::UngrabMouse)QCoreApplication::sendEvent(this,e); // cancel consumer gesture too
+            break;
         default:break;
         }return false;
     };
@@ -194,7 +196,7 @@ void Chart::rebuildScene(){
     }
     dirty_=false;
 }
-void Chart::replot(RefreshPriority priority){emit beforeReplot();rebuildScene();layout(size(),devicePixelRatioF());host_->requestFrame();if(priority==Immediate&&isVisible())host_->canvas()->update();}
+void Chart::replot(RefreshPriority priority){host_->beginPreparation();emit beforeReplot();rebuildScene();layout(size(),devicePixelRatioF());host_->endPreparation();host_->requestFrame();if(priority==Immediate&&isVisible())host_->canvas()->update();}
 void Chart::showEvent(QShowEvent* e){QWidget::showEvent(e);replot();}
 void Chart::hideEvent(QHideEvent* e){
     QWidget::hideEvent(e);

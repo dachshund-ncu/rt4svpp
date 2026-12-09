@@ -64,6 +64,7 @@ SOURCES += \
     interface/cli_runner.cpp \
     interface/session.cpp \
     interface/update_checker.cpp \
+    UI/rendering_diagnostics.cpp \
     UI/update_notifications.cpp \
     UI/welcome_widget.cpp \
     UI/action_icon.cpp
@@ -100,6 +101,7 @@ HEADERS += \
     interface/cli_runner.h \
     interface/session.h \
     interface/update_checker.h \
+    UI/rendering_diagnostics.h \
     UI/update_notifications.h \
     UI/welcome_widget.h \
     UI/action_icon.h

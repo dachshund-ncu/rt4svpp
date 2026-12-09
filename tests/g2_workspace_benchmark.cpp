@@ -57,7 +57,7 @@ int main(int argc,char** argv)
     window.show();
     settle();
     auto* view=window.dynspecWidget;
-    auto* host=view->renderHost();
+    auto* host=view->renderHost();view->heatMapPlot->resources().setDetailedProfiling(true);
     result["requested_backend"]=qEnvironmentVariable("RT4SVPP_MAP_BACKEND","auto");
     result["kind"]=type;result["epochs"]=count;result["channels"]=width;
     if(type=="analysis"){

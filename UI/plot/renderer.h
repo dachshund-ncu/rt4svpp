@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <functional>
 #include <memory>
+#include <map>
 
 namespace rt4plot {
 constexpr std::size_t MiB=1024*1024;
@@ -25,6 +26,31 @@ struct Capabilities {
 };
 enum class BackendChoice { Auto, Software, OpenGL };
 struct GpuTiming {Id frame;double ms;};
+enum class ActualBackend { Awaiting, GPU, CPU, TemporarySoftware, CPUFallback, Unavailable };
+struct PlotDiagnostics {
+    Id id=0;
+    QString name,reason;
+    bool visible=false,redrawPending=false,uploadPending=false,retryPending=false;
+    BackendChoice requested=BackendChoice::Auto;
+    ActualBackend actual=ActualBackend::Awaiting;
+    Capabilities capabilities;
+    FrameMetrics frame;
+    GpuTiming gpuTiming{0,-1};
+    double readyLatencyMs=-1;
+    std::uint64_t frames=0,fallbackFrames=0,unavailableFrames=0,redrawRequests=0,coalescedRequests=0;
+};
+struct DiagnosticsSnapshot {
+    Budgets budgets;
+    ResourceCounters resources;
+    Capabilities lastGpu;
+    bool detailedProfiling=false;
+    std::vector<PlotDiagnostics> plots;
+    std::map<QString,std::uint64_t> fallbackReasons;
+    std::uint64_t fallbackEvents=0,fallbackFrames=0,unavailableFrames=0,redrawRequests=0,coalescedRequests=0;
+    std::vector<double> workspaceLatencyMs; // bounded, chronological readiness batches
+    double p50=-1,p95=-1,p99=-1;
+};
+class RenderHost;
 class GLCanvas;
 
 // One instance per application; distinct native share groups are accounted
@@ -37,6 +63,14 @@ public:
     ResourceManager& operator=(const ResourceManager&)=delete;
     const Budgets& budgets()const;
     ResourceCounters counters()const;
+    // GUI thread: sets a shared preference for existing and future hosts.
+    // Reapplying the same mode explicitly retries failed backends.
+    void setBackendChoice(BackendChoice);
+    void setDetailedProfiling(bool);
+    bool detailedProfiling() const;
+    std::vector<PlotDiagnostics> plotDiagnostics() const;
+    DiagnosticsSnapshot diagnostics() const;
+    void resetStatistics(); // counters/history only; live ownership remains unchanged
     void setBudgets(Budgets); // call with no active surfaces
 private:
     struct Impl;
@@ -114,12 +148,17 @@ public:
     QSize sizeHint() const override;
     void setLayoutHints(QSize minimum,QSize preferred);
     void requestFrame();
+    void beginPreparation();
+    void endPreparation();
     void setViewportLayout(std::function<Viewport(QSize,double)>);
     void setAxisDecorations(std::function<std::vector<AxisDecoration>(const Viewport&)>);
     void bindColorMapping(ColorMapping*);
     void requestAutomaticColorRange();
     void forceSoftware(QString reason="forced software");
     void recreate(BackendChoice choice);
+    void setDiagnosticName(QString);
+    PlotDiagnostics diagnostics() const;
+    bool hasPendingFrame() const;
     void releaseHiddenSurface(); // release inactive target, shared data cache remains managed
     void collectObsolete(); // GUI thread, after publication/edit even if hidden
     const FrameMetrics& lastFrame()const;
@@ -147,6 +186,7 @@ private:
     std::unique_ptr<Impl> impl_;
     friend class GLCanvas;
     friend class SoftwareCanvas;
+    friend class ResourceManager;
 };
 void configureGraphics(bool vsync=true,bool shareContexts=false);
 }

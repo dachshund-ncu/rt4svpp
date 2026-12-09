@@ -291,7 +291,8 @@ QLabel#welcomeProductName {
 
 
 QDialog#sessionDialog QLineEdit,
-QDialog#sessionDialog QPlainTextEdit {
+QDialog#sessionDialog QPlainTextEdit,
+QDialog#renderingDiagnosticsDialog QPlainTextEdit {
     border: 1px solid transparent;
     border-radius: 6px;
     padding: 4px 6px;
@@ -352,4 +353,19 @@ QTableView#periodogramPeaks::item {
 /* Native status-bar spacing and resize grip; themes supply panel/divider colors. */
 QStatusBar {
     border-top: 1px solid transparent;
+}
+
+/* Permanent rendering controls: compact, native status-bar alignment. */
+QStatusBar QComboBox#renderingBackendSelector {
+    min-height: 16px;
+    border-width: 1px;
+    border-radius: 4px;
+    padding: 0px 18px 0px 5px;
+}
+QStatusBar QComboBox#renderingBackendSelector::drop-down { width: 16px; }
+QStatusBar QToolButton[renderStatusControl="true"] {
+    min-height: 16px;
+    padding: 1px 5px;
+    border-width: 1px;
+    border-radius: 4px;
 }

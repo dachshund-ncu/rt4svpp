@@ -18,6 +18,7 @@ QString observationLabel(int epoch, const Observation& observation)
 single_spec_widget::single_spec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,const rt4plot::DatasetView* native)
     : dataTable(dataTable), SingleSpectrumWidget(new rt4plot::Chart(this,resources,nullptr,applicationPlotBackend())),native_(native?native:&localView_)
 {
+    SingleSpectrumWidget->host()->setDiagnosticName(tr("Single Spectrum"));
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
     this->setVisible(false);

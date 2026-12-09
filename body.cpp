@@ -1,4 +1,5 @@
 ﻿#include "UI/export_destination.h"
+#include "UI/rendering_diagnostics.h"
 #include "body.h"
 #include "UI/update_notifications.h"
 #include "interface/cli_runner.h"
@@ -562,6 +563,7 @@ void body::makeActions()
     dynspecWidget->setColorGradient(static_cast<rt4plot::Palette>(selectedColor->data().toInt()));
     auto* exportSettingsAction = advancedM->addAction(tr("Export settings…"));
     connect(exportSettingsAction, &QAction::triggered, this, &body::showExportSettings);
+    renderingControls=new RenderingControls(*this,*advancedM,plotResources);
     advancedM->addSeparator();
     advancedM->addAction(setRmsChannelsA);
     advancedM->addSeparator();
@@ -2354,6 +2356,7 @@ void body::refreshLoadedDataset()
 
 body::~body()
 {
+    delete renderingControls;
     // Release borrowed renderer resources while the dataset and manager live.
     delete lightCurveWidget;
     delete rms_sec_w;

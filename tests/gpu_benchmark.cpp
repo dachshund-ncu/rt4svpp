@@ -309,7 +309,7 @@ QJsonObject benchmark(QCommandLineParser&args,BackendChoice backend){
     result["native_widths"]=widths;result["authoritative_sample_bytes"]=qint64(bytes);result["dataset_sha256"]=digest(data);result["dataset_digest_version"]=2;result["synthetic_rms_policy"]=files.empty()?"fixed diagnostic RMS for deterministic renderer fixture; scientific loader RMS unchanged":"native loader RMS";
     DatasetView view;prep.restart();view.publish(data);result["geometry_preparation_ms"]=ms(prep);
     Scene scene=sceneFor(view,!args.isSet("no-axes"));scene.exactColor=!args.isSet("render-only");scene.fixedColor={.05,8};result["exact_statistics"]=scene.exactColor;
-    ResourceManager manager(budget);
+    ResourceManager manager(budget);manager.setDetailedProfiling(true);
     QJsonArray records;std::unordered_map<Id,double> gpuTimings,swaps;std::map<QString,std::pair<double,double>> scenarioTimes;
     auto collect=[&](RenderHost&h){for(auto t:h.takeGpuTimings())gpuTimings[t.frame]=t.ms;};
     QElapsedTimer wall;double totalWall=0,totalCpu=0;

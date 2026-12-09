@@ -158,7 +158,8 @@ QSpinBox,
 QDoubleSpinBox,
 QComboBox,
 QLineEdit,
-QDialog#sessionDialog QPlainTextEdit {
+QDialog#sessionDialog QPlainTextEdit,
+QDialog#renderingDiagnosticsDialog QPlainTextEdit {
     background-color: #FFF8FA;
     border: 1px solid #82737A;
     border-radius: 4px;

@@ -122,6 +122,8 @@ heat_map_widget::heat_map_widget(spectral_container* dataTable, rt4plot::Resourc
     if(!resources){standaloneResources_=std::make_unique<rt4plot::ResourceManager>();resources=standaloneResources_.get();}
     setupRenderer(*resources);
     spectrumPlot=new rt4plot::Chart(spectrum_w,resources,nullptr,applicationPlotBackend());lcsPlot=new rt4plot::Chart(lcs_w,resources,nullptr,applicationPlotBackend());
+    spectrumPlot->host()->setDiagnosticName(tr("Linked spectrum"));
+    lcsPlot->host()->setDiagnosticName(tr("Linked light curve"));
     spectrumVline=new rt4plot::LineAnnotation(spectrumPlot);lcsVline=new rt4plot::LineAnnotation(lcsPlot);
     errorBars=new rt4plot::ErrorSeries(lcsPlot);
     setAttribute(Qt::WA_StyledBackground);
@@ -151,6 +153,7 @@ void heat_map_widget::setupRenderer(rt4plot::ResourceManager& resources)
     scene_.source=&nativeView_;scene_.map=true;scene_.embeddedColorbar=false;
     scene_.selectionPen=QPen(Qt::white);
     heatMapPlot=new rt4plot::Chart(heatMapWidget_w,&resources,&scene_,applicationPlotBackend());
+    heatMapPlot->host()->setDiagnosticName(tr("Dynamic Spectrum"));
     renderHost_=heatMapPlot->host();
     renderHost_->setObjectName("dynamicSpectrumRenderHost");
     selectionBand=new QRubberBand(QRubberBand::Rectangle,heatMapPlot);
