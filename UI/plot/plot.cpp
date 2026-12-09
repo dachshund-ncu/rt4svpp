@@ -246,10 +246,11 @@ void paintAxisDecorations(QPainter& p,const std::vector<AxisDecoration>& axes,QS
     }
     p.restore();
 }
-void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,const AxisLayout* layout,std::size_t scratch){
+void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,const AxisLayout* layout,std::size_t scratch,bool paintData){
     AxisLayout local;if(!layout){local=prepareAxes(s,v,p.font());layout=&local;}
     auto rect=v.logicalPlot();p.save();p.setPen(s.foreground);p.setClipRect(rect);
     if(s.grid){QColor grid=s.foreground;grid.setAlpha(55);p.setPen(grid);for(auto t:layout->x) {auto q=v.pixel(s.camera,{t.value,s.camera.y.range.lower});p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));}for(auto t:layout->y){auto q=v.pixel(s.camera,{s.camera.x.range.lower,t.value});p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));}}
+    if(paintData){
     for(const auto& line:s.polylines){
         if(!line.point||!line.count)continue;
         std::size_t first=0,last=line.count;
@@ -382,7 +383,7 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
     for(auto l:s.segments)draw(l.a,l.b,l.color,l.style,l.width);
     for(auto b:s.errors){draw({b.center.x(),b.center.y()-b.minus},{b.center.x(),b.center.y()+b.plus},b.color);for(double y:{b.center.y()-b.minus,b.center.y()+b.plus}){auto q=v.pixel(s.camera,{b.center.x(),y});p.drawLine(q-QPointF(3,0),q+QPointF(3,0));}}
     for(auto a:s.markers){auto q=v.pixel(s.camera,a.center);p.setPen(a.color);p.setBrush(a.color);p.drawEllipse(q,a.radius,a.radius);p.setBrush(Qt::NoBrush);}
-    for(auto a:s.rectangles){p.setPen(a.color);p.drawRect(QRectF(v.pixel(s.camera,a.coords.topLeft()),v.pixel(s.camera,a.coords.bottomRight())).normalized());}
+    for(auto a:s.rectangles){p.setPen(a.color);auto r=QRectF(v.pixel(s.camera,a.coords.topLeft()),v.pixel(s.camera,a.coords.bottomRight())).normalized();if(a.filled)p.fillRect(r,a.color);else p.drawRect(r);}}
     if(s.interaction.selection){auto h=*s.interaction.selection;auto q=v.pixel(s.camera,{h.mjd,h.velocity});p.setPen(s.selectionPen);p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));
         if(s.map&&s.source&&h.epoch<s.source->size()&&h.channel<s.source->record(h.epoch).channels.size()){auto tr=s.source->timeCell(h.epoch);VelocityGrid g(s.source->record(h.epoch).velocityKmPerSecond);auto row=g.row(h.channel);p.drawRect(QRectF(v.pixel(s.camera,{tr.lower,g.edge(row)}),v.pixel(s.camera,{tr.upper,g.edge(row+1)})).normalized());}}
     for(const auto& t:s.text){auto q=v.pixel(s.camera,t.center);if(!std::isfinite(q.x())||!std::isfinite(q.y()))continue;p.setPen(t.color);auto bounds=p.fontMetrics().boundingRect(QRect(0,0,300,200),t.alignment,t.text);p.drawText(QRectF(q,QSizeF(bounds.size())),t.alignment,t.text);}

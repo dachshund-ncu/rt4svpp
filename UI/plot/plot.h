@@ -146,7 +146,7 @@ ColorStats exactStatistics(const DatasetView&,Range times,Range velocities,Polar
 struct Segment { QPointF a,b; QColor color; Qt::PenStyle style=Qt::SolidLine; double width=1; };
 struct Marker { QPointF center; QColor color; double radius=3; };
 struct ErrorBar { QPointF center; double minus=0,plus=0; QColor color; };
-struct Rectangle { QRectF coords; QColor color; };
+struct Rectangle { QRectF coords; QColor color; bool filled=false; };
 struct Trace {
     std::size_t epoch; Polarization pol; QColor color;
     Id generation=0,owner=0; // bound by host on first use
@@ -162,6 +162,7 @@ struct Polyline {
     QColor markerColor, errorColor;
     std::function<QPointF(std::size_t)> uncertainty;
     double whisker=3;
+    Id uncertaintyRevision=0;bool persistent=false; // provider promises revisions cover all mutations
 };
 struct TextAnnotation { QPointF center;QString text;QColor color;Qt::Alignment alignment=Qt::AlignLeft|Qt::AlignTop; };
 struct LegendEntry {QString name;QPen pen;};
@@ -246,7 +247,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-void paintAxesAndOverlay(QPainter&,const Scene&,const Viewport&,Range colorRange,const AxisLayout* layout=nullptr,std::size_t scratch=8*1024*1024);
+void paintAxesAndOverlay(QPainter&,const Scene&,const Viewport&,Range colorRange,const AxisLayout* layout=nullptr,std::size_t scratch=8*1024*1024,bool paintData=true);
 QImage softwareMap(const Scene&,const Viewport&,Range colorRange,std::size_t scratch=8*1024*1024,double* geometryMs=nullptr);
 void paintSoftware(QPainter&,const Scene&,const Viewport&,Range colorRange,std::size_t scratch=8*1024*1024,const AxisLayout* layout=nullptr,double* geometryMs=nullptr);
 } // namespace rt4plot

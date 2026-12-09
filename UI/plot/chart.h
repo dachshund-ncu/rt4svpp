@@ -31,10 +31,11 @@ public:
     int size()const{return int(count_);}
     bool empty()const{return count_==0;}
     Point at(std::size_t i)const{return i<count_&&access_?access_(i):Point{NAN,NAN};}
-    void set(std::size_t count,Accessor access,bool sorted=true){count_=count;access_=std::move(access);sorted_=sorted;revision_=nextIdentity();}
+    void set(std::size_t count,Accessor access,bool sorted=true,bool persistent=false){count_=count;access_=std::move(access);sorted_=sorted;persistent_=persistent;revision_=nextIdentity();}
     void clear(){set(0,{});}
     bool sorted()const{return sorted_;}
     Id revision()const{return revision_;}
+    bool persistent()const{return persistent_;}
     class Iterator {
     public:
         Iterator(const SeriesData* d,std::size_t i):d_(d),i_(i){}
@@ -55,17 +56,19 @@ public:
     Iterator findEnd(double key,bool expanded=false)const;
 private:
     std::size_t bound(double,bool)const;
-    std::size_t count_=0;Accessor access_;bool sorted_=true;Id revision_=0;
+    std::size_t count_=0;Accessor access_;bool sorted_=true,persistent_=false;Id revision_=0;
 };
 struct ErrorPoint { double errorMinus=0,errorPlus=0; };
 class ErrorData {
 public:
     int size()const{return int(count_);}
     ErrorPoint at(std::size_t i)const{return i<count_&&access_?access_(i):ErrorPoint{NAN,NAN};}
-    void set(std::size_t count,std::function<ErrorPoint(std::size_t)> access){count_=count;access_=std::move(access);}
+    void set(std::size_t count,std::function<ErrorPoint(std::size_t)> access,bool persistent=false){count_=count;access_=std::move(access);persistent_=persistent;revision_=nextIdentity();}
+    Id revision()const{return revision_;}
+    bool persistent()const{return persistent_;}
     void clear(){set(0,{});}
 private:
-    std::size_t count_=0;std::function<ErrorPoint(std::size_t)> access_;
+    std::size_t count_=0;std::function<ErrorPoint(std::size_t)> access_;bool persistent_=false;Id revision_=0;
 };
 struct MarkerStyle {
     enum Shape{None,Disc};
@@ -92,6 +95,9 @@ public:
     SeriesData* data(){return &data_;}
     const SeriesData* data()const{return &data_;}
     void setSource(std::size_t count,SeriesData::Accessor access,bool sorted=true){native_.reset();data_.set(count,std::move(access),sorted);}
+    // Stable providers must republish through this setter after any value or
+    // coordinate mutation. Ordinary setSource remains valid for live accessors.
+    void setStableSource(std::size_t count,SeriesData::Accessor access,bool sorted=true){native_.reset();data_.set(count,std::move(access),sorted,true);}
     void setData(QVector<double> keys,QVector<double> values,bool sorted=false); // explicit small results/annotations
     void setNative(const DatasetView&,std::size_t epoch,Polarization,bool normalized=false);
     void setPen(QPen p){pen_=std::move(p);}
@@ -124,6 +130,8 @@ public:
     ErrorData* data(){return &data_;}
     const ErrorData* data()const{return &data_;}
     void setSource(std::size_t count,std::function<ErrorPoint(std::size_t)> access){data_.set(count,std::move(access));}
+    // Same revision contract as Series::setStableSource.
+    void setStableSource(std::size_t count,std::function<ErrorPoint(std::size_t)> access){data_.set(count,std::move(access),true);}
     void setData(QVector<double> errors);
     void setWhiskerWidth(double width){whisker=width;}
     void setVisible(bool visible){shown=visible;}

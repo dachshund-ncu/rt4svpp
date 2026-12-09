@@ -806,8 +806,8 @@ void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData
             const int channel=channels->at(nativeView_.axisId(i));
             return rt4plot::Point{nativeView_.record(i).mjd,channel<0?NAN:nativeView_.sample(i,channel,polarization,normalized)};
         };
-        lcsPlot->graph(0)->setSource(count,value);
-        errorBars->setSource(count,[this,generation,polarization](std::size_t i){
+        lcsPlot->graph(0)->setStableSource(count,value);
+        errorBars->setStableSource(count,[this,generation,polarization](std::size_t i){
             double rms=generation==nativeView_.generation()&&i<nativeView_.size()?nativeView_.record(i).rms[polarization]:NAN;
             return rt4plot::ErrorPoint{rms,rms};
         });

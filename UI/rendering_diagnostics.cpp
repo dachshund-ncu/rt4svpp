@@ -69,7 +69,7 @@ QJsonObject capabilities(const Capabilities& c){
 }
 QJsonObject report(const DiagnosticsSnapshot& s,BackendChoice requested){
     const auto& r=s.resources;const auto& b=s.budgets;
-    QJsonArray plots,history;QJsonObject reasons;
+    QJsonArray plots,history,detailedHistory;QJsonObject reasons;
     int pending=0,retries=0,redraw=0,hiddenRedraw=0;
     for(const auto&p:s.plots){
         if(p.visible){pending+=p.uploadPending;retries+=p.retryPending;redraw+=p.redrawPending;}else hiddenRedraw+=p.redrawPending;
@@ -78,16 +78,17 @@ QJsonObject report(const DiagnosticsSnapshot& s,BackendChoice requested){
             {"capabilities",capabilities(p.capabilities)},{"redraw_pending",p.redrawPending},{"upload_pending",p.uploadPending},{"retry_pending",p.retryPending},{"frames",count(p.frames)},{"fallback_frames",count(p.fallbackFrames)},{"unavailable_frames",count(p.unavailableFrames)},
             {"redraw_requests",count(p.redrawRequests)},{"coalesced_requests",count(p.coalescedRequests)},{"last_frame",count(f.frame)},{"usable",f.frame!=0&&f.usable},{"ready",f.frame!=0&&f.complete&&f.usable},
             {"chart_preparation_ms",p.frames&&s.detailedProfiling?measured(f.preparationMs):QJsonValue()},{"statistics_ms",p.frames?measured(f.statsMs):QJsonValue()},{"layout_ms",p.frames?measured(f.layoutMs):QJsonValue()},{"geometry_ms",p.frames?measured(f.geometryMs):QJsonValue()},
-            {"upload_cpu_ms",p.frames?measured(f.uploadMs):QJsonValue()},{"render_submission_cpu_ms",p.frames?measured(f.cpuMs):QJsonValue()},{"request_to_ready_ms",measured(p.readyLatencyMs)},
+            {"upload_cpu_ms",p.frames?measured(f.uploadMs):QJsonValue()},{"render_submission_cpu_ms",p.frames?measured(f.cpuMs):QJsonValue()},{"request_to_ready_ms",measured(p.readyLatencyMs)},{"paired_request_frame",count(p.readyFrame)},{"latest_request_to_ready_ms",measured(p.latestReadyLatencyMs)},{"scheduling_delay_ms",measured(p.schedulingMs)},{"render_work_ms",measured(p.renderWorkMs)},
             {"gpu_data_pass_ms",measured(p.gpuTiming.ms)},{"gpu_query_frame",count(p.gpuTiming.frame)}});
     }
     for(const auto& [reason,n]:s.fallbackReasons)reasons[reason]=count(n);
     for(double n:s.workspaceLatencyMs)history.append(n);
-    return {{"schema_version",1},{"captured_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"requested",requestedName(requested)},{"actual_visible",aggregate(s)},
+    for(const auto& t:s.workspaceTimings)detailedHistory.append(QJsonObject{{"elapsed_ms",t.readyMs},{"ready_ms",t.cancelled||t.failed?QJsonValue():measured(t.readyMs)},{"cancelled",t.cancelled},{"failed",t.failed},{"cancellation_reason",t.cancellationReason},{"render_work_ms",t.renderWorkMs},{"scheduling_ms",t.schedulingMs},{"chart_preparation_ms",t.preparationMs},{"requests",count(t.requests)},{"coalesced",count(t.coalesced)}});
+    return {{"schema_version",2},{"captured_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"requested",requestedName(requested)},{"actual_visible",aggregate(s)},
         {"detailed_profiling",s.detailedProfiling},{"last_probed_gpu",capabilities(s.lastGpu)},{"process_resident_bytes",ram()},
         {"actual_vram_bytes",QJsonValue()},{"presented_fps",QJsonValue()},
-        {"accounting_note","Accounted renderer resources/reservations, not driver VRAM. GPU means GL canvas; generic primitives may be CPU painted."},
-        {"latency_note","Renderer request to all requested visible plots ready (bounded recent history), not physical presentation or full scientific computation. GPU query measures native data pass only, asynchronously collected on subsequent GL paints. CPU render/submission includes geometry/upload."},
+        {"accounting_note","Accounted renderer resources/reservations, not driver VRAM. GPU data primitives are native GL; labels, selection decoration and legends remain QPainter."},
+        {"latency_note","Visible request to paired completion of all participating plots; incomplete/cancelled batches counted separately. First and latest coalesced request latency are separate. Scheduling is cumulative wait to paint/retry (can overlap across plots); render work is cumulative paint CPU time including statistics and layout. Chart preparation is separate and may overlap scheduling; science before requests is not measured. GPU query measures GL data pass elapsed time, collected on subsequent paints, not physical presentation."},
         {"budgets",QJsonObject{{"cache_bytes",count(b.cache)},{"staging_bytes",count(b.staging)},{"overall_bytes",count(b.overall)},{"upload_slice_bytes",count(b.slice)}}},
         {"resources",QJsonObject{{"cache_bytes",count(r.cacheBytes)},{"surface_bytes",count(r.surfaceBytes)},{"framebuffer_reservation_bytes",count(r.framebufferBytes)},
             {"geometry_bytes",count(r.geometryBytes)},{"overlay_bytes",count(r.overlayBytes)},{"software_raster_bytes",count(r.softwareRasterBytes)},{"staging_bytes",count(r.stagingBytes)},
@@ -96,7 +97,7 @@ QJsonObject report(const DiagnosticsSnapshot& s,BackendChoice requested){
             {"axis_uploads",count(r.axisUploads)},{"axis_uploaded_bytes",count(r.axisBytes)},{"other_uploaded_bytes",count(r.otherBytes)},{"total_uploaded_bytes",count(r.sampleBytes+r.axisBytes+r.otherBytes)}}},
         {"fallback_events",count(s.fallbackEvents)},{"fallback_frames",count(s.fallbackFrames)},{"unavailable_frames",count(s.unavailableFrames)},{"fallback_reasons",reasons},
         {"redraw_requests",count(s.redrawRequests)},{"coalesced_requests",count(s.coalescedRequests)},{"pending_visible_upload_plots",pending},{"pending_visible_retry_plots",retries},{"pending_visible_redraw_plots",redraw},{"deferred_hidden_redraw_plots",hiddenRedraw},
-        {"workspace_latency_ms",QJsonObject{{"p50",measured(s.p50)},{"p95",measured(s.p95)},{"p99",measured(s.p99)},{"recent",history}}},{"plots",plots}};
+        {"workspace_latency_ms",QJsonObject{{"p50",measured(s.p50)},{"p95",measured(s.p95)},{"p99",measured(s.p99)},{"recent",history},{"details",detailedHistory},{"cancelled_requests",count(s.cancelledRequests)},{"cancelled_batches",count(s.cancelledBatches)},{"failed_batches",count(s.failedBatches)}}},{"plots",plots}};
 }
 }
 RenderingControls::RenderingControls(QMainWindow& w,QMenu& menu,rt4plot::ResourceManager& m)
@@ -137,7 +138,7 @@ void RenderingControls::open(){
         auto* retry=new QPushButton(tr("Retry backend"),dialog_);connect(retry,&QPushButton::clicked,this,[this]{manager_.setBackendChoice(requested_);refresh();});row->addWidget(retry);row->addStretch();layout->addLayout(row);
         profiling_=new QCheckBox(tr("Detailed profiling (GPU queries and workspace latency history)"),dialog_);profiling_->setObjectName("renderingProfiling");profiling_->setChecked(manager_.detailedProfiling());layout->addWidget(profiling_);
         connect(profiling_,&QCheckBox::toggled,this,[this](bool enabled){manager_.setDetailedProfiling(enabled);QSettings("NCU","RT4SV++").setValue("Rendering/detailedProfiling",enabled);refresh();});
-        auto* note=new QLabel(tr("Resources are renderer-accounted reservations, not actual VRAM. Readiness and GPU submission are not presented FPS. GPU canvases may include CPU-painted primitives; persistent fallback uses an independent software widget."),dialog_);note->setWordWrap(true);note->setProperty("textRole","secondary");layout->addWidget(note);
+        auto* note=new QLabel(tr("Resources are renderer-accounted reservations, not actual VRAM. Readiness and GPU submission are not presented FPS. Data primitives use native GL; text, legends and selection decorations remain QPainter. Persistent fallback uses an independent software widget."),dialog_);note->setWordWrap(true);note->setProperty("textRole","secondary");layout->addWidget(note);
         auto* tabs=new QTabWidget(dialog_);layout->addWidget(tabs,1);
         auto add=[&](const QString& name){auto* edit=new QPlainTextEdit(tabs);edit->setReadOnly(true);tabs->addTab(edit,name);return edit;};
         summary_=add(tr("Overview"));plots_=add(tr("Plots"));history_=add(tr("Latency history"));
@@ -184,19 +185,21 @@ void RenderingControls::refresh(){
             <<tr("  Frames: %1; fallback: %2; unavailable: %3; redraw requests: %4 (coalesced %5)").arg(p.frames).arg(p.fallbackFrames).arg(p.unavailableFrames).arg(p.redrawRequests).arg(p.coalescedRequests)
             <<tr("  Redraw pending: %1; upload pending: %2; retry pending: %3").arg(p.redrawPending).arg(p.uploadPending).arg(p.retryPending);
         if(p.frames)perPlot<<tr("  Chart preparation: %1").arg(s.detailedProfiling?ms(f.preparationMs):tr("profiling disabled"))<<tr("  CPU stats: %1; layout: %2; geometry: %3; upload: %4").arg(ms(f.statsMs),ms(f.layoutMs),ms(f.geometryMs),ms(f.uploadMs))
-            <<tr("  CPU render/submission: %1 (includes geometry/upload); request → ready: %2").arg(ms(f.cpuMs),ms(p.readyLatencyMs));
+            <<tr("  CPU render/submission: %1 (includes geometry/upload); last paired first/latest request → ready: %2 / %3").arg(ms(f.cpuMs),ms(p.readyLatencyMs),ms(p.latestReadyLatencyMs))
+            <<tr("  Paired scheduling/retry wait: %1; render work: %2 (frame %3)").arg(ms(p.schedulingMs),ms(p.renderWorkMs)).arg(p.readyFrame);
         perPlot<<tr("  GPU data pass: %1 (query frame %2)").arg(ms(p.gpuTiming.ms)).arg(p.gpuTiming.frame)<<"";
     }
     lines<<tr("Pending visible plots — uploads: %1; retries: %2; redraws: %3; hidden deferred: %4").arg(pending).arg(retries).arg(redraw).arg(hidden)
          <<tr("Redraw requests: %1; coalesced: %2").arg(s.redrawRequests).arg(s.coalescedRequests)<<""
+         <<tr("Cancelled requests/batches: %1 / %2; failed batches: %3").arg(s.cancelledRequests).arg(s.cancelledBatches).arg(s.failedBatches)
          <<tr("Workspace readiness latency (%1 recent batches)").arg(s.workspaceLatencyMs.size())
          <<tr("p50: %1    p95: %2    p99: %3").arg(ms(s.p50),ms(s.p95),ms(s.p99));
     auto update=[](QPlainTextEdit* edit,const QString& text){if(edit->toPlainText()!=text){int pos=edit->verticalScrollBar()->value();edit->setPlainText(text);edit->verticalScrollBar()->setValue(pos);}};
     update(summary_,lines.join('\n'));update(plots_,perPlot.join('\n'));
-    QStringList hist;hist<<tr("Renderer request → all requested visible plots ready; excludes physical presentation and scientific computation before requests.")
-        <<tr("Recent completed batches, oldest first (up to 256).")<<"";
+    QStringList hist;hist<<tr("Visible request → paired completion. Scheduling wait and paint CPU work are sums across plots (not additive to wall time). Chart preparation is separate; scientific computation before requests is excluded.")
+        <<tr("Recent batches (including cancelled/failed), oldest first (up to 256).")<<"";
     if(!s.detailedProfiling)hist<<tr("Detailed profiling is disabled; history is not collecting.");
-    for(std::size_t i=0;i<s.workspaceLatencyMs.size();++i)hist<<QString("%1   %2").arg(i+1).arg(ms(s.workspaceLatencyMs[i]));
+    for(std::size_t i=0;i<s.workspaceTimings.size();++i){const auto& t=s.workspaceTimings[i];hist<<QString("%1 %2 %3 | work %4 | wait %5 | chart prep %6 | requests %7 (%8 coalesced)").arg(i+1).arg(t.cancelled?tr("cancelled (%1)").arg(t.cancellationReason):t.failed?tr("failed"):tr("ready"),ms(t.readyMs),ms(t.renderWorkMs),ms(t.schedulingMs),ms(t.preparationMs)).arg(t.requests).arg(t.coalesced);}
     update(history_,hist.join('\n'));
 }
 void RenderingControls::exportReport(){

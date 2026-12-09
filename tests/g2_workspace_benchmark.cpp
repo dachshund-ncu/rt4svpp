@@ -39,11 +39,18 @@ int main(int argc,char** argv)
         return 2;
     }
     rt4plot::configureGraphics(false);
-    QApplication app(argc,argv);
     QTemporaryDir settings;
+    qputenv("XDG_CONFIG_HOME",settings.path().toUtf8());
+    QApplication app(argc,argv);
     QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
-    QSettings("NCU","RT4SV++").setValue("Updates/automatic",false);
+    for(auto format:{QSettings::IniFormat,QSettings::NativeFormat}){
+        QSettings::setPath(format,QSettings::UserScope,settings.path());
+        QSettings::setPath(format,QSettings::SystemScope,settings.filePath("system"));
+    }
+    QSettings isolated("NCU","RT4SV++");
+    isolated.setValue("Updates/automatic",false);
+    isolated.setValue("Rendering/backend",qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software"?"cpu":"gpu");
+    isolated.sync();
     QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
     const QString type=argv[1];
     const int count=std::stoi(argv[2]),width=std::stoi(argv[3]),samples=std::stoi(argv[4]);
@@ -197,7 +204,7 @@ int main(int argc,char** argv)
         QJsonObject row{{"action",name},{"workspace_ms",elapsed},{"frame",qint64(host->lastFrame().frame)},
             {"stats_ms",sum(mapFrames,&M::statsMs)},{"layout_ms",sum(mapFrames,&M::layoutMs)},{"geometry_ms",sum(mapFrames,&M::geometryMs)},
             {"upload_ms",sum(mapFrames,&M::uploadMs)},{"cpu_ms",sum(mapFrames,&M::cpuMs)},{"gpu",host->lastFrame().gpu},
-            {"spectrum_cpu_ms",sum(spectrumFrames,&M::cpuMs)},{"lightcurve_cpu_ms",sum(lightFrames,&M::cpuMs)},
+            {"spectrum_cpu_ms",sum(spectrumFrames,&M::cpuMs)},{"lightcurve_cpu_ms",sum(lightFrames,&M::cpuMs)},{"lightcurve_geometry_ms",sum(lightFrames,&M::geometryMs)},{"lightcurve_upload_ms",sum(lightFrames,&M::uploadMs)},{"lightcurve_gpu",lightHost->lastFrame().gpu},
             {"preview_prepare_ms",view->previewPreparationMs()},{"swap_ms",host->lastFrame().swapMs},
             {"sample_bytes",qint64(after.sampleBytes-before.sampleBytes)},{"evictions",qint64(after.evictions-before.evictions)},
             {"cache_hits",qint64(after.hits-before.hits)},{"cache_misses",qint64(after.misses-before.misses)},
@@ -210,7 +217,11 @@ int main(int argc,char** argv)
                 {"stats_ms",f.statsMs},{"geometry_ms",f.geometryMs},{"upload_ms",f.uploadMs},{"cpu_ms",f.cpuMs}});}
         row["map_frame_details"]=detail;row["fallback_frames"]=fallback;row["pending_frames"]=pending;row["scanned_cells"]=qint64(scanned);
         QJsonArray times;for(auto t:host->takeGpuTimings())times.append(QJsonObject{{"frame",qint64(t.frame)},{"ms",t.ms}});
-        row["gpu_timings"]=times;frames.append(row);
+        row["gpu_timings"]=times;
+        QJsonArray lightTimes;for(auto t:lightHost->takeGpuTimings())lightTimes.append(QJsonObject{{"frame",qint64(t.frame)},{"ms",t.ms}});
+        row["lightcurve_gpu_timings"]=lightTimes;
+        auto d=lightHost->diagnostics();row["lightcurve_ready_ms"]=d.readyLatencyMs;row["lightcurve_schedule_ms"]=d.schedulingMs;row["lightcurve_render_work_ms"]=d.renderWorkMs;
+        frames.append(row);
     };
     auto canvas=[&]()->QWidget*{return host?host->canvas():view->heatMapPlot;};
     auto plotRect=[&](){return host?host->viewport().logicalPlot().toRect():view->heatMapPlot->axisRect()->rect();};
@@ -246,6 +257,9 @@ int main(int argc,char** argv)
     } catch(const std::exception& e){result["error"]=e.what();}
     host->frameCompleted=mapCompletion;spectrumHost->frameCompleted=spCompletion;lightHost->frameCompleted=lcCompletion;
     result["frames"]=frames;
+    const auto diagnostics=view->heatMapPlot->resources().diagnostics();
+    QJsonArray history;for(const auto& t:diagnostics.workspaceTimings)history.append(QJsonObject{{"elapsed_ms",t.readyMs},{"cancelled",t.cancelled},{"failed",t.failed},{"cancellation_reason",t.cancellationReason},{"render_work_ms",t.renderWorkMs},{"scheduling_ms",t.schedulingMs},{"chart_preparation_ms",t.preparationMs},{"requests",qint64(t.requests)},{"coalesced",qint64(t.coalesced)}});
+    result["workspace_history"]=history;result["workspace_cancelled_batches"]=qint64(diagnostics.cancelledBatches);result["workspace_failed_batches"]=qint64(diagnostics.failedBatches);
     result["elapsed_ms"]=ms(total);
     result["process_cpu_ms"]=1000.*(std::clock()-cpuStart)/CLOCKS_PER_SEC;
     result["peak_rss_kib"]=rss("VmHWM");result["rss_kib"]=rss("VmRSS");
@@ -257,6 +271,31 @@ int main(int argc,char** argv)
         host->capture().save(QString(argv[5])+".map.png");
         QJsonArray finalQueries;for(auto t:host->takeGpuTimings())finalQueries.append(QJsonObject{{"frame",qint64(t.frame)},{"ms",t.ms}});result["final_gpu_timings"]=finalQueries;
         window.grab().save(QString(argv[5])+".png");
+        if(qEnvironmentVariableIsSet("RT4SVPP_MEASURE_DIAGNOSTICS")){
+            auto* rms=window.rms_sec_w;
+            std::array<rt4plot::Chart*,3> charts{rms->RmsVsTime,rms->tsysVsTime,rms->intVsTime};
+            timer.restart();window.open_rms_section_slot();settle();result["diagnostic_prepare_and_first_ready_ms"]=ms(timer);
+            QJsonArray diagnosticFrames;
+            for(auto name:{"redraw","zoom"})for(int i=0;i<samples;++i){
+                std::array<rt4plot::Id,3> previous{};
+                for(int j=0;j<3;++j)previous[j]=charts[j]->host()->lastFrame().frame;
+                timer.restart();
+                if(QString(name)=="zoom")charts[0]->xAxis->scaleRange(i%2?1/.85:.85);
+                for(auto* c:charts)c->replot();
+                QElapsedTimer timeout;timeout.start();
+                bool complete=false;
+                do{settle();complete=true;for(int j=0;j<3;++j){auto f=charts[j]->host()->lastFrame();complete&=f.complete&&f.usable&&f.frame!=previous[j];}if(!complete)QThread::msleep(1);}while(!complete&&timeout.elapsed()<30000);
+                if(!complete)throw std::runtime_error("Diagnostic frame timeout");
+                QJsonObject row{{"action",name},{"workspace_ms",ms(timer)}};
+                QJsonArray data;
+                for(auto* c:charts){auto* h=c->host();auto f=h->lastFrame();QJsonArray queries;for(auto t:h->takeGpuTimings())queries.append(QJsonObject{{"frame",qint64(t.frame)},{"ms",t.ms}});
+                    data.append(QJsonObject{{"gpu",f.gpu},{"cpu_ms",f.cpuMs},{"geometry_ms",f.geometryMs},{"upload_ms",f.uploadMs},{"gpu_timings",queries},{"reason",f.reason}});}
+                row["plots"]=data;diagnosticFrames.append(row);
+            }
+            result["diagnostic_frames"]=diagnosticFrames;
+            window.grab().save(QString(argv[5])+".diagnostics.png");
+            rms->clearData();window.display_dynamic_spectrum();settle();
+        }
         view->clearDataset();
         result["after_clear_cache_bytes"]=qint64(host->resourceCounters().cacheBytes);
         result["after_clear_entries"]=qint64(host->resourceCounters().entries);

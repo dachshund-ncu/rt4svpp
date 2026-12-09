@@ -277,7 +277,7 @@ void TimeSeriesWidget::publish()
 {
     QElapsedTimer timer;timer.start();
     const auto& r=*result_;
-    periodogram->graph(0)->setSource(r.trials.size(),[this](std::size_t i){
+    periodogram->graph(0)->setStableSource(r.trials.size(),[this](std::size_t i){
         const auto& t=result_->trials[result_->trials.size()-1-i];return rt4plot::Point{1/t.frequency,t.power};});
     for(std::size_t i=0;i<levels_.size();++i){auto* level=levels_[i];level->setVisible(std::isfinite(r.thresholds[i]));if(level->visible()){level->point1->setCoords(1/r.grid.maximum,r.thresholds[i]);level->point2->setCoords(1/r.grid.minimum,r.thresholds[i]);}}
     peakModel_->publish(&r);
@@ -298,7 +298,7 @@ void TimeSeriesWidget::updateWindow()
 {
     if(!currentResult())return;const auto& r=*result_;
     const bool weightedMode=r.input.selection.weighted&&weightedWindow->isChecked();
-    spectralWindow->graph(0)->setSource(r.trials.size(),[this,weightedMode](std::size_t i){
+    spectralWindow->graph(0)->setStableSource(r.trials.size(),[this,weightedMode](std::size_t i){
         const auto& t=result_->trials[result_->trials.size()-1-i];return rt4plot::Point{1/t.frequency,weightedMode?t.weightedWindow:t.window};});
     spectralWindow->yAxis->setLabel(weightedMode?tr("Wtd. window"):tr("Window"));
     fitWindowY();
@@ -360,15 +360,15 @@ void TimeSeriesWidget::updateFold()
         std::stable_sort(points.begin(),points.end(),[](auto a,auto b){return a.phase<b.phase;});
         plotted_=std::move(points);
         const auto count=plotted_.size()*cycles;
-        phasePlot->graph(0)->setSource(count,[this](std::size_t i){
+        phasePlot->graph(0)->setStableSource(count,[this](std::size_t i){
             const auto& p=plotted_[i%plotted_.size()];
             return rt4plot::Point{p.phase+double(i/plotted_.size()),result_->input.samples[p.sampleIndex].amplitude};});
         phasePlot->graph(0)->setScatterStyle(markers->isChecked()?rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc,4):rt4plot::MarkerStyle());
-        errors_->setSource(count,[this](std::size_t i){
+        errors_->setStableSource(count,[this](std::size_t i){
             const double e=result_->input.samples[plotted_[i%plotted_.size()].sampleIndex].effective;
             return rt4plot::ErrorPoint{e,e};});
         errors_->setVisible(errorBars->isChecked());
-        phasePlot->graph(1)->setSource(modelOverlay->isChecked()&&std::isfinite(model.power)?cycles*256+1:0,[this,reference](std::size_t i){
+        phasePlot->graph(1)->setStableSource(modelOverlay->isChecked()&&std::isfinite(model.power)?cycles*256+1:0,[this,reference](std::size_t i){
             const double x=i/256.;return rt4plot::Point{x,foldModel_.evaluatePhase(x,reference)};});
         fitPhaseY(cyclesChanged || forcePhaseYFit_);
         forcePhaseYFit_=false;

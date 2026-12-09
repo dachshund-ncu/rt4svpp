@@ -143,6 +143,105 @@ private slots:
         settings.setValue("Updates/automatic", false);
     }
 
+    void renderingLatencyPairing()
+    {
+        using namespace rt4plot;
+        ResourceManager manager;manager.setDetailedProfiling(true);
+        Scene a,b;a.map=b.map=false;a.axes=b.axes=false;
+        RenderHost first(a,manager,BackendChoice::Software),second(b,manager,BackendChoice::Software);
+        first.resize(320,320);second.resize(320,320);first.show();second.show();
+        QTRY_VERIFY(first.lastFrame().complete&&second.lastFrame().complete);
+        QTest::qWait(30);manager.resetStatistics();
+
+        // Idle, then two coalesced requests without allowing a paint between.
+        QTest::qWait(150);QVERIFY(manager.diagnostics().workspaceLatencyMs.empty());
+        first.requestFrame();QTest::qSleep(80);
+        QElapsedTimer latest;latest.start();first.requestFrame();second.requestFrame();
+        QTRY_COMPARE(manager.diagnostics().workspaceTimings.size(),std::size_t(1));
+        auto t=manager.diagnostics().workspaceTimings.front();auto p=first.diagnostics();
+        QVERIFY(t.readyMs>=80);QCOMPARE(t.requests,std::uint64_t(3));QCOMPARE(t.coalesced,std::uint64_t(1));
+        QVERIFY(p.readyLatencyMs>=80);QVERIFY(p.latestReadyLatencyMs>=0&&p.latestReadyLatencyMs<=latest.elapsed()+20);
+        QVERIFY(p.readyLatencyMs-p.latestReadyLatencyMs>=70);
+        QVERIFY(p.schedulingMs>=70&&p.renderWorkMs>=0);
+        QVERIFY(t.readyMs<=latest.elapsed()+110);
+        const auto count=manager.diagnostics().workspaceTimings.size();
+        QTest::qWait(150);QCOMPARE(manager.diagnostics().workspaceTimings.size(),count);
+        // A spontaneous capture/expose is not paired with an ancient request.
+        first.capture();QCOMPARE(manager.diagnostics().workspaceTimings.size(),count);
+
+        // A pending hidden participant is cancelled, not carried across idle.
+        manager.resetStatistics();second.requestFrame();first.requestFrame();second.hide();
+        QTRY_VERIFY(!first.hasPendingFrame());
+        auto cancelled=manager.diagnostics();
+        QCOMPARE(cancelled.cancelledRequests,std::uint64_t(1));QCOMPARE(cancelled.cancelledBatches,std::uint64_t(1));
+        QVERIFY(cancelled.workspaceLatencyMs.empty());QCOMPARE(cancelled.workspaceTimings.size(),std::size_t(1));QVERIFY(cancelled.workspaceTimings.front().cancelled);QVERIFY(cancelled.workspaceTimings.front().cancellationReason.contains("hidden"));
+        second.requestFrame();QTest::qSleep(160);
+        QElapsedTimer reveal;reveal.start();second.show();
+        QTRY_VERIFY(!second.hasPendingFrame());QTRY_VERIFY(!manager.diagnostics().workspaceLatencyMs.empty());
+        QVERIFY(second.diagnostics().readyLatencyMs>=0);
+        QVERIFY(second.diagnostics().readyLatencyMs<=reveal.elapsed()+20);
+        for(const auto& sample:manager.diagnostics().workspaceLatencyMs)QVERIFY(sample<=reveal.elapsed()+20);
+
+        // Explicit backend recreation terminates an old ticket, even if the
+        // requested mode is reapplied or a fallback canvas replaces it.
+        QTest::qWait(30);manager.resetStatistics();first.requestFrame();QTest::qSleep(120);
+        reveal.restart();first.recreate(BackendChoice::Software);
+        QTRY_VERIFY(!first.hasPendingFrame());
+        QVERIFY(manager.diagnostics().cancelledRequests>=1);
+        QVERIFY(first.diagnostics().readyLatencyMs>=0&&first.diagnostics().readyLatencyMs<=reveal.elapsed()+20);
+    }
+
+    void nativeDataPrimitives()
+    {
+        using namespace rt4plot;
+        ResourceManager manager;manager.setDetailedProfiling(true);
+        Scene scene;scene.map=false;scene.axes=false;scene.background=Qt::black;
+        scene.camera={{Range{60000,60000.00001},false},{Range{0,10},false}};
+        const double span=scene.camera.x.range.span();
+        auto x=[&](double f){return 60000+span*f;};
+        std::vector<QPointF> points{{x(.1),8},{x(.3),8},{x(.4),NAN},{x(.6),8},{x(.9),8}};
+        std::size_t accessed=0;
+        Polyline line;line.revision=nextIdentity();line.count=points.size();line.point=[&](std::size_t i){++accessed;return points[i];};line.color=Qt::red;line.width=2;line.sorted=true;line.persistent=true;
+        scene.polylines.push_back(line);
+        Polyline dots;dots.revision=nextIdentity();dots.count=1;dots.connected=false;dots.point=[&](std::size_t){return QPointF(x(.5),4);};
+        dots.color=Qt::green;dots.markerRadius=4;dots.uncertainty=[](std::size_t){return QPointF(1,2);};dots.errorColor=Qt::yellow;dots.whisker=14;dots.persistent=true;dots.uncertaintyRevision=nextIdentity();scene.polylines.push_back(dots);
+        scene.rectangles.push_back({QRectF(QPointF(x(.1),1),QPointF(x(.25),2)),Qt::blue,true});
+        const auto native=QApplication::platformName()!="offscreen"&&QApplication::platformName()!="minimal";
+        {
+            RenderHost host(scene,manager,native?BackendChoice::OpenGL:BackendChoice::Software);host.resize(500,300);host.show();host.requestFrame();
+            QTRY_VERIFY(host.lastFrame().complete&&host.lastFrame().usable);
+            QCOMPARE(host.lastFrame().gpu,native);
+            auto hasColor=[&](QImage image,QPointF p,QColor ink){
+                auto pixel=host.viewport().pixel(scene.camera,p)*host.viewport().dpr;
+                for(int dy=-2;dy<=2;++dy)for(int dx=-2;dx<=2;++dx){
+                    const auto q=pixel.toPoint()+QPoint(dx,dy);if(image.rect().contains(q)&&image.pixelColor(q)==ink)return true;
+                }return false;
+            };
+            auto verify=[&](QImage im){
+                QVERIFY(hasColor(im,{x(.2),8},Qt::red));QVERIFY(!hasColor(im,{x(.5),8},Qt::red));
+                QVERIFY(hasColor(im,{x(.5),4},Qt::green));QVERIFY(hasColor(im,{x(.5),5},Qt::yellow));
+                QVERIFY(hasColor(im,{x(.5),6},Qt::yellow));QVERIFY(hasColor(im,{x(.15),1.5},Qt::blue));
+            };
+            verify(host.capture());
+            if(native){
+                const auto previous=accessed;
+                for(int i=0;i<6&&host.diagnostics().gpuTiming.ms<0;++i){host.requestFrame();QTest::qWait(30);}
+                QVERIFY(host.diagnostics().gpuTiming.ms>=0);QCOMPARE(accessed,previous);
+                QVERIFY(manager.counters().geometryBytes>0);
+                // A provider mutation with a new revision invalidates cached
+                // projected geometry; non-persistent providers are reread.
+                points[0].setY(7);points[1].setY(7);scene.polylines[0].revision=nextIdentity();
+                host.requestFrame();auto im=host.capture();QVERIFY(hasColor(im,{x(.2),7},Qt::red));QVERIFY(accessed>previous);
+                scene.polylines[0].persistent=false;points[0].setY(6.5);points[1].setY(6.5);
+                host.requestFrame();im=host.capture();QVERIFY(hasColor(im,{x(.2),6.5},Qt::red));
+                points[0].setY(8);points[1].setY(8);host.recreate(BackendChoice::Software);
+                QTRY_VERIFY(host.lastFrame().complete);verify(host.capture());QCOMPARE(manager.counters().groups,std::size_t(0));
+            }
+        }
+        QCOMPARE(manager.counters().surfaceBytes,std::size_t(0));
+        QCOMPARE(manager.counters().geometryBytes,std::size_t(0));
+    }
+
     void renderingBackendDiagnostics()
     {
         using namespace rt4plot;

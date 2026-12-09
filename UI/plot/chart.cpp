@@ -23,7 +23,7 @@ void Series::setData(QVector<double> keys,QVector<double> values,bool sorted)
     const auto n=std::min(keys.size(),values.size());points->reserve(n);
     for(qsizetype i=0;i<n;++i)points->push_back({keys[i],values[i]});
     if(!sorted)std::stable_sort(points->begin(),points->end(),[](auto a,auto b){return a.key<b.key;});
-    setSource(points->size(),[points](std::size_t i){return points->at(i);});
+    setStableSource(points->size(),[points](std::size_t i){return points->at(i);});
 }
 void Series::setNative(const DatasetView& view,std::size_t epoch,Polarization pol,bool normalized)
 {
@@ -39,7 +39,7 @@ void Series::setNative(const DatasetView& view,std::size_t epoch,Polarization po
     });
 }
 ErrorSeries::ErrorSeries(Chart* chart):QObject(chart){chart->addErrorSeries(this);}
-void ErrorSeries::setData(QVector<double> errors){auto p=std::make_shared<QVector<double>>(std::move(errors));setSource(p->size(),[p](std::size_t i){return ErrorPoint{(*p)[i],(*p)[i]};});}
+void ErrorSeries::setData(QVector<double> errors){auto p=std::make_shared<QVector<double>>(std::move(errors));setStableSource(p->size(),[p](std::size_t i){return ErrorPoint{(*p)[i],(*p)[i]};});}
 
 ChartAxis::ChartAxis(Chart* chart,Side side):QObject(chart),chart_(chart),side_(side){}
 void ChartAxis::setRange(const Range& range){if(!Range::validRange(range)||(log_&&range.lower<=0)||range_==range)return;range_=range;emit rangeChanged(range_);chart_->dirty_=true;}
@@ -176,13 +176,13 @@ void Chart::rebuildScene(){
     scene_.source=nullptr;scene_.traces.clear();scene_.polylines.clear();scene_.segments.clear();scene_.markers.clear();scene_.text.clear();scene_.legendEntries.clear();scene_.legend=legend->style;
     for(auto* g:graphs_)if(g->visible()&&!g->data()->empty()){
         auto* data=g->data();auto native=g->native();bool gpuLine=false;
-        if(native&&native->trace.validFor(*native->view)&&g->lineStyle()==Series::Connected&&(g->pen().style()==Qt::SolidLine||g->pen().style()==Qt::DashLine||g->pen().style()==Qt::DashDotLine)&&(!scene_.source||(scene_.source==native->view&&scene_.normalized==native->normalized))){
+        if(native&&native->trace.validFor(*native->view)&&g->lineStyle()==Series::Connected&&g->pen().widthF()<=1&&(g->pen().style()==Qt::SolidLine||g->pen().style()==Qt::DashLine||g->pen().style()==Qt::DashDotLine)&&(!scene_.source||(scene_.source==native->view&&scene_.normalized==native->normalized))){
             scene_.source=native->view;scene_.normalized=native->normalized;auto t=native->trace;t.color=g->pen().color();t.style=g->pen().style();scene_.traces.push_back(t);gpuLine=true;
         }
-        Polyline p;p.count=data->size();p.revision=data->revision();p.point=[data=*data](std::size_t i){auto pt=data.at(i);return QPointF(pt.key,pt.value);};
+        Polyline p;p.count=data->size();p.revision=data->revision();p.persistent=data->persistent();p.point=[data=*data](std::size_t i){auto pt=data.at(i);return QPointF(pt.key,pt.value);};
         p.sorted=data->sorted();p.connected=!gpuLine&&g->lineStyle()==Series::Connected;p.color=g->pen().color();p.width=std::max(1.,g->pen().widthF());p.style=g->pen().style();
         if(g->scatterStyle().shape()!=MarkerStyle::None){p.markerRadius=g->scatterStyle().size()/2;p.markerColor=g->scatterStyle().color;}
-        for(auto* e:errors_)if(e->series==g&&e->visible()&&e->data()->size()){auto* errors=e->data();p.uncertainty=[errors=*errors](std::size_t i){auto e=errors.at(i);return QPointF(e.errorMinus,e.errorPlus);};p.errorColor=e->pen.color();p.whisker=e->whisker;break;}
+        for(auto* e:errors_)if(e->series==g&&e->visible()&&e->data()->size()){auto* errors=e->data();p.uncertainty=[errors=*errors](std::size_t i){auto e=errors.at(i);return QPointF(e.errorMinus,e.errorPlus);};p.uncertaintyRevision=errors->revision();p.persistent=p.persistent&&errors->persistent();p.errorColor=e->pen.color();p.whisker=e->whisker;break;}
         if(p.connected||p.markerRadius>0||p.uncertainty)scene_.polylines.push_back(std::move(p));
         if(!g->selection().empty()&&g->selection().index<data->size()){auto q=data->at(g->selection().index);if(std::isfinite(q.key)&&std::isfinite(q.value))scene_.markers.push_back({{q.key,q.value},g->selectionPen.color(),g->selectionRadius});}
         if(!g->name().isEmpty())scene_.legendEntries.push_back({g->name(),g->pen()});

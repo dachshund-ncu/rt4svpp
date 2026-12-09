@@ -166,7 +166,7 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
     const int precision=span>0&&std::isfinite(span)?std::clamp(static_cast<int>(std::ceil(-std::log10(span)))+2,1,9):4;
     plot->xAxis->setNumberPrecision(precision);
     auto* graph=plot->addGraph();
-    graph->setSource(count,[epoch,polarization](std::size_t i){
+    graph->setStableSource(count,[epoch,polarization](std::size_t i){
         const auto& e=epoch(i);return rt4plot::Point{e.mjd,std::isfinite(e.flux[polarization])?e.flux[polarization]:NAN};});
     static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};
     graph->setName(aov ? tr("AOV · %1–%2 km/s · %3")
@@ -175,7 +175,7 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
         tr("Velocity %1 km/s · %2").arg(nativeVelocity.value_or(snapshot->centralVelocity), 0, 'f', 6).arg(names[polarization]));
     auto* errors = new rt4plot::ErrorSeries(plot);
     errors->setDataPlottable(graph);
-    errors->setSource(count,[epoch,polarization](std::size_t i){
+    errors->setStableSource(count,[epoch,polarization](std::size_t i){
         const auto& e=epoch(i);const double v=e.rms[polarization];
         const double error=std::isfinite(e.flux[polarization])&&std::isfinite(v)&&v>=0?v:NAN;
         return rt4plot::ErrorPoint{error,error};});

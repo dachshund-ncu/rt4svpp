@@ -501,10 +501,10 @@ void Rms_sec_widget::fillWithData()
     RmsIntEnd->setMaximum(channels);
     recalculateIntegrationSlot();
     for(int pol=0;pol<4;++pol)
-        RmsVsTime->graph(pol)->setSource(size,[this,pol](std::size_t i){
+        RmsVsTime->graph(pol)->setStableSource(size,[this,pol](std::size_t i){
             if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
             const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.rms[pol]};});
-    tsysVsTime->graph(0)->setSource(size,[this](std::size_t i){
+    tsysVsTime->graph(0)->setStableSource(size,[this](std::size_t i){
         if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
         const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.systemTemperature};});
     // - skalowanie wykresów -
@@ -877,7 +877,7 @@ void Rms_sec_widget::recalculateIntegrationSlot()
     intVsTime->yAxis->setLabel(unit.isEmpty() ? tr("Integral (undeclared × km/s)") : tr("Integral (%1 km/s)").arg(unit));
     auto integrals=std::make_shared<const spectral_container::PolarizationSeries>(std::move(calki));
     for(int pol=0;pol<4;++pol)
-        intVsTime->graph(pol)->setSource((*integrals)[pol].size(),[this,integrals,pol](std::size_t i){
+        intVsTime->graph(pol)->setStableSource((*integrals)[pol].size(),[this,integrals,pol](std::size_t i){
             if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
             return rt4plot::Point{dataTable->observation(i).mjd,(*integrals)[pol][i]};});
 autoscaleGraph(intVsTime);

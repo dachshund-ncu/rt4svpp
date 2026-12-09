@@ -37,7 +37,15 @@ struct PlotDiagnostics {
     FrameMetrics frame;
     GpuTiming gpuTiming{0,-1};
     double readyLatencyMs=-1;
+    double latestReadyLatencyMs=-1,schedulingMs=-1,renderWorkMs=-1;
+    Id readyFrame=0;
     std::uint64_t frames=0,fallbackFrames=0,unavailableFrames=0,redrawRequests=0,coalescedRequests=0;
+};
+struct WorkspaceTiming {
+    double readyMs=0,renderWorkMs=0,schedulingMs=0,preparationMs=0;
+    std::uint64_t requests=0,coalesced=0;
+    bool cancelled=false,failed=false;
+    QString cancellationReason;
 };
 struct DiagnosticsSnapshot {
     Budgets budgets;
@@ -47,6 +55,8 @@ struct DiagnosticsSnapshot {
     std::vector<PlotDiagnostics> plots;
     std::map<QString,std::uint64_t> fallbackReasons;
     std::uint64_t fallbackEvents=0,fallbackFrames=0,unavailableFrames=0,redrawRequests=0,coalescedRequests=0;
+    std::uint64_t cancelledRequests=0,cancelledBatches=0,failedBatches=0;
+    std::vector<WorkspaceTiming> workspaceTimings;
     std::vector<double> workspaceLatencyMs; // bounded, chronological readiness batches
     double p50=-1,p95=-1,p99=-1;
 };
