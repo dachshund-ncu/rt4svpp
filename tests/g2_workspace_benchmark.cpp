@@ -35,7 +35,7 @@ void settle() {
 int main(int argc,char** argv)
 {
     if(argc!=7) {
-        std::cerr<<"Usage: g2-workspace-benchmark homogeneous|heterogeneous|fits count width samples output.json clientWidth\n";
+        std::cerr<<"Usage: g2-workspace-benchmark homogeneous|heterogeneous|distinct|repeated|fits|lines|analysis count width samples output.json clientWidth\n";
         return 2;
     }
     rt4plot::configureGraphics(false);
@@ -60,6 +60,45 @@ int main(int argc,char** argv)
     auto* host=view->renderHost();
     result["requested_backend"]=qEnvironmentVariable("RT4SVPP_MAP_BACKEND","auto");
     result["kind"]=type;result["epochs"]=count;result["channels"]=width;
+    if(type=="analysis"){
+        spectral_container dummy;
+        light_curve_widget collection(&dummy);collection.resize(std::stoi(argv[6]),1440);collection.show();
+        spectral_container::VelocityAverage snapshot{};
+        snapshot.mode=spectral_container::VelocityAverage::Mode::NearestVelocity;
+        snapshot.intensityUnit="K";snapshot.centralVelocity=snapshot.lowerVelocity=snapshot.upperVelocity=1.2;
+        const int observations=std::max(8,width);
+        double start=55000,finish=start;
+        for(int i=0;i<observations;++i){
+            spectral_container::VelocityAverageEpoch e{};e.mjd=start+i*1.7+.2*std::sin(i*.2);finish=e.mjd;
+            e.observationNumber=i+1;e.flux.fill(3.+2*std::sin((e.mjd-start)*.2));e.rms.fill(.1+.01*(i%9));e.native={1,1,1,1.2,1.2,1.2};snapshot.epochs.push_back(e);
+        }
+        collection.addCurve(std::move(snapshot),StokesI,false);
+        auto* tab=collection.openAnalysis();
+        tab->periodMax->setText("1000");tab->samplesPerPeak->setText("1");
+        const double period=1/(.001+(count-1.25)/(finish-start));
+        tab->periodMin->setText(QString::number(period,'g',17));
+        result["requested_trials"]=count;result["sample_count"]=observations;
+        if(!tab->computeButton->isEnabled()){result["error"]=tab->status->text();result["grid_info"]=tab->gridInfo->text();}
+        else{
+            timer.start();tab->compute();
+            while(tab->busy()&&timer.elapsed()<180000){settle();QThread::msleep(1);}
+            settle();result["compute_publish_ms"]=ms(timer);
+            if(tab->currentResult()){
+                result["actual_trials"]=qint64(tab->result()->trials.size());result["scan_ms"]=tab->result()->scanMs;result["peak_ms"]=tab->result()->peakMs;result["fap_ms"]=tab->result()->fapMs;result["plot_preparation_ms"]=tab->property("plotPreparationMs").toDouble();
+                auto* p=tab->periodogram;
+                for(int i=0;i<samples;++i){
+                    timer.start();for(auto* c:{p,tab->spectralWindow,tab->phasePlot})c->replot();settle();
+                    frames.append(QJsonObject{{"action","three_redraw"},{"workspace_ms",ms(timer)},{"period_cpu_ms",p->host()->lastFrame().cpuMs},
+                        {"window_cpu_ms",tab->spectralWindow->host()->lastFrame().cpuMs},{"phase_cpu_ms",tab->phasePlot->host()->lastFrame().cpuMs}});
+                    timer.restart();tab->phaseOffset->setValue(i%2?25:-25);settle();frames.append(QJsonObject{{"action","phase_shift"},{"workspace_ms",ms(timer)}});
+                }
+                p->exportRaster(QString(argv[5])+".png",QSize(1800,900),1.5);
+                p->exportPdf(QString(argv[5])+".pdf",QSize(1800,900));
+            }else result["error"]=tab->status->text();
+        }
+        result["frames"]=frames;result["rss_kib"]=rss("VmRSS");result["peak_rss_kib"]=rss("VmHWM");
+        QFile out(argv[5]);if(!out.open(QIODevice::WriteOnly))return 1;out.write(QJsonDocument(result).toJson());return result.contains("error")?1:0;
+    }
     timer.start();
     if(type=="fits") {
         QStringList paths=QDir("sample_data").entryList({"*.fits"},QDir::Files,QDir::Name);
@@ -67,12 +106,13 @@ int main(int argc,char** argv)
         for(int i=0;i<std::min(count,int(paths.size()));++i)
             inputs.push_back(QDir("sample_data").absoluteFilePath(paths[i]).toStdString());
         view->dataTable->load(inputs);
-    }else *view->dataTable=gpu_test::synthetic(count,width,type=="heterogeneous",726141);
+    }else *view->dataTable=gpu_test::synthetic(count,width,type=="heterogeneous",726141,type=="distinct"?1:type=="repeated"?16:0);
     result["load_ms"]=ms(timer);
     result["loaded_epochs"]=qint64(view->dataTable->size());
     qint64 nativeCells=0;
     for(const auto& o:view->dataTable->observations())nativeCells+=o.channels.size();
     result["native_cells"]=nativeCells;
+    std::size_t unique=0;double previousMjd=-INFINITY;for(auto& o:view->dataTable->observations()){if(o.mjd!=previousMjd)++unique;previousMjd=o.mjd;}result["distinct_mjd"]=qint64(unique);
     result["loaded_rss_kib"]=rss("VmRSS");
     auto awaitFrame=[&](rt4plot::Id previous) {
         QElapsedTimer timeout;timeout.start();
@@ -86,7 +126,9 @@ int main(int argc,char** argv)
     double firstUsable=-1;
     timer.start();
     QJsonArray initialFrames;
+    auto mapCompletion=host->frameCompleted;
     if(host)host->frameCompleted=[&](const rt4plot::FrameMetrics& f){
+        if(mapCompletion)mapCompletion(f);
         if(f.usable&&firstUsable<0)firstUsable=ms(timer);
         initialFrames.append(QJsonObject{{"elapsed_ms",ms(timer)},{"frame",qint64(f.frame)},
             {"stats_ms",f.statsMs},{"layout_ms",f.layoutMs},{"cpu_ms",f.cpuMs},{"upload_ms",f.uploadMs},
@@ -99,7 +141,7 @@ int main(int argc,char** argv)
     result["first_complete_ms"]=ms(timer);
     result["initial_frames"]=initialFrames;
     if(host) {
-        host->frameCompleted={};
+        host->frameCompleted=mapCompletion;
         result["gl_renderer"]=host->capabilities().renderer;
         result["gl_version"]=host->capabilities().version;
         result["gpu"]=host->lastFrame().gpu;
@@ -111,22 +153,64 @@ int main(int argc,char** argv)
     }
     result["window_width"]=window.width();result["window_height"]=window.height();
     result["dpr"]=window.devicePixelRatioF();
-    auto measure=[&](const char* name,auto action) {
-        const auto previous=host?host->lastFrame().frame:0;
-        const auto before=host?host->resourceCounters():rt4plot::ResourceCounters{};
-        timer.start();action();awaitFrame(previous);
-        QJsonObject row{{"action",name},{"workspace_ms",ms(timer)}};
-        if(host) {
-            const auto f=host->lastFrame();const auto after=host->resourceCounters();
-            row["frame"]=qint64(f.frame);row["stats_ms"]=f.statsMs;row["layout_ms"]=f.layoutMs;
-            row["upload_ms"]=f.uploadMs;row["cpu_ms"]=f.cpuMs;row["gpu"]=f.gpu;
-            row["swap_ms"]=f.swapMs;row["reason"]=f.reason;
-            row["sample_bytes"]=qint64(after.sampleBytes-before.sampleBytes);
-            row["cache_bytes"]=qint64(after.cacheBytes);row["surface_bytes"]=qint64(after.surfaceBytes);
-            QJsonArray times;for(auto t:host->takeGpuTimings())times.append(QJsonObject{{"frame",qint64(t.frame)},{"ms",t.ms}});
-            row["gpu_timings"]=times;
+    if(type=="lines"){
+        auto* single=window.ssWidget;single->reset();auto* chart=single->SingleSpectrumWidget;
+        timer.start();for(int i=0;i<count;++i)single->addSpectrumToPlot(i,StokesI);
+        result["add_traces_ms"]=ms(timer);
+        auto* lines=chart->host();
+        timer.restart();window.display_single_spectrum();single->setDefaultRangeSlot();
+        auto await=[&](rt4plot::Id previous){
+            QElapsedTimer limit;limit.start();
+            do{settle();if(lines->lastFrame().frame!=previous&&lines->lastFrame().complete)return;QThread::msleep(1);}while(limit.elapsed()<30000);
+            throw std::runtime_error("Line frame timed out");
+        };
+        await(0);result["line_first_ms"]=ms(timer);
+        result["visible_traces"]=chart->graphCount();
+        for(auto name:{"redraw","zoom"})for(int i=0;i<samples;++i){
+            auto prev=lines->lastFrame().frame;auto before=lines->resourceCounters();timer.restart();
+            if(QString(name)=="zoom"){chart->xAxis->scaleRange(i%2?1/.85:.85);chart->yAxis->scaleRange(i%2?1/.85:.85);}
+            chart->replot();await(prev);
+            const auto f=lines->lastFrame();auto after=lines->resourceCounters();
+            frames.append(QJsonObject{{"action",name},{"workspace_ms",ms(timer)},{"cpu_ms",f.cpuMs},{"layout_ms",f.layoutMs},{"upload_ms",f.uploadMs},
+                {"gpu",f.gpu},{"reason",f.reason},{"geometry_ms",f.geometryMs},{"sample_bytes",qint64(after.sampleBytes-before.sampleBytes)},{"cache_bytes",qint64(after.cacheBytes)}});
         }
-        frames.append(row);
+        lines->capture().save(QString(argv[5])+".png");
+        result["frames"]=frames;result["rss_kib"]=rss("VmRSS");result["peak_rss_kib"]=rss("VmHWM");
+        QFile out(argv[5]);if(!out.open(QIODevice::WriteOnly))return 1;out.write(QJsonDocument(result).toJson());return 0;
+    }
+    std::vector<rt4plot::FrameMetrics> mapFrames,spectrumFrames,lightFrames;
+    auto* spectrumHost=view->spectrumPlot->host();auto* lightHost=view->lcsPlot->host();
+    auto spCompletion=spectrumHost->frameCompleted,lcCompletion=lightHost->frameCompleted;
+    host->frameCompleted=[&](const rt4plot::FrameMetrics& f){if(mapCompletion)mapCompletion(f);mapFrames.push_back(f);};
+    spectrumHost->frameCompleted=[&](const rt4plot::FrameMetrics& f){if(spCompletion)spCompletion(f);spectrumFrames.push_back(f);};
+    lightHost->frameCompleted=[&](const rt4plot::FrameMetrics& f){if(lcCompletion)lcCompletion(f);lightFrames.push_back(f);};
+    auto measure=[&](const char* name,auto action) {
+        const auto previous=host->lastFrame().frame;
+        const auto before=host->resourceCounters();
+        view->resetPreviewPreparationTiming();
+        mapFrames.clear();spectrumFrames.clear();lightFrames.clear();
+        timer.start();action();awaitFrame(previous);settle();
+        const double elapsed=ms(timer);
+        const auto after=host->resourceCounters();
+        auto sum=[](const auto& frames,auto member){double result=0;for(const auto& f:frames)result+=f.*member;return result;};
+        using M=rt4plot::FrameMetrics;
+        QJsonObject row{{"action",name},{"workspace_ms",elapsed},{"frame",qint64(host->lastFrame().frame)},
+            {"stats_ms",sum(mapFrames,&M::statsMs)},{"layout_ms",sum(mapFrames,&M::layoutMs)},{"geometry_ms",sum(mapFrames,&M::geometryMs)},
+            {"upload_ms",sum(mapFrames,&M::uploadMs)},{"cpu_ms",sum(mapFrames,&M::cpuMs)},{"gpu",host->lastFrame().gpu},
+            {"spectrum_cpu_ms",sum(spectrumFrames,&M::cpuMs)},{"lightcurve_cpu_ms",sum(lightFrames,&M::cpuMs)},
+            {"preview_prepare_ms",view->previewPreparationMs()},{"swap_ms",host->lastFrame().swapMs},
+            {"sample_bytes",qint64(after.sampleBytes-before.sampleBytes)},{"evictions",qint64(after.evictions-before.evictions)},
+            {"cache_hits",qint64(after.hits-before.hits)},{"cache_misses",qint64(after.misses-before.misses)},
+            {"cache_bytes",qint64(after.cacheBytes)},{"surface_bytes",qint64(after.surfaceBytes)},{"framebuffer_bytes",qint64(after.framebufferBytes)},
+            {"geometry_bytes",qint64(after.geometryBytes)},{"overlay_bytes",qint64(after.overlayBytes)},{"software_raster_bytes",qint64(after.softwareRasterBytes)},
+            {"map_frames",int(mapFrames.size())},{"reason",host->lastFrame().reason}};
+        QJsonArray detail;int fallback=0,pending=0;quint64 scanned=0;
+        for(const auto& f:mapFrames){if(!f.gpu)++fallback;if(f.pending)++pending;scanned+=f.statistics.scannedCells;
+            detail.append(QJsonObject{{"id",qint64(f.frame)},{"gpu",f.gpu},{"pending",f.pending},{"usable",f.usable},{"reason",f.reason},
+                {"stats_ms",f.statsMs},{"geometry_ms",f.geometryMs},{"upload_ms",f.uploadMs},{"cpu_ms",f.cpuMs}});}
+        row["map_frame_details"]=detail;row["fallback_frames"]=fallback;row["pending_frames"]=pending;row["scanned_cells"]=qint64(scanned);
+        QJsonArray times;for(auto t:host->takeGpuTimings())times.append(QJsonObject{{"frame",qint64(t.frame)},{"ms",t.ms}});
+        row["gpu_timings"]=times;frames.append(row);
     };
     auto canvas=[&]()->QWidget*{return host?host->canvas():view->heatMapPlot;};
     auto plotRect=[&](){return host?host->viewport().logicalPlot().toRect():view->heatMapPlot->axisRect()->rect();};
@@ -146,15 +230,21 @@ int main(int argc,char** argv)
         QApplication::sendEvent(w,&release);
     };
     try {
-        for(int i=0;i<samples;++i)measure("palette",[&]{view->setColorGradient(i%2?QCPColorGradient::gpJet:QCPColorGradient::gpThermal);});
+        for(int i=0;i<samples;++i)measure("palette",[&]{view->setColorGradient(i%2?rt4plot::Palette::Jet:rt4plot::Palette::Thermal);});
         for(int i=0;i<samples;++i)measure("log",[&]{view->setLogScale->setChecked(i%2==0);view->setLogScale_slot();});
         if(host)for(int i=0;i<samples;++i)measure("map",[&]{host->requestFrame();});
+        const auto automatic=view->colorMapping().range();
+        const rt4plot::Axis colorAxis{automatic,view->colorMapping().logarithmic()};
+        const rt4plot::Range manual{colorAxis.coord(.1),colorAxis.coord(.9)};
+        for(int i=0;i<samples;++i)measure("threshold",[&]{view->nativeColorScale()->setRange(i%2?automatic:manual);});
+        view->nativeColorScale()->setRange(automatic);settle();
         for(int i=0;i<samples;++i)measure("zoom",[&]{wheel(i%2?120:-120);});
         if(samples>0){wheel(240);settle();}
         for(int i=0;i<samples;++i)measure("pan",[&]{pan(i%2?15:-15);});
         for(int i=0;i<samples;++i)measure("selection",[&]{const auto epoch=std::size_t(i)%view->dataTable->size();view->setMapPressed(epoch,view->dataTable->observation(epoch).channels.size()/2);});
         for(int i=0;i<samples;++i)measure("polarization",[&]{if(i%2)view->choosePolI();else view->choosePolV();});
     } catch(const std::exception& e){result["error"]=e.what();}
+    host->frameCompleted=mapCompletion;spectrumHost->frameCompleted=spCompletion;lightHost->frameCompleted=lcCompletion;
     result["frames"]=frames;
     result["elapsed_ms"]=ms(total);
     result["process_cpu_ms"]=1000.*(std::clock()-cpuStart)/CLOCKS_PER_SEC;
@@ -165,6 +255,7 @@ int main(int argc,char** argv)
         result["peak_staging_bytes"]=qint64(counters.peakStagingBytes);
         result["total_sample_bytes"]=qint64(counters.sampleBytes);
         host->capture().save(QString(argv[5])+".map.png");
+        QJsonArray finalQueries;for(auto t:host->takeGpuTimings())finalQueries.append(QJsonObject{{"frame",qint64(t.frame)},{"ms",t.ms}});result["final_gpu_timings"]=finalQueries;
         window.grab().save(QString(argv[5])+".png");
         view->clearDataset();
         result["after_clear_cache_bytes"]=qint64(host->resourceCounters().cacheBytes);

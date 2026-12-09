@@ -1,3 +1,4 @@
+#include "UI/plot_backend_choice.h"
 #include "export_destination.h"
 #include "single_spec_widget.h"
 
@@ -8,65 +9,14 @@
 #include <array>
 
 namespace {
-class SingleSpectrumPlot final : public QCustomPlot
-{
-public:
-    using QCustomPlot::QCustomPlot;
-
-    void prepareForDisplay(bool contentChanged)
-    {
-        const bool geometryChanged = viewport() != rect();
-        const double ratio = devicePixelRatioF();
-        const bool scaleChanged = !qFuzzyCompare(ratio, bufferDevicePixelRatio());
-        if (geometryChanged)
-            setViewport(rect());
-        if (scaleChanged)
-            setBufferDevicePixelRatio(ratio);
-
-        // Consume any resize replot as part of the same activation refresh.
-        if (contentChanged || geometryChanged || scaleChanged || mReplotQueued)
-            replot(rpQueuedRefresh);
-    }
-
-protected:
-    void wheelEvent(QWheelEvent* event) override
-    {
-        auto* plotArea = axisRect();
-        const QPointF cursor = event->position();
-        if (!interactions().testFlag(QCP::iRangeZoom) || !plotArea->rect().contains(cursor.toPoint())) {
-            QCustomPlot::wheelEvent(event);
-            return;
-        }
-
-        // Wheel zoom uses the axes directly. QCustomPlot otherwise hit-tests every
-        // visible trace before forwarding the event to the axis rect.
-        emit mouseWheel(event);
-        const double steps = event->angleDelta().y() / 120.0;
-        if (steps != 0.0) {
-            xAxis->scaleRange(std::pow(plotArea->rangeZoomFactor(Qt::Horizontal), steps),
-                              xAxis->pixelToCoord(cursor.x()));
-            yAxis->scaleRange(std::pow(plotArea->rangeZoomFactor(Qt::Vertical), steps),
-                              yAxis->pixelToCoord(cursor.y()));
-            replot(rpQueuedReplot);
-        }
-        event->accept();
-    }
-
-    void resizeEvent(QResizeEvent*) override
-    {
-        setViewport(rect());
-        replot(rpQueuedReplot);
-    }
-};
-
 QString observationLabel(int epoch, const Observation& observation)
 {
     return QStringLiteral("[%1] %2").arg(epoch).arg(QString::fromStdString(observation.isoTime));
 }
 }
 
-single_spec_widget::single_spec_widget(spectral_container * dataTable)
-    : dataTable(dataTable), SingleSpectrumWidget(new SingleSpectrumPlot(this))
+single_spec_widget::single_spec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,const rt4plot::DatasetView* native)
+    : dataTable(dataTable), SingleSpectrumWidget(new rt4plot::Chart(this,resources,nullptr,applicationPlotBackend())),native_(native?native:&localView_)
 {
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
@@ -76,6 +26,8 @@ single_spec_widget::single_spec_widget(spectral_container * dataTable)
     connectEv();
     setUpGraphs();
 }
+
+single_spec_widget::~single_spec_widget(){delete SingleSpectrumWidget;}
 
 void single_spec_widget::setUpButtons()
 {
@@ -158,7 +110,7 @@ void single_spec_widget::updateLegendVisibility()
 void single_spec_widget::queuePlotRefresh()
 {
     if (SingleSpectrumWidget->isVisible())
-        SingleSpectrumWidget->replot(QCustomPlot::rpQueuedReplot);
+        SingleSpectrumWidget->replot(rt4plot::Chart::Queued);
     else
         refreshPending = true;
 }
@@ -170,12 +122,11 @@ void single_spec_widget::showEvent(QShowEvent* event)
         rescaleGraph(SingleSpectrumWidget);
         fitPending = false;
     }
-    const bool contentChanged = refreshPending;
     refreshPending = false;
-    static_cast<SingleSpectrumPlot*>(SingleSpectrumWidget)->prepareForDisplay(contentChanged);
+    SingleSpectrumWidget->replot();
 }
 
-void single_spec_widget::styleSpectrum(QCPGraph* graph, std::size_t index) const
+void single_spec_widget::styleSpectrum(rt4plot::Series* graph, std::size_t index) const
 {
     // Each pair keeps the same hue across themes and contrasts with the plot background.
     static constexpr std::array<QRgb, 8> light = {
@@ -188,12 +139,13 @@ void single_spec_widget::styleSpectrum(QCPGraph* graph, std::size_t index) const
     };
     static constexpr std::array styles = {Qt::SolidLine, Qt::DashLine, Qt::DashDotLine};
     QPen pen(QColor::fromRgb((darkMode ? dark : light)[index % light.size()]));
-    // QCustomPlot can draw a one-pixel stroke through Qt's fast cosmetic pen path.
+    // rt4plot::Chart can draw a one-pixel stroke through Qt's fast cosmetic pen path.
     pen.setWidthF(1.0);
     pen.setStyle(styles[(index / light.size()) % styles.size()]);
     graph->setPen(pen);
     pen.setWidthF(2.5);
-    graph->selectionDecorator()->setPen(pen);
+    graph->selectionPen=pen;
+    graph->setSelectable(true);
 }
 
 void single_spec_widget::connectEv()
@@ -209,8 +161,8 @@ void single_spec_widget::connectEv()
     connect(showLegend, &QCheckBox::toggled, this, &single_spec_widget::updateLegendVisibility);
 
     // -- akcje na widmie single spectrum --
-    connect(SingleSpectrumWidget->xAxis, SIGNAL(rangeChanged(QCPRange)), SingleSpectrumWidget->xAxis2, SLOT(setRange(QCPRange)));
-    connect(SingleSpectrumWidget->yAxis, SIGNAL(rangeChanged(QCPRange)), SingleSpectrumWidget->yAxis2, SLOT(setRange(QCPRange)));
+    connect(SingleSpectrumWidget->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), SingleSpectrumWidget->xAxis2, SLOT(setRange(rt4plot::Range)));
+    connect(SingleSpectrumWidget->yAxis, SIGNAL(rangeChanged(rt4plot::Range)), SingleSpectrumWidget->yAxis2, SLOT(setRange(rt4plot::Range)));
 }
 
 void single_spec_widget::setUpGraphs()
@@ -223,18 +175,15 @@ void single_spec_widget::setUpGraphs()
     SingleSpectrumWidget->xAxis2->setTickLabels(false);
     SingleSpectrumWidget->yAxis2->setTickLabels(false);
     // -- interakcje --
-    SingleSpectrumWidget->setInteractions(QCP::iRangeZoom | QCP::iSelectPlottables);
+    SingleSpectrumWidget->setInteractions(rt4plot::Chart::Zoom | rt4plot::Chart::Select);
     SingleSpectrumWidget->axisRect()->setRangeZoom(Qt::Horizontal| Qt::Vertical);
-    SingleSpectrumWidget->axisRect()->setRangeZoomAxes(SingleSpectrumWidget->xAxis, SingleSpectrumWidget->yAxis);
-    SingleSpectrumWidget->setSelectionRectMode(QCP::srmZoom);
-    SingleSpectrumWidget->setPlottingHint(QCP::phFastPolylines);
+    SingleSpectrumWidget->setSelectionRectMode(rt4plot::Chart::BoxZoom);
     // -- krzyżyk --
     SingleSpectrumWidget->setCursor(QCursor(Qt::CrossCursor));
     SingleSpectrumWidget->legend->setMargins(QMargins(8, 4, 8, 4));
-    SingleSpectrumWidget->legend->setIconBorderPen(Qt::NoPen);
 }
 
-void single_spec_widget::rescaleGraph(QCustomPlot * plot)
+void single_spec_widget::rescaleGraph(rt4plot::Chart * plot)
 {
     plot->rescaleAxes();
     double max_x, min_x, max_y, min_y;
@@ -253,13 +202,9 @@ void single_spec_widget::addSpectrumToPlot(int epochNo, Polarization polarizatio
     if (epochNo < 0 || static_cast<std::size_t>(epochNo) >= dataTable->size())
         return;
     const auto& observation = dataTable->observation(epochNo);
-    const auto& velocity = observation.velocityKmPerSecond;
-    const auto& flux = observation.flux[polarization];
     auto* graph = SingleSpectrumWidget->addGraph();
-    flux.visit([&](const auto& row) {
-        graph->setData(QVector<double>(velocity.begin(), velocity.end()),
-                       QVector<double>(row.begin(), row.end()), velocity.front() < velocity.back());
-    });
+    if(native_==&localView_ && localView_.data()!=dataTable)localView_.publish(*dataTable);
+    graph->setNative(*native_,epochNo,polarization);
     static constexpr std::array polarizationNames = {"I", "V", "LHC", "RHC"};
     graph->setName(QStringLiteral("%1 · %2").arg(observationLabel(epochNo, observation),
                                                 QLatin1String(polarizationNames[polarization])));
@@ -348,8 +293,7 @@ void single_spec_widget::darthMode(bool enabled)
 {
     darkMode = enabled;
     const QColor foreground = enabled ? QColor(Qt::white) : QColor("#514349");
-    SingleSpectrumWidget->setBackground(Qt::transparent);
-    SingleSpectrumWidget->axisRect()->setBackground(Qt::transparent);
+    SingleSpectrumWidget->setBackground(enabled?QColor("#252525"):QColor("#FBF0F3"));
     colorSpines(SingleSpectrumWidget, QPen(foreground));
     auto* legend = SingleSpectrumWidget->legend;
     legend->setTextColor(foreground);
@@ -362,12 +306,12 @@ void single_spec_widget::darthMode(bool enabled)
     queuePlotRefresh();
 }
 
-void single_spec_widget::colorSpines(QCustomPlot *plot, QPen pendulum)
+void single_spec_widget::colorSpines(rt4plot::Chart *plot, QPen pendulum)
 {
-    plot->axisRect()->axis(QCPAxis::atTop)->setBasePen(pendulum);
-    plot->axisRect()->axis(QCPAxis::atLeft)->setBasePen(pendulum);
-    plot->axisRect()->axis(QCPAxis::atBottom)->setBasePen(pendulum);
-    plot->axisRect()->axis(QCPAxis::atRight)->setBasePen(pendulum);
+    plot->axisRect()->axis(rt4plot::ChartAxis::Top)->setBasePen(pendulum);
+    plot->axisRect()->axis(rt4plot::ChartAxis::Left)->setBasePen(pendulum);
+    plot->axisRect()->axis(rt4plot::ChartAxis::Bottom)->setBasePen(pendulum);
+    plot->axisRect()->axis(rt4plot::ChartAxis::Right)->setBasePen(pendulum);
     // - zmiana kolorów czcionki -
     // ticklabele
     plot->xAxis->setTickLabelColor(pendulum.color());
@@ -397,6 +341,8 @@ void single_spec_widget::reset()
     SingleSpectrumWidget->yAxis->setLabel(unit.empty() ? tr("Amplitude (undeclared)") :
         tr("Amplitude (%1)").arg(QString::fromStdString(unit)));
     SingleSpectrumWidget->clearGraphs();
+    if(native_==&localView_)localView_.publish(*dataTable);
+    SingleSpectrumWidget->collectObsolete();
     epochsPlotted.clear();
     plottedUnits.clear();
     fitPending = false;

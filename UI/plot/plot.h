@@ -20,9 +20,18 @@ using Id = std::uint64_t;
 Id nextIdentity();
 struct Range {
     double lower=0, upper=1;
+    Range()=default;Range(double a,double b):lower(a),upper(b){}
     double span() const { return upper-lower; }
+    double size() const { return span(); }
+    bool contains(double v)const{return v>=lower&&v<=upper;}
+    double center() const { return lower+span()/2; }
+    static constexpr double minRange=1e-280,maxRange=1e250;
+    static bool validRange(Range r){return r.valid()&&r.lower>-maxRange&&r.upper<maxRange&&r.span()>minRange&&r.span()<maxRange;}
+    static bool validRange(double a,double b){return validRange({a,b});}
+    void expand(Range r){lower=std::min(lower,r.lower);upper=std::max(upper,r.upper);}
     bool valid() const;
     bool operator==(Range r) const { return lower==r.lower && upper==r.upper; }
+    bool operator!=(Range r) const { return !(*this==r); }
 };
 struct Axis {
     Range range;
@@ -38,10 +47,10 @@ struct Viewport {
     QSize logical;
     double dpr=1;
     QRect physicalPlot;
-    // Temporary G.2 adapter: QCP uses inclusive QRect::bottom() (one
-    // logical pixel above mathematical lower edge). Keep the convention
-    // explicit rather than silently shifting a native bin during migration.
-    std::optional<QRectF> legacyQcpRect;
+    // Native QWidget integer axis rectangle: y origin is its inclusive
+    // bottom pixel. Headless mathematical viewports use edge coordinates.
+    // Preserve the established exact physical-cell hit transform.
+    std::optional<QRectF> logicalWidgetRect;
     QSize framebuffer() const;
     static Viewport layout(QSize logical,double dpr,bool axes=true);
     QRectF logicalPlot() const;
@@ -134,18 +143,29 @@ struct ColorStats {
 ColorStats exactStatistics(const DatasetView&,Range times,Range velocities,Polarization,bool normalized);
 
 // Separate model references, view state and renderer-independent primitives.
-struct Segment { QPointF a,b; QColor color; };
+struct Segment { QPointF a,b; QColor color; Qt::PenStyle style=Qt::SolidLine; double width=1; };
 struct Marker { QPointF center; QColor color; double radius=3; };
 struct ErrorBar { QPointF center; double minus=0,plus=0; QColor color; };
 struct Rectangle { QRectF coords; QColor color; };
 struct Trace {
     std::size_t epoch; Polarization pol; QColor color;
     Id generation=0,owner=0; // bound by host on first use
+    Qt::PenStyle style=Qt::SolidLine;
     bool validFor(const DatasetView& d)const{return epoch<d.size()&&(!generation||(generation==d.generation()&&owner==d.revisions()->owner));}
 };
 // Immutable analysis snapshots can be adapted without owning a plotted copy.
 // The accessor captures the shared scientific snapshot, not a rendering array.
-struct Polyline { Id revision=0; std::size_t count=0; std::function<QPointF(std::size_t)> point; QColor color; };
+struct Polyline {
+    Id revision=0; std::size_t count=0; std::function<QPointF(std::size_t)> point; QColor color;
+    bool connected=true,sorted=false;
+    Qt::PenStyle style=Qt::SolidLine;double width=1,markerRadius=0;
+    QColor markerColor, errorColor;
+    std::function<QPointF(std::size_t)> uncertainty;
+    double whisker=3;
+};
+struct TextAnnotation { QPointF center;QString text;QColor color;Qt::Alignment alignment=Qt::AlignLeft|Qt::AlignTop; };
+struct LegendEntry {QString name;QPen pen;};
+struct LegendStyle {bool visible=false;QFont font;QColor foreground=Qt::white,background{34,34,34,230};QPen border{QColor("#505050")};QMargins padding{8,4,8,4};};
 struct Scene {
     const DatasetView* source=nullptr;
     Camera camera;
@@ -160,6 +180,9 @@ struct Scene {
     std::vector<Marker> markers;
     std::vector<ErrorBar> errors;
     std::vector<Rectangle> rectangles;
+    std::vector<TextAnnotation> text;
+    std::vector<LegendEntry> legendEntries;
+    LegendStyle legend;
     Interaction interaction;
     QString xLabel="MJD",yLabel="Velocity (km/s)";
     // Optional consumer-supplied secondary axis and horizontal color scale.
@@ -180,7 +203,7 @@ struct StatisticsMetrics {
 struct FrameMetrics {
     Id frame=0;
     Range colorRange;
-    double statsMs=0,layoutMs=0,uploadMs=0,cpuMs=0,gpuMs=-1,changedMs=0,swapMs=-1;
+    double statsMs=0,layoutMs=0,geometryMs=0,uploadMs=0,cpuMs=0,gpuMs=-1,changedMs=0,swapMs=-1;
     bool gpu=false,complete=false,pending=false,usable=true;
     double firstUsableMs=-1;
     QString reason;
@@ -223,8 +246,8 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-void paintAxesAndOverlay(QPainter&,const Scene&,const Viewport&,Range colorRange,const AxisLayout* layout=nullptr);
-QImage softwareMap(const Scene&,const Viewport&,Range colorRange,std::size_t scratch=8*1024*1024);
-void paintSoftware(QPainter&,const Scene&,const Viewport&,Range colorRange,std::size_t scratch=8*1024*1024,const AxisLayout* layout=nullptr);
+void paintAxesAndOverlay(QPainter&,const Scene&,const Viewport&,Range colorRange,const AxisLayout* layout=nullptr,std::size_t scratch=8*1024*1024);
+QImage softwareMap(const Scene&,const Viewport&,Range colorRange,std::size_t scratch=8*1024*1024,double* geometryMs=nullptr);
+void paintSoftware(QPainter&,const Scene&,const Viewport&,Range colorRange,std::size_t scratch=8*1024*1024,const AxisLayout* layout=nullptr,double* geometryMs=nullptr);
 } // namespace rt4plot
 #endif

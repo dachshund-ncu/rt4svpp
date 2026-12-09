@@ -1,4 +1,6 @@
 #include "plot.h"
+#include <QPaintEngine>
+#include <QElapsedTimer>
 #include "data/velocity_grid.h"
 #include <QDate>
 #include <QFontMetrics>
@@ -33,10 +35,10 @@ Viewport Viewport::layout(QSize size,double dpr,bool axes){
     const QSize fb=v.framebuffer();int l=axes?qRound(75*dpr):0,r=axes?qRound(90*dpr):0,t=axes?qRound(16*dpr):0,b=axes?qRound(50*dpr):0;
     v.physicalPlot=QRect(l,t,std::max(0,fb.width()-l-r),std::max(0,fb.height()-t-b));return v;
 }
-QRectF Viewport::logicalPlot()const{if(legacyQcpRect)return *legacyQcpRect;return {physicalPlot.x()/dpr,physicalPlot.y()/dpr,physicalPlot.width()/dpr,physicalPlot.height()/dpr};}
-QPointF Viewport::pixel(const Camera& c,QPointF p)const {auto r=logicalPlot();return {r.left()+r.width()*c.x.fraction(p.x()),r.bottom()-(legacyQcpRect?1:0)-r.height()*c.y.fraction(p.y())};}
-QPointF Viewport::coordinate(const Camera& c,QPointF p)const {auto r=logicalPlot();return {c.x.coord((p.x()-r.left())/r.width()),c.y.coord((r.bottom()-(legacyQcpRect?1:0)-p.y())/r.height())};}
-QPointF Viewport::physicalCenter(const Camera& c,int x,int y)const {if(legacyQcpRect){auto r=*legacyQcpRect;return coordinate(c,{r.left()+(x+.5)*r.width()/physicalPlot.width(),r.top()+(y+.5)*r.height()/physicalPlot.height()});}return {c.x.coord((x+.5)/physicalPlot.width()),c.y.coord(1-(y+.5)/physicalPlot.height())};}
+QRectF Viewport::logicalPlot()const{if(logicalWidgetRect)return *logicalWidgetRect;return {physicalPlot.x()/dpr,physicalPlot.y()/dpr,physicalPlot.width()/dpr,physicalPlot.height()/dpr};}
+QPointF Viewport::pixel(const Camera& c,QPointF p)const {auto r=logicalPlot();return {r.left()+r.width()*c.x.fraction(p.x()),r.bottom()-(logicalWidgetRect?1:0)-r.height()*c.y.fraction(p.y())};}
+QPointF Viewport::coordinate(const Camera& c,QPointF p)const {auto r=logicalPlot();return {c.x.coord((p.x()-r.left())/r.width()),c.y.coord((r.bottom()-(logicalWidgetRect?1:0)-p.y())/r.height())};}
+QPointF Viewport::physicalCenter(const Camera& c,int x,int y)const {if(logicalWidgetRect){auto r=*logicalWidgetRect;return coordinate(c,{r.left()+(x+.5)*r.width()/physicalPlot.width(),r.top()+(y+.5)*r.height()/physicalPlot.height()});}return {c.x.coord((x+.5)/physicalPlot.width()),c.y.coord(1-(y+.5)/physicalPlot.height())};}
 std::vector<Tick> ticks(Axis axis,int count) {
     std::vector<Tick> result;if(!axis.valid())return result;
     count=std::clamp(count,2,20);
@@ -46,9 +48,9 @@ std::vector<Tick> ticks(Axis axis,int count) {
         for(int i=lo;i<=hi;i+=step){double x=std::pow(10.,i);if(std::isfinite(x))result.push_back({x,QString::number(x,'g',6)});}
     } else {
         double n=axis.range.span()/count,dec=std::pow(10.,std::floor(std::log10(n)));
-        if(dec>0&&std::isfinite(dec)){double q=n/dec, step=dec*(q<=1?1:q<=2?2:q<=5?5:10);
+        if(dec>0&&std::isfinite(dec)){double q=n/dec, step=dec*(q<=1.5?1:q<=2.25?2:q<=3.75?2.5:q<=7.5?5:10);
             double start=std::ceil(axis.range.lower/step)*step;
-            for(int i=0;i<count+2;++i){double x=start+i*step;if(x>axis.range.upper)break;if(x>=axis.range.lower&&(result.empty()||x>result.back().value))result.push_back({x,QString::number(x,'g',15)});}
+            for(int i=0;i<2*count+3;++i){double x=start+i*step;if(x>axis.range.upper)break;if(x>=axis.range.lower&&(result.empty()||x>result.back().value))result.push_back({x,QString::number(x,'g',15)});}
         }
     }
     if(result.empty()){auto x=axis.coord(.5);result.push_back({x,QString::number(x,'g',16)});}return result;
@@ -134,9 +136,10 @@ Range ColorStats::range(bool log)const{
     if(hi<=lo)hi=lo+std::max(lo*.1,1e-12);
     Range r{lo,hi};return r.valid()&&(!log||lo>0)&&r.lower> -1e250&&r.upper<1e250&&r.span()>1e-280&&r.span()<1e250&&!(r.lower>0&&std::isinf(r.upper/r.lower))&&!(r.upper<0&&std::isinf(r.lower/r.upper))?r:(log?Range{.1,1}:Range{0,1});
 }
-QImage softwareMap(const Scene&s,const Viewport&v,Range color,std::size_t scratch){
+QImage softwareMap(const Scene&s,const Viewport&v,Range color,std::size_t scratch,double* geometryMs){
     auto size=v.physicalPlot.size();QImage image(size,QImage::Format_ARGB32_Premultiplied);if(image.isNull())return image;image.fill(Qt::transparent);
     if(!s.source||!s.source->size())return image;
+    QElapsedTimer geometry;geometry.start();
     auto&d=*s.source;const auto&lut=paletteTable(s.palette);
     // Cache only viewport pixel maps, bounded by a fixed software scratch
     // ceiling. If many distinct grids exceed it, query their native edges on
@@ -155,6 +158,7 @@ QImage softwareMap(const Scene&s,const Viewport&v,Range color,std::size_t scratc
         if(it==mappings.end()&&mappings.size()<maxMappings){it=mappings.try_emplace(d.axisId(e)).first;auto& map=it->second;map.reserve(size.height());VelocityGrid grid(o.velocityKmPerSecond);for(double vel:velocities)map.push_back(grid.nearest(vel));}
         columns[x]={&o,it==mappings.end()?nullptr:&it->second,divisor};
     }
+    if(geometryMs)*geometryMs+=geometry.nsecsElapsed()/1e6;
     for(int y=0;y<size.height();++y){auto*row=reinterpret_cast<QRgb*>(image.scanLine(y));
         const Observation* previous=nullptr;QRgb colorValue=0;
         for(int x=0;x<size.width();++x){const auto&col=columns[x];if(col.observation!=previous){previous=col.observation;colorValue=0;if(previous){int ch=col.mapping?(*col.mapping)[y]:VelocityGrid(previous->velocityKmPerSecond).nearest(velocities[y]);if(ch>=0){double value=previous->flux[s.pol][ch]/col.divisor;int idx=colorIndex(value,color,s.logColor);if(idx>=0)colorValue=lut[idx];}}}row[x]=colorValue;}
@@ -234,26 +238,164 @@ void paintAxisDecorations(QPainter& p,const std::vector<AxisDecoration>& axes,QS
                 p.save();
                 p.translate(start?origin-margin-height:origin+margin+height,start?a.rect.bottom():a.rect.bottom()-a.rect.height());
                 p.rotate(start?-90:90);
-                p.drawText(QRectF(0,0,a.rect.height(),height),Qt::AlignCenter,a.label);
+                const double labelWidth=std::max<double>(a.rect.height(),QFontMetrics(a.labelFont).horizontalAdvance(a.label)+2);
+                p.drawText(QRectF((a.rect.height()-labelWidth)/2,0,labelWidth,height),Qt::AlignCenter|Qt::TextDontClip,a.label);
                 p.restore();
             }
         }
     }
     p.restore();
 }
-void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,const AxisLayout* layout){
+void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,const AxisLayout* layout,std::size_t scratch){
     AxisLayout local;if(!layout){local=prepareAxes(s,v,p.font());layout=&local;}
     auto rect=v.logicalPlot();p.save();p.setPen(s.foreground);p.setClipRect(rect);
     if(s.grid){QColor grid=s.foreground;grid.setAlpha(55);p.setPen(grid);for(auto t:layout->x) {auto q=v.pixel(s.camera,{t.value,s.camera.y.range.lower});p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));}for(auto t:layout->y){auto q=v.pixel(s.camera,{s.camera.x.range.lower,t.value});p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));}}
-    for(const auto& line:s.polylines){if(!line.point)continue;p.setPen(QPen(line.color,0));QPolygonF points;points.reserve(2049);for(std::size_t i=0;i<line.count;++i){auto q=v.pixel(s.camera,line.point(i));if(!std::isfinite(q.x())||!std::isfinite(q.y())){if(points.size()>1)p.drawPolyline(points);points.clear();continue;}points<<q;if(points.size()==2049){p.drawPolyline(points);auto last=points.back();points.clear();points<<last;}}if(points.size()>1)p.drawPolyline(points);}
-    auto draw=[&](QPointF a,QPointF b,QColor c){auto x=v.pixel(s.camera,a),y=v.pixel(s.camera,b);if(std::isfinite(x.x())&&std::isfinite(x.y())&&std::isfinite(y.x())&&std::isfinite(y.y())){p.setPen(c);p.drawLine(x,y);}};
-    for(auto l:s.segments)draw(l.a,l.b,l.color);
+    for(const auto& line:s.polylines){
+        if(!line.point||!line.count)continue;
+        std::size_t first=0,last=line.count;
+        if(line.sorted){
+            auto bound=[&](double key,bool upper){
+                std::size_t a=0,b=line.count;while(a<b){auto mid=a+(b-a)/2;double x=line.point(mid).x();if(x<key||(upper&&x==key))a=mid+1;else b=mid;}return a;
+            };
+            first=bound(s.camera.x.range.lower,false);last=bound(s.camera.x.range.upper,true);
+            if(first) --first;if(last<line.count)++last;
+        }
+        const bool dense=line.connected&&last-first>std::size_t(std::max(1,v.physicalPlot.width()))*4;
+        if(line.connected){
+            QPen pen(line.color,line.width,line.style);p.setPen(pen);
+            QPolygonF points;points.reserve(2049);
+            auto flush=[&](bool retain){if(points.size()>1)p.drawPolyline(points);auto end=points.isEmpty()?QPointF():points.back();points.clear();if(retain)points<<end;};
+            // Dense connected curves retain the first, last and extrema in
+            // original order within each physical pixel column. No scientific
+            // resampling or persistent plot array; gaps still break strokes.
+            int column=0;bool have=false;std::array<std::pair<std::size_t,QPointF>,4> envelope;
+            auto push=[&](QPointF q){points<<q;if(points.size()==2049)flush(true);};
+            auto emitEnvelope=[&]{if(!have)return;std::sort(envelope.begin(),envelope.end(),[](auto a,auto b){return a.first<b.first;});std::size_t previous=std::numeric_limits<std::size_t>::max();for(auto e:envelope)if(e.first!=previous){push(e.second);previous=e.first;}have=false;};
+            for(std::size_t i=first;i<last;++i){
+                auto q=v.pixel(s.camera,line.point(i));if(!std::isfinite(q.x())||!std::isfinite(q.y())){emitEnvelope();flush(false);continue;}
+                if(!dense){push(q);continue;}
+                const int x=int(std::clamp(std::floor(q.x()*v.dpr),-1e8,1e8));
+                if(!have||x!=column){emitEnvelope();column=x;for(auto& e:envelope)e={i,q};have=true;}
+                else{envelope[3]={i,q};if(q.y()<envelope[1].second.y())envelope[1]={i,q};if(q.y()>envelope[2].second.y())envelope[2]={i,q};}
+            }
+            emitEnvelope();flush(false);
+        }
+        const bool densePoints=line.sorted&&last-first>std::size_t(std::max(1,v.physicalPlot.width()))*4;
+        // Dense opaque points can be rasterized once into a bounded
+        // physical-pixel tile. Avoid thousands of tiny QPainter path
+        // tessellations. Sparse and vector targets retain exact strokes.
+        const bool opaqueErrors=(line.errorColor.isValid()?line.errorColor:line.color).alpha()==255;
+        const bool opaqueMarkers=(!line.markerColor.isValid()||line.markerColor.alpha()==255)&&line.color.alpha()==255;
+        const bool directRaster=densePoints&&v.physicalPlot.width()>0&&v.physicalPlot.height()>0&&
+            std::size_t(v.physicalPlot.width())*v.physicalPlot.height()*4<=scratch&&
+            p.paintEngine()&&(p.paintEngine()->type()==QPaintEngine::Raster||p.paintEngine()->type()==QPaintEngine::OpenGL2)&&
+            (!line.uncertainty||opaqueErrors)&&(!(line.markerRadius>0)||opaqueMarkers)&&(line.uncertainty||line.markerRadius>0);
+        QImage density;
+        if(directRaster){density=QImage(v.physicalPlot.size(),QImage::Format_ARGB32_Premultiplied);density.fill(Qt::transparent);}
+        auto span=[&](int y,int lo,int hi,QRgb color){
+            if(density.isNull()||y<0||y>=density.height())return;
+            lo=std::max(0,lo);hi=std::min(density.width()-1,hi);
+            if(lo>hi)return;auto* row=reinterpret_cast<QRgb*>(density.scanLine(y));std::fill(row+lo,row+hi+1,color);
+        };
+        if(line.uncertainty&&densePoints&&(line.errorColor.isValid()?line.errorColor:line.color).alpha()==255){
+            // O(viewport height) scratch. In a dense sorted series merge the
+            // *union* of opaque vertical error strokes in each physical
+            // column, retaining all distinct whisker rows and gaps. No
+            // averaging, sample exclusion, or changes to raw hit-testing.
+            p.setPen(QPen(line.errorColor.isValid()?line.errorColor:line.color,1));
+            const int height=v.physicalPlot.height(),top=v.physicalPlot.top();
+            std::vector<int> delta(height+1,0);std::vector<unsigned char> whiskers(height,0);
+            int column=0;bool have=false;
+            QVector<QLineF> bars;bars.reserve(3072);
+            auto push=[&](QLineF stroke){
+                if(density.isNull()){bars.append(stroke);if(bars.size()>=3072){p.drawLines(bars);bars.clear();}return;}
+                const auto color=(line.errorColor.isValid()?line.errorColor:line.color).rgba();
+                const int x1=qRound(stroke.x1()*v.dpr)-v.physicalPlot.left(),x2=qRound(stroke.x2()*v.dpr)-v.physicalPlot.left();
+                const int y1=qRound(stroke.y1()*v.dpr)-top,y2=qRound(stroke.y2()*v.dpr)-top;
+                const int thickness=std::max(1,qRound(v.dpr)),before=(thickness-1)/2,after=thickness/2;
+                if(y1==y2){for(int y=y1-before;y<=y1+after;++y)span(y,std::min(x1,x2),std::max(x1,x2),color);}
+                else for(int y=std::max(0,std::min(y1,y2));y<=std::min(height-1,std::max(y1,y2));++y)span(y,x1-before,x1+after,color);
+            };
+            auto flush=[&]{
+                if(!have)return;
+                const double x=column/v.dpr;int active=0,start=0;
+                for(int y=0;y<height;++y){
+                    const bool was=active>0;active+=delta[y];
+                    if(!was&&active>0)start=y;
+                    if(was&&active<=0)push(QLineF(x,(top+start)/v.dpr,x,(top+y-1)/v.dpr));
+                    if(whiskers[y])push(QLineF(x-line.whisker/2,(top+y)/v.dpr,x+line.whisker/2,(top+y)/v.dpr));
+                }
+                if(active>0)push(QLineF(x,(top+start)/v.dpr,x,(top+height-1)/v.dpr));
+                std::fill(delta.begin(),delta.end(),0);std::fill(whiskers.begin(),whiskers.end(),0);
+            };
+            for(auto i=first;i<last;++i){
+                auto q=line.point(i),err=line.uncertainty(i);
+                if(!std::isfinite(q.x())||!std::isfinite(q.y())||!std::isfinite(err.x())||!std::isfinite(err.y())||err.x()<0||err.y()<0)continue;
+                auto a=v.pixel(s.camera,{q.x(),q.y()+err.y()}),b=v.pixel(s.camera,{q.x(),q.y()-err.x()});
+                if(!std::isfinite(a.x())||!std::isfinite(a.y())||!std::isfinite(b.y())||a.x()<rect.left()-line.whisker||a.x()>rect.right()+line.whisker)continue;
+                const int x=qRound(a.x()*v.dpr);
+                if(!have||x!=column){flush();column=x;have=true;}
+                const auto ay=std::clamp(a.y()*v.dpr-top,-1.,double(height)),by=std::clamp(b.y()*v.dpr-top,-1.,double(height));
+                int lo=qRound(ay),hi=qRound(by);
+                if(lo>=0&&lo<height)whiskers[lo]=1;if(hi>=0&&hi<height)whiskers[hi]=1;
+                lo=std::max(0,lo);hi=std::min(height-1,hi);
+                if(lo<=hi){++delta[lo];--delta[hi+1];}
+            }
+            flush();if(!bars.isEmpty())p.drawLines(bars);
+        }else if(line.uncertainty){
+            p.setPen(QPen(line.errorColor.isValid()?line.errorColor:line.color,1));
+            QVector<QLineF> bars;bars.reserve(3072);
+            QPointF previousA,previousB;bool previous=false;
+            for(std::size_t i=first;i<last;++i){auto q=line.point(i),err=line.uncertainty(i);if(!std::isfinite(q.x())||!std::isfinite(q.y())||!std::isfinite(err.x())||!std::isfinite(err.y())||err.x()<0||err.y()<0)continue;
+                auto a=v.pixel(s.camera,{q.x(),q.y()-err.x()}),b=v.pixel(s.camera,{q.x(),q.y()+err.y()});if(!std::isfinite(a.x())||!std::isfinite(a.y())||!std::isfinite(b.y()))continue;
+                if(previous&&a==previousA&&b==previousB)continue;previous=true;previousA=a;previousB=b;
+                bars.append(QLineF(a,b));bars.append(QLineF(a-QPointF(line.whisker/2,0),a+QPointF(line.whisker/2,0)));bars.append(QLineF(b-QPointF(line.whisker/2,0),b+QPointF(line.whisker/2,0)));
+                if(bars.size()>=3072){p.drawLines(bars);bars.clear();}
+            }
+            if(!bars.isEmpty())p.drawLines(bars);
+        }
+        if(line.markerRadius>0){
+            p.setPen(QPen(line.markerColor.isValid()?line.markerColor:line.color,line.markerRadius*2,Qt::SolidLine,Qt::RoundCap));
+            QPolygonF points;points.reserve(2048);QPointF previous;bool have=false;
+            const bool bin=densePoints&&(!line.markerColor.isValid()||line.markerColor.alpha()==255)&&line.color.alpha()==255;
+            const int pad=int(std::ceil(line.markerRadius*v.dpr))+1,origin=v.physicalPlot.top()-pad;
+            std::vector<unsigned char> occupied(bin?v.physicalPlot.height()+2*pad+2:0,0);int lastColumn=0;bool columnSet=false;
+            for(std::size_t i=first;i<last;++i){auto q=v.pixel(s.camera,line.point(i));if(!std::isfinite(q.x())||!std::isfinite(q.y())||!rect.adjusted(-line.markerRadius,-line.markerRadius,line.markerRadius,line.markerRadius).contains(q))continue;
+                if(bin){
+                    const int x=qRound(q.x()*v.dpr),y=qRound(q.y()*v.dpr)-origin;
+                    if(!columnSet||x!=lastColumn){std::fill(occupied.begin(),occupied.end(),0);lastColumn=x;columnSet=true;}
+                    if(y<0||y>=int(occupied.size())||occupied[y])continue;occupied[y]=1;
+                    q=QPointF(x/v.dpr,(y+origin)/v.dpr);
+                }else if(have&&q==previous)continue;
+                previous=q;have=true;
+                if(!density.isNull()){
+                    const int x=qRound(q.x()*v.dpr)-v.physicalPlot.left(),y=qRound(q.y()*v.dpr)-v.physicalPlot.top();
+                    const double radius=line.markerRadius*v.dpr;
+                    const auto color=(line.markerColor.isValid()?line.markerColor:line.color).rgba();
+                    for(int dy=-int(radius);dy<=int(radius);++dy){int extent=int(std::sqrt(std::max(0.,radius*radius-dy*dy)));span(y+dy,x-extent,x+extent,color);}
+                }else{points<<q;if(points.size()==2048){p.drawPoints(points);points.clear();}}}
+            if(!points.isEmpty())p.drawPoints(points);
+        }
+        if(!density.isNull())p.drawImage(rect,density);
+    }
+    auto draw=[&](QPointF a,QPointF b,QColor c,Qt::PenStyle style=Qt::SolidLine,double width=1.){auto x=v.pixel(s.camera,a),y=v.pixel(s.camera,b);if(std::isfinite(x.x())&&std::isfinite(x.y())&&std::isfinite(y.x())&&std::isfinite(y.y())){p.setPen(QPen(c,width,style));p.drawLine(x,y);}};
+    for(auto l:s.segments)draw(l.a,l.b,l.color,l.style,l.width);
     for(auto b:s.errors){draw({b.center.x(),b.center.y()-b.minus},{b.center.x(),b.center.y()+b.plus},b.color);for(double y:{b.center.y()-b.minus,b.center.y()+b.plus}){auto q=v.pixel(s.camera,{b.center.x(),y});p.drawLine(q-QPointF(3,0),q+QPointF(3,0));}}
     for(auto a:s.markers){auto q=v.pixel(s.camera,a.center);p.setPen(a.color);p.setBrush(a.color);p.drawEllipse(q,a.radius,a.radius);p.setBrush(Qt::NoBrush);}
     for(auto a:s.rectangles){p.setPen(a.color);p.drawRect(QRectF(v.pixel(s.camera,a.coords.topLeft()),v.pixel(s.camera,a.coords.bottomRight())).normalized());}
     if(s.interaction.selection){auto h=*s.interaction.selection;auto q=v.pixel(s.camera,{h.mjd,h.velocity});p.setPen(s.selectionPen);p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));
         if(s.map&&s.source&&h.epoch<s.source->size()&&h.channel<s.source->record(h.epoch).channels.size()){auto tr=s.source->timeCell(h.epoch);VelocityGrid g(s.source->record(h.epoch).velocityKmPerSecond);auto row=g.row(h.channel);p.drawRect(QRectF(v.pixel(s.camera,{tr.lower,g.edge(row)}),v.pixel(s.camera,{tr.upper,g.edge(row+1)})).normalized());}}
-    p.restore();if(!s.axes)return;
+    for(const auto& t:s.text){auto q=v.pixel(s.camera,t.center);if(!std::isfinite(q.x())||!std::isfinite(q.y()))continue;p.setPen(t.color);auto bounds=p.fontMetrics().boundingRect(QRect(0,0,300,200),t.alignment,t.text);p.drawText(QRectF(q,QSizeF(bounds.size())),t.alignment,t.text);}
+    p.restore();
+    if(s.legend.visible&&!s.legendEntries.empty()){
+        p.save();p.setFont(s.legend.font);QFontMetrics fm(p.font());const int row=fm.height()+4;
+        const int count=std::min<int>(s.legendEntries.size(),std::max(0,int((rect.height()-10-s.legend.padding.top()-s.legend.padding.bottom())/row)));
+        if(count){int width=0;for(int i=0;i<count;++i)width=std::max(width,fm.horizontalAdvance(s.legendEntries[i].name));width=std::min(width+34+s.legend.padding.left()+s.legend.padding.right(),int(rect.width()-10));
+            QRectF box(rect.right()-width-5,rect.top()+5,width,count*row+s.legend.padding.top()+s.legend.padding.bottom());p.setPen(s.legend.border);p.setBrush(s.legend.background);p.drawRect(box);
+            for(int i=0;i<count;++i){double x=box.left()+s.legend.padding.left(),y=box.top()+s.legend.padding.top()+i*row;p.setPen(s.legendEntries[i].pen);p.drawLine(QPointF(x,y+row/2.),QPointF(x+24,y+row/2.));p.setPen(s.legend.foreground);p.drawText(QRectF(x+30,y,width-30,row),Qt::AlignVCenter,fm.elidedText(s.legendEntries[i].name,Qt::ElideRight,std::max(0,width-30-s.legend.padding.right())));}
+        }p.restore();
+    }
+    if(!s.axes)return;
     if(layout->decorations){paintAxisDecorations(p,*layout->decorations,v.logical);return;}
     p.save();p.setPen(s.foreground);p.drawRect(rect);
     int labelWidth=layout->labelWidth;
@@ -279,13 +421,13 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
     }else if(s.map&&s.embeddedColorbar){const auto&pal=paletteTable(s.palette);QRectF bar(rect.right()+8,rect.top(),12,rect.height());for(int i=0;i<350;++i){p.fillRect(QRectF(bar.left(),bar.bottom()-(i+1)*bar.height()/350,bar.width(),bar.height()/350+1/v.dpr),QColor::fromRgb(pal[i]));}p.drawRect(bar);p.drawText(QPointF(bar.right()+3,bar.top()+10),QString::number(color.upper,'g',4));p.drawText(QPointF(bar.right()+3,bar.bottom()),QString::number(color.lower,'g',4));}
     p.restore();
 }
-void paintSoftware(QPainter&p,const Scene&s,const Viewport&v,Range color,std::size_t scratch,const AxisLayout* layout){
+void paintSoftware(QPainter&p,const Scene&s,const Viewport&v,Range color,std::size_t scratch,const AxisLayout* layout,double* geometryMs){
     p.fillRect(QRectF(QPointF(),QSizeF(v.logical)),s.background);
-    if(s.map){auto image=softwareMap(s,v,color,scratch);if(!v.physicalPlot.isEmpty()&&image.isNull())throw std::bad_alloc();p.drawImage(v.logicalPlot(),image);}
-    else if(s.source){p.save();p.setClipRect(v.logicalPlot());for(const auto&t:s.traces){if(!t.validFor(*s.source))continue;auto&o=s.source->record(t.epoch);p.setPen(QPen(t.color,0));QPolygonF line;line.reserve(2049);
+    if(s.map){auto image=softwareMap(s,v,color,scratch,geometryMs);if(!v.physicalPlot.isEmpty()&&image.isNull())throw std::bad_alloc();p.drawImage(v.logicalPlot(),image);}
+    else if(s.source){p.save();p.setClipRect(v.logicalPlot());for(const auto&t:s.traces){if(!t.validFor(*s.source))continue;auto&o=s.source->record(t.epoch);p.setPen(QPen(t.color,0,t.style));QPolygonF line;line.reserve(2049);
       for(std::size_t i=0;i<o.channels.size();++i){auto q=v.pixel(s.camera,{o.velocityKmPerSecond[i],s.source->sample(t.epoch,i,t.pol,s.normalized)});if(!std::isfinite(q.x())||!std::isfinite(q.y())){if(line.size()>1)p.drawPolyline(line);line.clear();continue;}line<<q;if(line.size()==2049){p.drawPolyline(line);auto last=line.back();line.clear();line<<last;}}
       if(line.size()>1)p.drawPolyline(line);}
       p.restore();}
-    paintAxesAndOverlay(p,s,v,color,layout);
+    paintAxesAndOverlay(p,s,v,color,layout,scratch);
 }
 } // namespace rt4plot

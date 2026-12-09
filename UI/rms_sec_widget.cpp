@@ -1,10 +1,16 @@
+#include "UI/plot_backend_choice.h"
 #include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "rms_sec_widget.h"
 
-Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable)
-               : dataTable(dataTable)
+Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,const rt4plot::DatasetView* native)
+               : dataTable(dataTable),native_(native?native:&localView_)
 {
+    RmsVsTime=new rt4plot::Chart(RmsVsTime_w,resources,nullptr,applicationPlotBackend());tsysVsTime=new rt4plot::Chart(tsysVsTime_w,resources,nullptr,applicationPlotBackend());intVsTime=new rt4plot::Chart(intVsTime_w,resources,nullptr,applicationPlotBackend());
+    spectrumOnPopupWindow=new rt4plot::Chart(spectrumOnPopupWindow_w,resources,nullptr,applicationPlotBackend());
+    RmsXAxisLine=new rt4plot::LineAnnotation(RmsVsTime);RmsYAxisLine=new rt4plot::LineAnnotation(RmsVsTime);rmsCshLabel=new rt4plot::TextAnnotationItem(RmsVsTime);
+    tsysXAxisLine=new rt4plot::LineAnnotation(tsysVsTime);tsysYAxisLine=new rt4plot::LineAnnotation(tsysVsTime);tsysCshLabel=new rt4plot::TextAnnotationItem(tsysVsTime);
+    tintXAxisLine=new rt4plot::LineAnnotation(intVsTime);tintYAxisLine=new rt4plot::LineAnnotation(intVsTime);tintCshLabel=new rt4plot::TextAnnotationItem(intVsTime);
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
     this->setVisible(false);
@@ -17,6 +23,13 @@ connectElementsToSlots();
 setUpPopupWindow();
 }
 
+Rms_sec_widget::~Rms_sec_widget(){delete RmsVsTime;delete tsysVsTime;delete intVsTime;delete spectrumOnPopupWindow;}
+void Rms_sec_widget::clearData(){
+    for(auto* plot:{RmsVsTime,tsysVsTime,intVsTime,spectrumOnPopupWindow}){
+        for(auto* graph:plot->graphs())graph->data()->clear();
+        plot->collectObsolete();plot->replot();
+    }
+}
 void Rms_sec_widget::setUpButtons()
 {
     // -- rozmiary --
@@ -83,52 +96,41 @@ void Rms_sec_widget::setUpPlottables()
 {
     // Keep crosshair painting separate from expensive graph rendering.
     // These items already exist (they are initialized in rms_sec_widget.h).
-    const auto setupCrosshair = [](QCustomPlot* plot,
-                                   QCPItemLine* xLine,
-                                   QCPItemLine* yLine,
-                                   QCPItemText* label) {
-        plot->addLayer("crosshair", plot->layer("overlay"), QCustomPlot::limAbove);
-        auto* layer = plot->layer("crosshair");
-        layer->setMode(QCPLayer::lmBuffered);
-        xLine->setLayer(layer);
-        yLine->setLayer(layer);
-        label->setLayer(layer);
+    const auto setupCrosshair = [](rt4plot::LineAnnotation* xLine,
+                                   rt4plot::LineAnnotation* yLine,
+                                   rt4plot::TextAnnotationItem* label) {
         xLine->setVisible(false);
         yLine->setVisible(false);
         label->setVisible(false);
     };
-    setupCrosshair(RmsVsTime, RmsXAxisLine, RmsYAxisLine, rmsCshLabel);
-    setupCrosshair(tsysVsTime, tsysXAxisLine, tsysYAxisLine, tsysCshLabel);
-    setupCrosshair(intVsTime, tintXAxisLine, tintYAxisLine, tintCshLabel);
+    setupCrosshair( RmsXAxisLine, RmsYAxisLine, rmsCshLabel);
+    setupCrosshair( tsysXAxisLine, tsysYAxisLine, tsysCshLabel);
+    setupCrosshair( tintXAxisLine, tintYAxisLine, tintCshLabel);
     // -- clearujemy wszystko --
     //RmsVsTime->clearItems();
     //intVsTime->clearItems();
     //tsysVsTime->clearItems();
     // -- robimy setup --
     // -- interakcje --
-    RmsVsTime->setInteractions(QCP::iRangeZoom | QCP::iSelectPlottables);
+    RmsVsTime->setInteractions(rt4plot::Chart::Zoom | rt4plot::Chart::Select);
     RmsVsTime->axisRect()->setRangeDrag(Qt::Horizontal | Qt::Vertical);
     RmsVsTime->axisRect()->setRangeZoom(Qt::Horizontal| Qt::Vertical);
-    RmsVsTime->axisRect()->setRangeZoomAxes(RmsVsTime->xAxis, RmsVsTime->yAxis);
-    RmsVsTime->setSelectionRectMode(QCP::srmZoom);
+    RmsVsTime->setSelectionRectMode(rt4plot::Chart::BoxZoom);
     RmsVsTime->setCursor(QCursor(Qt::CrossCursor));
-    intVsTime->setInteractions(QCP::iRangeZoom| QCP::iSelectPlottables);
+    intVsTime->setInteractions(rt4plot::Chart::Zoom| rt4plot::Chart::Select);
     intVsTime->axisRect()->setRangeDrag(Qt::Horizontal | Qt::Vertical);
     intVsTime->axisRect()->setRangeZoom(Qt::Horizontal| Qt::Vertical);
-    intVsTime->axisRect()->setRangeZoomAxes(intVsTime->xAxis, intVsTime->yAxis);
-    intVsTime->setSelectionRectMode(QCP::srmZoom);
+    intVsTime->setSelectionRectMode(rt4plot::Chart::BoxZoom);
     intVsTime->setCursor(QCursor(Qt::CrossCursor));
-    tsysVsTime->setInteractions(QCP::iRangeZoom| QCP::iSelectPlottables);
+    tsysVsTime->setInteractions(rt4plot::Chart::Zoom| rt4plot::Chart::Select);
     tsysVsTime->axisRect()->setRangeDrag(Qt::Horizontal | Qt::Vertical);
     tsysVsTime->axisRect()->setRangeZoom(Qt::Horizontal| Qt::Vertical);
-    tsysVsTime->axisRect()->setRangeZoomAxes(tsysVsTime->xAxis, tsysVsTime->yAxis);
-    tsysVsTime->setSelectionRectMode(QCP::srmZoom);
+    tsysVsTime->setSelectionRectMode(rt4plot::Chart::BoxZoom);
     tsysVsTime->setCursor(QCursor(Qt::CrossCursor));
-    spectrumOnPopupWindow->setInteractions(QCP::iRangeZoom| QCP::iSelectPlottables);
+    spectrumOnPopupWindow->setInteractions(rt4plot::Chart::Zoom| rt4plot::Chart::Select);
     spectrumOnPopupWindow->axisRect()->setRangeDrag(Qt::Horizontal | Qt::Vertical);
     spectrumOnPopupWindow->axisRect()->setRangeZoom(Qt::Horizontal| Qt::Vertical);
-    spectrumOnPopupWindow->axisRect()->setRangeZoomAxes(spectrumOnPopupWindow->xAxis, spectrumOnPopupWindow->yAxis);
-    spectrumOnPopupWindow->setSelectionRectMode(QCP::srmZoom);
+    spectrumOnPopupWindow->setSelectionRectMode(rt4plot::Chart::BoxZoom);
     spectrumOnPopupWindow->setCursor(QCursor(Qt::CrossCursor));
     // -- labele --
     RmsVsTime->xAxis->setLabel("MJD");
@@ -169,29 +171,29 @@ void Rms_sec_widget::setUpPlottables()
     intVsTime->legend->setBorderPen(QPen(Qt::transparent));
     // -- connecting the axis --
     decimal_year_axis::install(RmsVsTime);
-    connect(RmsVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->yAxis2, SLOT(setRange(QCPRange)) );
+    connect(RmsVsTime->yAxis, SIGNAL(rangeChanged(rt4plot::Range)), RmsVsTime->yAxis2, SLOT(setRange(rt4plot::Range)) );
     decimal_year_axis::install(tsysVsTime);
-    connect(tsysVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->yAxis2, SLOT(setRange(QCPRange)) );
+    connect(tsysVsTime->yAxis, SIGNAL(rangeChanged(rt4plot::Range)), tsysVsTime->yAxis2, SLOT(setRange(rt4plot::Range)) );
     decimal_year_axis::install(intVsTime);
-    connect(intVsTime->yAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->yAxis2, SLOT(setRange(QCPRange)) );
-    connect(spectrumOnPopupWindow->xAxis, SIGNAL(rangeChanged(QCPRange)), spectrumOnPopupWindow->xAxis2, SLOT(setRange(QCPRange)) );
-    connect(spectrumOnPopupWindow->yAxis, SIGNAL(rangeChanged(QCPRange)), spectrumOnPopupWindow->yAxis2, SLOT(setRange(QCPRange)) );
+    connect(intVsTime->yAxis, SIGNAL(rangeChanged(rt4plot::Range)), intVsTime->yAxis2, SLOT(setRange(rt4plot::Range)) );
+    connect(spectrumOnPopupWindow->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), spectrumOnPopupWindow->xAxis2, SLOT(setRange(rt4plot::Range)) );
+    connect(spectrumOnPopupWindow->yAxis, SIGNAL(rangeChanged(rt4plot::Range)), spectrumOnPopupWindow->yAxis2, SLOT(setRange(rt4plot::Range)) );
     // -- connecting axes between each other --
-    connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis, SLOT(setRange(QCPRange)) );
-    connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis, SLOT(setRange(QCPRange)) );
-    connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis, SLOT(setRange(QCPRange)) );
-    connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), intVsTime->xAxis, SLOT(setRange(QCPRange)) );
-    connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), RmsVsTime->xAxis, SLOT(setRange(QCPRange)) );
-    connect(intVsTime->xAxis, SIGNAL(rangeChanged(QCPRange)), tsysVsTime->xAxis, SLOT(setRange(QCPRange)) );
+    connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), tsysVsTime->xAxis, SLOT(setRange(rt4plot::Range)) );
+    connect(RmsVsTime->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), intVsTime->xAxis, SLOT(setRange(rt4plot::Range)) );
+    connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), RmsVsTime->xAxis, SLOT(setRange(rt4plot::Range)) );
+    connect(tsysVsTime->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), intVsTime->xAxis, SLOT(setRange(rt4plot::Range)) );
+    connect(intVsTime->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), RmsVsTime->xAxis, SLOT(setRange(rt4plot::Range)) );
+    connect(intVsTime->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), tsysVsTime->xAxis, SLOT(setRange(rt4plot::Range)) );
 
-    const auto syncReplot = [this](const QCPRange&) {
-        RmsVsTime->replot(QCustomPlot::rpQueuedReplot);
-        tsysVsTime->replot(QCustomPlot::rpQueuedReplot);
-        intVsTime->replot(QCustomPlot::rpQueuedReplot);
+    const auto syncReplot = [this](const rt4plot::Range&) {
+        RmsVsTime->replot(rt4plot::Chart::Queued);
+        tsysVsTime->replot(rt4plot::Chart::Queued);
+        intVsTime->replot(rt4plot::Chart::Queued);
     };
 
     const auto rangeChangedSignal =
-        QOverload<const QCPRange&>::of(&QCPAxis::rangeChanged);
+        QOverload<const rt4plot::Range&>::of(&rt4plot::ChartAxis::rangeChanged);
 
     connect(RmsVsTime->xAxis, rangeChangedSignal, this, syncReplot);
     connect(tsysVsTime->xAxis, rangeChangedSignal, this, syncReplot);
@@ -199,9 +201,9 @@ void Rms_sec_widget::setUpPlottables()
 
 
     // -- connecting crosshairs --
-    QObject::connect(RmsVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairRmsVsTime(QMouseEvent*)));
-    QObject::connect(tsysVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairTsysVsTime(QMouseEvent*)));
-    QObject::connect(intVsTime, SIGNAL(mouseMove(QMouseEvent*)), this, SLOT(crossHairTintVsTime(QMouseEvent*)));
+    QObject::connect(RmsVsTime, SIGNAL(mouseMoveSignal(QMouseEvent*)), this, SLOT(crossHairRmsVsTime(QMouseEvent*)));
+    QObject::connect(tsysVsTime, SIGNAL(mouseMoveSignal(QMouseEvent*)), this, SLOT(crossHairTsysVsTime(QMouseEvent*)));
+    QObject::connect(intVsTime, SIGNAL(mouseMoveSignal(QMouseEvent*)), this, SLOT(crossHairTintVsTime(QMouseEvent*)));
         // --- pens ---
     QPen penLHC(Qt::red);
     QPen penRHC(Qt::green);
@@ -210,9 +212,6 @@ void Rms_sec_widget::setUpPlottables()
     QPen pensForGraphs[4] = {penI, penV, penLHC, penRHC};
     std::string names[4] = {"I", "V", "LHC", "RHC"};
     // -- selection decorator --
-    dekorator->setPen(QPen(Qt::magenta));
-    //dekorator->setUsedScatterProperties(QCPScatterStyle::ScatterProperty::spSize);
-    dekorator->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 8),  QCPScatterStyle::ScatterProperty::spSize);
     // -- dodajemy graphy z polaryzacjami --
     for(int i = 0; i < 4; i++)
     {
@@ -221,19 +220,13 @@ void Rms_sec_widget::setUpPlottables()
         intVsTime->addGraph();
         spectrumOnPopupWindow->addGraph();
         // -- setting properties --
-        RmsVsTime->graph(i)->setLineStyle(QCPGraph::lsNone);
-        RmsVsTime->graph(i)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 4));
-        intVsTime->graph(i)->setLineStyle(QCPGraph::lsNone);
-        intVsTime->graph(i)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 4));
-        spectrumOnPopupWindow->graph(i)->setLineStyle(QCPGraph::lsNone);
-        spectrumOnPopupWindow->graph(i)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 4));
+        RmsVsTime->graph(i)->setLineStyle(rt4plot::Series::Disconnected);
+        RmsVsTime->graph(i)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
+        intVsTime->graph(i)->setLineStyle(rt4plot::Series::Disconnected);
+        intVsTime->graph(i)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
+        spectrumOnPopupWindow->graph(i)->setLineStyle(rt4plot::Series::Disconnected);
+        spectrumOnPopupWindow->graph(i)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
         // -- selected pens --
-        QCPSelectionDecorator * dekRMS = new QCPSelectionDecorator();
-        dekRMS->copyFrom(dekorator);
-        QCPSelectionDecorator * dekINT = new QCPSelectionDecorator();
-        dekINT->copyFrom(dekorator);
-        RmsVsTime->graph(i)->setSelectionDecorator(dekRMS);
-        intVsTime->graph(i)->setSelectionDecorator(dekINT);
         // -- setting pens --
         RmsVsTime->graph(i)->setPen(pensForGraphs[i]);
         intVsTime->graph(i)->setPen(pensForGraphs[i]);
@@ -251,19 +244,16 @@ void Rms_sec_widget::setUpPlottables()
         spectrumOnPopupWindow->graph(i)->setName(names[i].c_str());
         // ---------------------------
         // -- selection --
-        RmsVsTime->graph(i)->setSelectable(QCP::stSingleData);
-        intVsTime->graph(i)->setSelectable(QCP::stSingleData);
-        spectrumOnPopupWindow->graph(i)->setSelectable(QCP::stSingleData);
+        RmsVsTime->graph(i)->setSelectable(true);
+        intVsTime->graph(i)->setSelectable(true);
+        spectrumOnPopupWindow->graph(i)->setSelectable(true);
     }
     // -- setup tsys vs time --
     tsysVsTime->addGraph();
-    tsysVsTime->graph(0)->setLineStyle(QCPGraph::lsNone);
-    tsysVsTime->graph(0)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 4));
+    tsysVsTime->graph(0)->setLineStyle(rt4plot::Series::Disconnected);
+    tsysVsTime->graph(0)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
     tsysVsTime->graph(0)->setPen(pensForGraphs[0]);
-    tsysVsTime->graph(0)->setSelectable(QCP::stSingleData);
-    QCPSelectionDecorator * dekTSYS = new QCPSelectionDecorator();
-    dekTSYS->copyFrom(dekorator);
-    tsysVsTime->graph(0)->setSelectionDecorator(dekTSYS);
+    tsysVsTime->graph(0)->setSelectable(true);
     connect(RmsVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnRms() ) );
     connect(tsysVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnTsys() ) );
     connect(intVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnInt() ) );
@@ -389,46 +379,46 @@ void Rms_sec_widget::changeInteractions()
 {
     if(rectZoom->isChecked())
     {
-        RmsVsTime->setInteractions(QCP::iRangeZoom | QCP::iSelectPlottables);
-        RmsVsTime->setSelectionRectMode(QCP::srmZoom);
+        RmsVsTime->setInteractions(rt4plot::Chart::Zoom | rt4plot::Chart::Select);
+        RmsVsTime->setSelectionRectMode(rt4plot::Chart::BoxZoom);
         RmsVsTime->setCursor(QCursor(Qt::CrossCursor));
-        tsysVsTime->setInteractions(QCP::iRangeZoom| QCP::iSelectPlottables);
-        tsysVsTime->setSelectionRectMode(QCP::srmZoom);
+        tsysVsTime->setInteractions(rt4plot::Chart::Zoom| rt4plot::Chart::Select);
+        tsysVsTime->setSelectionRectMode(rt4plot::Chart::BoxZoom);
         tsysVsTime->setCursor(QCursor(Qt::CrossCursor));
-        intVsTime->setInteractions(QCP::iRangeZoom| QCP::iSelectPlottables);
-        intVsTime->setSelectionRectMode(QCP::srmZoom);
+        intVsTime->setInteractions(rt4plot::Chart::Zoom| rt4plot::Chart::Select);
+        intVsTime->setSelectionRectMode(rt4plot::Chart::BoxZoom);
         intVsTime->setCursor(QCursor(Qt::CrossCursor));
-        spectrumOnPopupWindow->setInteractions(QCP::iRangeZoom| QCP::iSelectPlottables);
-        spectrumOnPopupWindow->setSelectionRectMode(QCP::srmZoom);
+        spectrumOnPopupWindow->setInteractions(rt4plot::Chart::Zoom| rt4plot::Chart::Select);
+        spectrumOnPopupWindow->setSelectionRectMode(rt4plot::Chart::BoxZoom);
         spectrumOnPopupWindow->setCursor(QCursor(Qt::CrossCursor));
     }
     else
     {
-        RmsVsTime->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom| QCP::iSelectPlottables);
-        RmsVsTime->setSelectionRectMode(QCP::srmNone);
+        RmsVsTime->setInteractions(rt4plot::Chart::Drag | rt4plot::Chart::Zoom| rt4plot::Chart::Select);
+        RmsVsTime->setSelectionRectMode(rt4plot::Chart::NoBox);
         RmsVsTime->setCursor(QCursor(Qt::ArrowCursor));
-        tsysVsTime->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom| QCP::iSelectPlottables);
-        tsysVsTime->setSelectionRectMode(QCP::srmNone);
+        tsysVsTime->setInteractions(rt4plot::Chart::Drag | rt4plot::Chart::Zoom| rt4plot::Chart::Select);
+        tsysVsTime->setSelectionRectMode(rt4plot::Chart::NoBox);
         tsysVsTime->setCursor(QCursor(Qt::ArrowCursor));
-        intVsTime->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom| QCP::iSelectPlottables);
-        intVsTime->setSelectionRectMode(QCP::srmNone);
+        intVsTime->setInteractions(rt4plot::Chart::Drag | rt4plot::Chart::Zoom| rt4plot::Chart::Select);
+        intVsTime->setSelectionRectMode(rt4plot::Chart::NoBox);
         intVsTime->setCursor(QCursor(Qt::ArrowCursor));
-        spectrumOnPopupWindow->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom| QCP::iSelectPlottables);
-        spectrumOnPopupWindow->setSelectionRectMode(QCP::srmNone);
+        spectrumOnPopupWindow->setInteractions(rt4plot::Chart::Drag | rt4plot::Chart::Zoom| rt4plot::Chart::Select);
+        spectrumOnPopupWindow->setSelectionRectMode(rt4plot::Chart::NoBox);
         spectrumOnPopupWindow->setCursor(QCursor(Qt::ArrowCursor));
     }
 }
 
 void Rms_sec_widget::showPointsSlot()
 {
-QCPScatterStyle style;
+rt4plot::MarkerStyle style;
     if(!showPoints->isChecked())
     {
-        style.setShape(QCPScatterStyle::ssNone);
+        style.setShape(rt4plot::MarkerStyle::None);
     }
     else
     {
-        style.setShape(QCPScatterStyle::ssDisc);
+        style.setShape(rt4plot::MarkerStyle::Disc);
         style.setSize(4);
     }
     for(int i =0; i < 4; i++)
@@ -447,21 +437,21 @@ void Rms_sec_widget::showLinesSlot()
     {
         for(int i =0; i < 4; i++)
         {
-            RmsVsTime->graph(i)->setLineStyle(QCPGraph::lsNone);
-            intVsTime->graph(i)->setLineStyle(QCPGraph::lsNone);
-            spectrumOnPopupWindow->graph(i)->setLineStyle(QCPGraph::lsNone);
+            RmsVsTime->graph(i)->setLineStyle(rt4plot::Series::Disconnected);
+            intVsTime->graph(i)->setLineStyle(rt4plot::Series::Disconnected);
+            spectrumOnPopupWindow->graph(i)->setLineStyle(rt4plot::Series::Disconnected);
         }
-        tsysVsTime->graph(0)->setLineStyle(QCPGraph::lsNone);
+        tsysVsTime->graph(0)->setLineStyle(rt4plot::Series::Disconnected);
     }
     else
     {
         for(int i =0; i < 4; i++)
         {
-            RmsVsTime->graph(i)->setLineStyle(QCPGraph::lsLine);
-            intVsTime->graph(i)->setLineStyle(QCPGraph::lsLine);
-            spectrumOnPopupWindow->graph(i)->setLineStyle(QCPGraph::lsLine);
+            RmsVsTime->graph(i)->setLineStyle(rt4plot::Series::Connected);
+            intVsTime->graph(i)->setLineStyle(rt4plot::Series::Connected);
+            spectrumOnPopupWindow->graph(i)->setLineStyle(rt4plot::Series::Connected);
         }
-        tsysVsTime->graph(0)->setLineStyle(QCPGraph::lsLine);
+        tsysVsTime->graph(0)->setLineStyle(rt4plot::Series::Connected);
     }
 replotGraphs();
 }
@@ -503,35 +493,19 @@ void Rms_sec_widget::fillWithData()
     indexOfTheSpectrum = 0;
     if (popupWindow->isVisible())
         popupWindow->setVisible(false);
-    // -- zaczynamy pisać --
-    // - w stylue c: deklarujemy kontenery -
-    unsigned long int size = dataTable->size();
-    QVector < double > mjdTab(size), iRms(size), vRms(size), lhcRms(size), rhcRms(size), tsys(size);
-    // - zapełniamy wektory -
-    for(unsigned long int i = 0; i < size; i++)
-    {
-        // --
-        mjdTab[i] = dataTable->observation(i).mjd;
-        // --
-        iRms[i] = dataTable->observation(i).rms[StokesI];
-        vRms[i] = dataTable->observation(i).rms[StokesV];
-        lhcRms[i] = dataTable->observation(i).rms[Lhc];
-        rhcRms[i] = dataTable->observation(i).rms[Rhc];
-        // --
-        tsys[i] = dataTable->observation(i).systemTemperature;
-    }
-    const int channels = static_cast<int>(dataTable->commonChannelCount());
+    if(native_==&localView_) localView_.publish(*dataTable);
+    const auto size=dataTable->size();
+    const int channels=static_cast<int>(dataTable->commonChannelCount());
     RmsIntStart->setMaximum(channels);
     RmsIntEnd->setMaximum(channels);
     recalculateIntegrationSlot();
-    // -- dodajemy do graphów --
-    // - RMS -
-    RmsVsTime->graph(0)->setData(mjdTab, iRms, true);
-    RmsVsTime->graph(1)->setData(mjdTab, vRms, true);
-    RmsVsTime->graph(2)->setData(mjdTab, lhcRms, true);
-    RmsVsTime->graph(3)->setData(mjdTab, rhcRms, true);
-    // - tsys -
-    tsysVsTime->graph(0)->setData(mjdTab, tsys, true);
+    for(int pol=0;pol<4;++pol)
+        RmsVsTime->graph(pol)->setSource(size,[this,pol](std::size_t i){
+            if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
+            const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.rms[pol]};});
+    tsysVsTime->graph(0)->setSource(size,[this](std::size_t i){
+        if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
+        const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.systemTemperature};});
     // - skalowanie wykresów -
     autoscaleGraph(RmsVsTime);
     autoscaleGraph(tsysVsTime);
@@ -547,7 +521,7 @@ void Rms_sec_widget::replotGraphs()
     spectrumOnPopupWindow->replot();
 }
 
-void Rms_sec_widget::autoscaleGraph(QCustomPlot * plot)
+void Rms_sec_widget::autoscaleGraph(rt4plot::Chart * plot)
 {
 plot->rescaleAxes();
     double max_x, min_x, max_y, min_y;
@@ -644,39 +618,35 @@ void Rms_sec_widget::setLightMode()
     replotGraphs();
 }
 
-void Rms_sec_widget::colorCanvas(QPen background, QPen spines)
+void Rms_sec_widget::colorCanvas(QPen, QPen spines)
 {
     // -- tło --
-    RmsVsTime->setBackground(background.color());
-    RmsVsTime->axisRect()->setBackground(background.color());
+    RmsVsTime->setBackground(spines.color()==Qt::white?QColor("#252525"):QColor("#FBF0F3"));
     // -- spines --
 colorSpines(RmsVsTime, spines);
     // ---------------------------------
     // -- tło --
-    tsysVsTime->setBackground(background.color());
-    tsysVsTime->axisRect()->setBackground(background.color());
+    tsysVsTime->setBackground(spines.color()==Qt::white?QColor("#252525"):QColor("#FBF0F3"));
     // -- spines --
 colorSpines(tsysVsTime, spines);
     // ---------------------------------
     // -- tło --
-    intVsTime->setBackground(background.color());
-    intVsTime->axisRect()->setBackground(background.color());
+    intVsTime->setBackground(spines.color()==Qt::white?QColor("#252525"):QColor("#FBF0F3"));
     // -- spines --
 colorSpines(intVsTime, spines);
     // ---------------------------------
     // -- tło --
-    spectrumOnPopupWindow->setBackground(background.color());
-    spectrumOnPopupWindow->axisRect()->setBackground(background.color());
+    spectrumOnPopupWindow->setBackground(spines.color()==Qt::white?QColor("#252525"):QColor("#FBF0F3"));
     // -- spines --
 colorSpines(spectrumOnPopupWindow, spines);
 }
 
-void Rms_sec_widget::colorSpines(QCustomPlot *plot, QPen pendulum)
+void Rms_sec_widget::colorSpines(rt4plot::Chart *plot, QPen pendulum)
 {
-plot->axisRect()->axis(QCPAxis::atTop)->setBasePen(pendulum);
-plot->axisRect()->axis(QCPAxis::atLeft)->setBasePen(pendulum);
-plot->axisRect()->axis(QCPAxis::atBottom)->setBasePen(pendulum);
-plot->axisRect()->axis(QCPAxis::atRight)->setBasePen(pendulum);
+plot->axisRect()->axis(rt4plot::ChartAxis::Top)->setBasePen(pendulum);
+plot->axisRect()->axis(rt4plot::ChartAxis::Left)->setBasePen(pendulum);
+plot->axisRect()->axis(rt4plot::ChartAxis::Bottom)->setBasePen(pendulum);
+plot->axisRect()->axis(rt4plot::ChartAxis::Right)->setBasePen(pendulum);
     // - zmiana kolorów czcionki -
     // ticklabele
 plot->xAxis->setTickLabelColor(pendulum.color());
@@ -728,10 +698,10 @@ void Rms_sec_widget::crossHairRmsVsTime(QMouseEvent* event)
     double x,y;
     x = RmsVsTime->xAxis->pixelToCoord(event->pos().x());
     y = RmsVsTime->yAxis->pixelToCoord(event->pos().y());
-    RmsXAxisLine->start->setCoords(x, -QCPRange::maxRange);
-    RmsXAxisLine->end->setCoords(x, QCPRange::maxRange);
-    RmsYAxisLine->start->setCoords(-QCPRange::maxRange,y);
-    RmsYAxisLine->end->setCoords(QCPRange::maxRange,y);
+    RmsXAxisLine->start->setCoords(x, -rt4plot::Range::maxRange);
+    RmsXAxisLine->end->setCoords(x, rt4plot::Range::maxRange);
+    RmsYAxisLine->start->setCoords(-rt4plot::Range::maxRange,y);
+    RmsYAxisLine->end->setCoords(rt4plot::Range::maxRange,y);
     // -- label --
     rmsCshLabel->position->setCoords(x,y);
     rmsCshLabel->setPositionAlignment(Qt::AlignTop|Qt::AlignLeft);
@@ -740,10 +710,10 @@ std::string tekst;
     rmsCshLabel->setText(tekst.c_str());
     // -- reploty --
     if (wasVisible_tsysVsTime)
-        tsysVsTime->layer("crosshair")->replot();
+        tsysVsTime->replot();
     if (wasVisible_intVsTime)
-        intVsTime->layer("crosshair")->replot();
-    RmsVsTime->layer("crosshair")->replot();
+        intVsTime->replot();
+    RmsVsTime->replot();
 }
 
 void Rms_sec_widget::crossHairTsysVsTime(QMouseEvent* event)
@@ -766,10 +736,10 @@ void Rms_sec_widget::crossHairTsysVsTime(QMouseEvent* event)
     double x,y;
     x = tsysVsTime->xAxis->pixelToCoord(event->pos().x());
     y = tsysVsTime->yAxis->pixelToCoord(event->pos().y());
-    tsysXAxisLine->start->setCoords(x, -QCPRange::maxRange);
-    tsysXAxisLine->end->setCoords(x, QCPRange::maxRange);
-    tsysYAxisLine->start->setCoords(-QCPRange::maxRange,y);
-    tsysYAxisLine->end->setCoords(QCPRange::maxRange,y);
+    tsysXAxisLine->start->setCoords(x, -rt4plot::Range::maxRange);
+    tsysXAxisLine->end->setCoords(x, rt4plot::Range::maxRange);
+    tsysYAxisLine->start->setCoords(-rt4plot::Range::maxRange,y);
+    tsysYAxisLine->end->setCoords(rt4plot::Range::maxRange,y);
     // -- label --
     tsysCshLabel->position->setCoords(x,y);
     tsysCshLabel->setPositionAlignment(Qt::AlignTop|Qt::AlignLeft);
@@ -778,10 +748,10 @@ std::string tekst;
     tsysCshLabel->setText(tekst.c_str());
     // -- reploty --
     if (wasVisible_RmsVsTime)
-        RmsVsTime->layer("crosshair")->replot();
+        RmsVsTime->replot();
     if (wasVisible_intVsTime)
-        intVsTime->layer("crosshair")->replot();
-    tsysVsTime->layer("crosshair")->replot();
+        intVsTime->replot();
+    tsysVsTime->replot();
 }
 
 void Rms_sec_widget::crossHairTintVsTime(QMouseEvent* event)
@@ -804,10 +774,10 @@ void Rms_sec_widget::crossHairTintVsTime(QMouseEvent* event)
     double x,y;
     x = intVsTime->xAxis->pixelToCoord(event->pos().x());
     y = intVsTime->yAxis->pixelToCoord(event->pos().y());
-    tintXAxisLine->start->setCoords(x, -QCPRange::maxRange);
-    tintXAxisLine->end->setCoords(x, QCPRange::maxRange);
-    tintYAxisLine->start->setCoords(-QCPRange::maxRange,y);
-    tintYAxisLine->end->setCoords(QCPRange::maxRange,y);
+    tintXAxisLine->start->setCoords(x, -rt4plot::Range::maxRange);
+    tintXAxisLine->end->setCoords(x, rt4plot::Range::maxRange);
+    tintYAxisLine->start->setCoords(-rt4plot::Range::maxRange,y);
+    tintYAxisLine->end->setCoords(rt4plot::Range::maxRange,y);
     // -- label --
     tintCshLabel->position->setCoords(x,y);
     tintCshLabel->setPositionAlignment(Qt::AlignTop|Qt::AlignLeft);
@@ -816,10 +786,10 @@ std::string tekst;
     tintCshLabel->setText(tekst.c_str());
     // -- reploty --
     if (wasVisible_RmsVsTime)
-        RmsVsTime->layer("crosshair")->replot();
+        RmsVsTime->replot();
     if (wasVisible_tsysVsTime)
-        tsysVsTime->layer("crosshair")->replot();
-    intVsTime->layer("crosshair")->replot();
+        tsysVsTime->replot();
+    intVsTime->replot();
 }
 
 void Rms_sec_widget::setCrosshairPen(QPen pen)
@@ -904,24 +874,11 @@ void Rms_sec_widget::recalculateIntegrationSlot()
     }
     const auto unit=QString::fromStdString(dataTable->intensityUnit());
     intVsTime->yAxis->setLabel(unit.isEmpty() ? tr("Integral (undeclared × km/s)") : tr("Integral (%1 km/s)").arg(unit));
-    unsigned long int size = dataTable->size();
-QVector < double > mjdTab(size), sintI(size), sintV(size), sintLhc(size), sintRhc(size);
-    // - zapełniamy wektory -
-    for(unsigned long int i = 0; i < size; i++)
-    {
-        // --
-        mjdTab[i] = dataTable->observation(i).mjd;
-        // --
-        sintI[i] = calki[0][i];
-        sintV[i] = calki[1][i];
-        sintLhc[i] = calki[2][i];
-        sintRhc[i] = calki[3][i];
-    }
-    // - INT -
-    intVsTime->graph(0)->setData(mjdTab, sintI, true);
-    intVsTime->graph(1)->setData(mjdTab, sintV, true);
-    intVsTime->graph(2)->setData(mjdTab, sintLhc, true);
-    intVsTime->graph(3)->setData(mjdTab, sintRhc, true);
+    auto integrals=std::make_shared<const spectral_container::PolarizationSeries>(std::move(calki));
+    for(int pol=0;pol<4;++pol)
+        intVsTime->graph(pol)->setSource((*integrals)[pol].size(),[this,integrals,pol](std::size_t i){
+            if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
+            return rt4plot::Point{dataTable->observation(i).mjd,(*integrals)[pol][i]};});
 autoscaleGraph(intVsTime);
     intVsTime->replot();
 }
@@ -931,7 +888,7 @@ void Rms_sec_widget::setSelectionOnRms()
   // -- gdy klinkie się tak, żeby selection się wyzerowało --
   if(RmsVsTime->selectedGraphs().size() == 0)
   {
-QCPDataSelection selection;
+rt4plot::SelectedPoint selection;
       for(int i = 0; i < 4; i++)
           {
               RmsVsTime->graph(i)->setSelection(selection);
@@ -950,7 +907,7 @@ void Rms_sec_widget::setSelectionOnTsys()
     // -- gdy klinkie się tak, żeby selection się wyzerowało --
     if(tsysVsTime->selectedGraphs().size() == 0)
     {
-QCPDataSelection selection;
+rt4plot::SelectedPoint selection;
         for(int i = 0; i < 4; i++)
             {
                 RmsVsTime->graph(i)->setSelection(selection);
@@ -969,7 +926,7 @@ void Rms_sec_widget::setSelectionOnInt()
     // -- gdy klinkie się tak, żeby selection się wyzerowało --
     if(intVsTime->selectedGraphs().size() == 0)
     {
-QCPDataSelection selection;
+rt4plot::SelectedPoint selection;
         for(int i = 0; i < 4; i++)
             {
                 RmsVsTime->graph(i)->setSelection(selection);
@@ -983,10 +940,10 @@ setSelectionForPlot(intVsTime, RmsVsTime, tsysVsTime);
 replotGraphs();
 }
 
-void Rms_sec_widget::setSelectionForPlot(QCustomPlot *plotSelection, QCustomPlot *plot1, QCustomPlot *plot2)
+void Rms_sec_widget::setSelectionForPlot(rt4plot::Chart *plotSelection, rt4plot::Chart *plot1, rt4plot::Chart *plot2)
 {
     // -- bierzemy selection --
-QCPDataSelection selection = plotSelection->selectedGraphs().constFirst()->selection();
+rt4plot::SelectedPoint selection = plotSelection->selectedGraphs().constFirst()->selection();
     // -- zaznaczamy selection na graphah --
     for(int i = 0; i < plotSelection->graphCount(); i++)
 plotSelection->graph(i)->setSelection(selection);
@@ -1002,7 +959,7 @@ void Rms_sec_widget::showPopupWindowSlot()
     if(RmsVsTime->selectedGraphs().size() == 0)
         return;
     // wyciągamy indeks (xD ile tego)
-    int index = RmsVsTime->selectedGraphs().constFirst()->selection().dataRange().begin();
+    int index = RmsVsTime->selectedGraphs().constFirst()->selection().index;
     if (index > (int) dataTable->size()-1)
         return;
     // zapełniamy popup window danymi
@@ -1025,27 +982,8 @@ void Rms_sec_widget::fillPopupWindowWithData(int index)
     if (index < 0 || static_cast<std::size_t>(index) >= dataTable->size())
         return;
     indexOfTheSpectrum = index;
-    // -- zaczynamy pisać --
-    // - w stylue c: deklarujemy kontenery -
-    unsigned long int size = dataTable->observation(index).flux[StokesI].size();
-QVector < double > velTab(size), Itab(size), vTab(size), lhcTab(size), rhcTab(size);
-    // - zapełniamy wektory -
-    for(unsigned long int i = 0; i < size; i++)
-    {
-        // --
-        velTab[i] = dataTable->observation(index).velocityKmPerSecond[i];
-        // --
-        Itab[i] = dataTable->observation(index).flux[StokesI][i];
-        vTab[i] = dataTable->observation(index).flux[StokesV][i];
-        lhcTab[i] = dataTable->observation(index).flux[Lhc][i];
-        rhcTab[i] = dataTable->observation(index).flux[Rhc][i];
-    }
-    // -- dodajemy do graphów --
-    // - RMS -
-    spectrumOnPopupWindow->graph(0)->setData(velTab, Itab);
-    spectrumOnPopupWindow->graph(1)->setData(velTab, vTab);
-    spectrumOnPopupWindow->graph(2)->setData(velTab, lhcTab);
-    spectrumOnPopupWindow->graph(3)->setData(velTab, rhcTab);
+    for(int pol=0;pol<4;++pol)
+        spectrumOnPopupWindow->graph(pol)->setNative(*native_,index,static_cast<Polarization>(pol));
     // - label na popup window -
 setLabelOnPopupWindow(index);
     // - skalowanie wykresów -
@@ -1109,9 +1047,9 @@ void Rms_sec_widget::showCrosshairSlot()
         tsysCshLabel->setVisible(false);
         tintCshLabel->setVisible(false);
         // -- replotting ==
-        RmsVsTime->layer("crosshair")->replot();
-        tsysVsTime->layer("crosshair")->replot();
-        intVsTime->layer("crosshair")->replot();
+        RmsVsTime->replot();
+        tsysVsTime->replot();
+        intVsTime->replot();
     }
 }
 

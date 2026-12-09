@@ -6,13 +6,13 @@
 */
 #include <QtGui>
 #include <QWidget>
+#include <QCheckBox>
 #include <QSpinBox>
 #include <limits>
-#include "libs/qcustomplot.h"
 #include "data/spectral_container.h"
 #include "UI/contentviewer.h"
-#include "UI/scientific_color_map.h"
 #include "UI/plot/renderer.h"
+#include "UI/plot/chart.h"
 #include <QRubberBand>
 #include "UI/custom_ui_elements.h"
 // -- definiujemy klasę, która będzie używana późneij --
@@ -35,6 +35,9 @@ public:
     rt4plot::ColorScaleWidget* nativeColorScale() const { return nativeColorScale_; }
     rt4plot::ColorMapping& colorMapping() { return colorMapping_; }
     const rt4plot::DatasetView& nativeView() const { return nativeView_; }
+    double previewPreparationMs()const{return previewPreparationMs_;}
+    void resetPreviewPreparationTiming(){previewPreparationMs_=0;}
+    bool homogeneous() const { return homogeneous_; }
 
     // główne miejsca
     // grid
@@ -81,31 +84,24 @@ public:
     QLabel * leftLabel = new QLabel(this);
     QLabel * rightLabel = new QLabel(this);
 
-    // -- zestay widgetów QCustomPlot --
+    // -- independent native plotting components --
     // - heat map -
     customWidget * heatMapWidget_w = new customWidget(this);
     QVBoxLayout * heatMapLayout = new QVBoxLayout(heatMapWidget_w);
-    QCustomPlot * heatMapPlot = new QCustomPlot(this);
-    ScientificColorMap* heatMap = new ScientificColorMap(heatMapPlot->xAxis, heatMapPlot->yAxis, dataTable);
-    QCPItemLine * x_axis_line = new QCPItemLine(heatMapPlot);
-    QCPItemLine * y_axis_line = new QCPItemLine(heatMapPlot);
-    QCPItemRect * rectangle = new QCPItemRect(heatMapPlot);
-    // - colorbar -
+    rt4plot::Chart* heatMapPlot=nullptr;
     customWidget * colorbarWidget_w = new customWidget(this);
     QVBoxLayout * colorbarLayout = new QVBoxLayout(colorbarWidget_w);
-    QCustomPlot * colorbarWidget = new QCustomPlot(this);
-    QCPColorScale * colorbar = new QCPColorScale(colorbarWidget);
     // - widmo -
     customWidget * spectrum_w = new customWidget(this);
     QVBoxLayout * spectrumLayout = new QVBoxLayout(spectrum_w);
-    QCustomPlot * spectrumPlot = new QCustomPlot(this);
-    QCPItemLine * spectrumVline = new QCPItemLine(spectrumPlot);
+    rt4plot::Chart* spectrumPlot=nullptr;
+    rt4plot::LineAnnotation* spectrumVline=nullptr;
     // - krzywa blasku -
     customWidget * lcs_w = new customWidget(this);
     QVBoxLayout * lcsLayout = new QVBoxLayout(lcs_w);
-    QCustomPlot * lcsPlot = new QCustomPlot(this);
-    QCPErrorBars * errorBars = new QCPErrorBars(lcsPlot->xAxis, lcsPlot->yAxis);
-    QCPItemLine * lcsVline = new QCPItemLine(lcsPlot);
+    rt4plot::Chart* lcsPlot=nullptr;
+    rt4plot::ErrorSeries* errorBars=nullptr;
+    rt4plot::LineAnnotation* lcsVline=nullptr;
 
     // -- zestawy parametrów --
     unsigned long int minRangeVelIndex = 0;
@@ -137,7 +133,7 @@ public:
     double requestedVelocity() const { return requestedVelocity_; }
     bool hasSelectedChannel() const { return selectedChannelAvailable_; }
     spectral_container::VelocityAverage selectedLightCurve() const;
-    void setColorGradient(QCPColorGradient::GradientPreset preset);
+    void setColorGradient(rt4plot::Palette preset);
 
 signals:
     void addSpectrumRequested(int epochIndex, Polarization polarization);
@@ -178,10 +174,14 @@ private:
     rt4plot::Scene scene_;
     rt4plot::ColorMapping colorMapping_;
     rt4plot::ColorScaleWidget* nativeColorScale_ = nullptr;
-    void prepareLegacyLayout(QSize mapSize,QSize scaleSize);
+    QMargins colorScaleMargins_;
+    double previewPreparationMs_=0;
+    bool homogeneous_=true;
+    rt4plot::Range nativeCellRange(std::size_t epoch,std::size_t channel) const;
+    double displayedSample(std::size_t epoch,std::size_t channel)const{return nativeView_.sample(epoch,channel,selectedPolarization(),normalizationB);}
     rt4plot::RenderHost* renderHost_ = nullptr;
-    QPointer<QRubberBand> nativeBand_;
     void requestMapFrame();
+    void prepareMapFrame();
     void setupRenderer(rt4plot::ResourceManager&);
     QRect activePlotRect() const;
     QPointF nativeCoordinate(QPointF pixel) const;
@@ -192,7 +192,7 @@ private:
     bool panning = false;
     bool selecting = false;
     QPointF boxStart;
-    QRubberBand* selectionBand = new QRubberBand(QRubberBand::Rectangle, heatMapPlot);
+    QRubberBand* selectionBand=nullptr;
     QPointF lastPanPosition;
     void setButtonsProperties();
     void processTextEdits();
@@ -214,7 +214,9 @@ private:
     void rotateSpectrum(bool direction);
     void rebuildHeatMap(bool resetAxes);
     void fitLinkedPreviews(bool force = true);
-    QCPRange fittedTime, fittedVelocity;
+    rt4plot::Range fittedTime, fittedVelocity;
+    struct PreviewFit {rt4plot::Id revision=0;rt4plot::Range x;std::optional<rt4plot::Range> y;};
+    PreviewFit spectrumFit_,lightFit_;
     void applyBoundary(bool time, bool lower);
     void refreshSelection(unsigned long x, unsigned long y, bool refreshData);
     void selectVelocityAtEpoch(unsigned long epoch, bool force = false);
@@ -223,7 +225,6 @@ private:
     unsigned long referenceEpoch_ = 0, referenceChannel_ = 0;
     bool velocityChanged_ = true;
     bool referenceChannelAvailable_ = true;
-    void updateVisibleColorRange();
     void showSpectrumMenu(const QPoint& position);
     bool previewsDirty = false;
     bool colorRangeDirty = true;
@@ -231,7 +232,7 @@ private:
     void setLightMode();
     void colorGraphs(QPen dataPen, QPen errorPen, QPen dotPen);
     void colorCanvas(QPen background, QPen spines);
-    void colorSpines(QCustomPlot * plot, QPen pendulum);
+    void colorSpines(rt4plot::Chart * plot, QPen pendulum);
     void setToolbarIcons(bool darkMode);
 };
 

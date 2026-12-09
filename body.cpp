@@ -372,11 +372,7 @@ void body::closeSession()
     resumableView = nullptr;
     ssWidget->reset();
     lightCurveWidget->reset();
-    for (auto* plot : {rms_sec_w->RmsVsTime, rms_sec_w->tsysVsTime,
-                      rms_sec_w->intVsTime, rms_sec_w->spectrumOnPopupWindow}) {
-        for (int graph = 0; graph < plot->graphCount(); ++graph)
-            plot->graph(graph)->data()->clear();
-    }
+    rms_sec_w->clearData();
     setWindowTitle("RT4SV++");
     statusBar()->clearMessage();
     closeSessionAction->setEnabled(false);
@@ -537,21 +533,21 @@ void body::makeActions()
     QAction* defaultColor = nullptr;
     const struct {
         const char* name;
-        QCPColorGradient::GradientPreset preset;
+        rt4plot::Palette preset;
     } presets[] = {
-        {"Jet", QCPColorGradient::gpJet},
-        {"Grayscale", QCPColorGradient::gpGrayscale},
-        {"Thermal", QCPColorGradient::gpThermal},
-        {"Polar", QCPColorGradient::gpPolar},
-        {"Hot", QCPColorGradient::gpHot},
-        {"Cold", QCPColorGradient::gpCold}
+        {"Jet", rt4plot::Palette::Jet},
+        {"Grayscale", rt4plot::Palette::Grayscale},
+        {"Thermal", rt4plot::Palette::Thermal},
+        {"Polar", rt4plot::Palette::Polar},
+        {"Hot", rt4plot::Palette::Hot},
+        {"Cold", rt4plot::Palette::Cold}
     };
     for (const auto& choice : presets) {
         auto* action = colors->addAction(tr(choice.name));
         action->setCheckable(true);
-        action->setData(choice.preset);
+        action->setData(int(choice.preset));
         colorChoices->addAction(action);
-        if (choice.preset == QCPColorGradient::gpJet)
+        if (choice.preset == rt4plot::Palette::Jet)
             defaultColor = action;
         if (savedColor == QLatin1String(choice.name))
             selectedColor = action;
@@ -563,7 +559,7 @@ void body::makeActions()
     if (!selectedColor)
         selectedColor = defaultColor;
     selectedColor->setChecked(true);
-    dynspecWidget->setColorGradient(selectedColor->data().value<QCPColorGradient::GradientPreset>());
+    dynspecWidget->setColorGradient(static_cast<rt4plot::Palette>(selectedColor->data().toInt()));
     auto* exportSettingsAction = advancedM->addAction(tr("Export settings…"));
     connect(exportSettingsAction, &QAction::triggered, this, &body::showExportSettings);
     advancedM->addSeparator();
@@ -1690,7 +1686,7 @@ void body::close_rms_section_slot()
         showView(nullptr);
 }
 
-//void body::autorange_plot(QCustomPlot * plot)
+// Retired plot autorange helper
 //{
 //    plot->rescaleAxes();
 //    double max_x, min_x, max_y, min_y;
@@ -1915,7 +1911,7 @@ void body::openWDSection()
     if (displayedView == dynspecWidget)
     {
         exDynspWidget->startChannelSpinBox->setValue(dynspecWidget->minRangeVelIndex+1);
-        exDynspWidget->endChannelSpinBox->setValue(dynspecWidget->heatMap->homogeneous() ? dynspecWidget->maxRangeVelIndex+1 : dataTable.observation(dynspecWidget->minObsNumber).channels.size());
+        exDynspWidget->endChannelSpinBox->setValue(dynspecWidget->homogeneous() ? dynspecWidget->maxRangeVelIndex+1 : dataTable.observation(dynspecWidget->minObsNumber).channels.size());
         exDynspWidget->startEpochSpinBox->setValue(dynspecWidget->minObsNumber+1);
         exDynspWidget->endEpochSpinBox->setValue(dynspecWidget->maxObsNumber+1);
     }
@@ -2344,9 +2340,7 @@ void body::refreshLoadedDataset()
     if (displayedView == rms_sec_w)
         rms_sec_w->fillWithData();
     else {
-        for (auto* plot : {rms_sec_w->RmsVsTime, rms_sec_w->tsysVsTime, rms_sec_w->intVsTime, rms_sec_w->spectrumOnPopupWindow})
-            for (int graph = 0; graph < plot->graphCount(); ++graph)
-                plot->graph(graph)->data()->clear();
+        rms_sec_w->clearData();
     }
     setWindowTitle(QString::fromStdString("RT4SV++: " + dataTable.sourceName()) +
         (dataTable.mixedUnits() ? QStringLiteral(" — ")+QString::fromStdString(dataTable.intensityUnit()) : QString{}));
@@ -2361,6 +2355,9 @@ void body::refreshLoadedDataset()
 body::~body()
 {
     // Release borrowed renderer resources while the dataset and manager live.
+    delete lightCurveWidget;
+    delete rms_sec_w;
+    delete ssWidget;
     dynspecWidget->clearDataset();
     delete dynspecWidget;
 }

@@ -2,7 +2,7 @@
 #define RT4SV_LIGHT_CURVE_WIDGET_H
 
 #include "data/spectral_container.h"
-#include "libs/qcustomplot.h"
+#include "UI/plot/chart.h"
 #include <QWidget>
 #include <QCheckBox>
 #include <QListWidget>
@@ -14,7 +14,7 @@ class light_curve_widget : public QWidget
 {
     Q_OBJECT
 public:
-    explicit light_curve_widget(spectral_container* dataset);
+    explicit light_curve_widget(spectral_container* dataset,rt4plot::ResourceManager* resources=nullptr);
     ~light_curve_widget() override;
     void cancelAnalyses();
     TimeSeriesWidget* openAnalysis();
@@ -25,7 +25,7 @@ public:
     void reset();
     void darthMode(bool enabled);
 
-    QCustomPlot* plot;
+    rt4plot::Chart* plot;
     QCheckBox* legend;
     QCheckBox* connected;
     QCheckBox* markers;
@@ -47,8 +47,8 @@ private:
         std::shared_ptr<const spectral_container::VelocityAverage> result;
         Polarization polarization;
         unsigned id;
-        QCPGraph* graph;
-        QCPErrorBars* errors;
+        rt4plot::Series* graph;
+        rt4plot::ErrorSeries* errors;
     };
     spectral_container* dataset;
     std::vector<Curve> curves;

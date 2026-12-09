@@ -4,7 +4,7 @@ TARGET = rt4sv++
 
 TEMPLATE = app
 
-# G.1P: compile the new renderer, without constructing it in production.
+# Shared production QPlotOC renderer.
 include(UI/plot/renderer.pri)
 
 version_file = $$PWD/VERSION.txt
@@ -40,7 +40,6 @@ SOURCES += \
     data/observation_io.cpp \
     data/spectral_analysis.cpp \
     data/spectral_container.cpp \
-    libs/qcustomplot.cpp \
     main.cpp \
     data/averovervelocity.cpp \
     data/integrate.cpp \
@@ -54,7 +53,6 @@ SOURCES += \
     UI/export_dynamic_spectrum_widget.cpp \
     UI/calsection.cpp \
     UI/heat_map_widget.cpp \
-    UI/scientific_color_map.cpp \
     UI/single_spec_widget.cpp \
     UI/light_curve_widget.cpp \
     UI/export_destination.cpp \
@@ -86,13 +84,12 @@ HEADERS += \
     data/observation_io.h \
     data/spectral_analysis.h \
     data/spectral_container.h \
-    libs/qcustomplot.h \
     UI/vbox_main.h \
     UI/integrate_widget.h \
     UI/export_dynamic_spectrum_widget.h \
     UI/calsection.h \
     UI/heat_map_widget.h \
-    UI/scientific_color_map.h \
+    UI/plot_backend_choice.h \
     UI/single_spec_widget.h \
     UI/light_curve_widget.h \
     UI/export_destination.h \
@@ -136,8 +133,7 @@ CONFIG += release
 CONFIG -= debug
 QMAKE_CXXFLAGS_RELEASE += -O3
 unix:!macx {
-    # Until G.2 the renderer is dormant. Keep the Qt module dependencies
-    # through LTO/as-needed so package closure is tested now, not at migration.
+    # Preserve explicit Qt module linkage for cross-platform package audits.
     QMAKE_LFLAGS_RELEASE += -Wl,--no-as-needed
     QMAKE_LFLAGS_RELEASE += -flto
     QMAKE_CXXFLAGS_RELEASE += -flto

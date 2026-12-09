@@ -43,3 +43,6 @@ cat "$work/software.json"
 
 build_target plot_statistics_tests.pro test-plot-statistics
 "$executable" --verify
+
+build_target plot_native_tests.pro test-plot-native
+QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=1 "$executable" "$root/sample_data/cepa_55006716_AVR.fits"

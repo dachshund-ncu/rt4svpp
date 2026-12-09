@@ -40,9 +40,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 #
-The RT4SV++ source files are distributed under the MIT license. The vendored
-`libs/qcustomplot.cpp` and `libs/qcustomplot.h` sources are GPL-licensed and
-come from QCustomPlot (https://www.qcustomplot.com/). The Lucide action SVGs
+The RT4SV++ source files are distributed under the MIT license. The Lucide action SVGs
 retain the upstream ISC and Feather MIT notices in
 [images/lucide/LICENSE](images/lucide/LICENSE).
 

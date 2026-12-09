@@ -1,10 +1,14 @@
+#include "UI/plot_backend_choice.h"
 #include "decimal_year_axis.h"
+#include "data/velocity_grid.h"
 #include "export_destination.h"
 #include "heat_map_widget.h"
 #include "action_icon.h"
 #include <iomanip>
 #include <sstream>
 #include <QMenu>
+#include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QMessageBox>
 #include <QStyle>
 #include <QToolButton>
@@ -101,7 +105,7 @@ private:
     QList<QLayoutItem*> groups;
 };
 
-QCPRange boundedRange(QCPRange range, QCPRange full)
+rt4plot::Range boundedRange(rt4plot::Range range,rt4plot::Range full)
 {
     if (range.size() >= full.size()) return full;
     if (range.lower < full.lower) return {full.lower, full.lower + range.size()};
@@ -109,45 +113,17 @@ QCPRange boundedRange(QCPRange range, QCPRange full)
     return range;
 }
 
-// Temporary application-side compatibility adapter. No QCP painter, plot
-// raster or GL object is passed to the generic renderer.
-std::vector<rt4plot::AxisDecoration> decorations(QCPAxisRect* rect,bool map=false)
-{
-    std::vector<rt4plot::AxisDecoration> result;
-    for(auto* axis:rect->axes()) {
-        if(!axis->visible())continue;
-        rt4plot::AxisDecoration a;
-        switch(axis->axisType()) {
-        case QCPAxis::atLeft:a.side=rt4plot::AxisSide::Left;break;
-        case QCPAxis::atRight:a.side=rt4plot::AxisSide::Right;break;
-        case QCPAxis::atTop:a.side=rt4plot::AxisSide::Top;break;
-        case QCPAxis::atBottom:a.side=rt4plot::AxisSide::Bottom;break;
-        }
-        a.rect=rect->rect();a.spine=axis->basePen();a.majorPen=axis->tickPen();a.minorPen=axis->subTickPen();
-        a.tickFont=axis->tickLabelFont();a.labelFont=axis->labelFont();a.tickColor=axis->tickLabelColor();a.labelColor=axis->labelColor();
-        a.label=axis->label();a.majorIn=axis->tickLengthIn();a.majorOut=axis->tickLengthOut();a.minorIn=axis->subTickLengthIn();a.minorOut=axis->subTickLengthOut();
-        a.tickPadding=axis->tickLabelPadding();a.labelPadding=axis->labelPadding();a.offset=axis->offset();
-        a.scientificPowers=axis->numberFormat().contains('b');a.multiplyCross=axis->numberFormat().contains('c');
-        a.abbreviatePowers=axis->scaleType()==QCPAxis::stLogarithmic;
-        // The legacy map layer is above the QCP axis layer, concealing
-        // inward tick strokes in covered cells. Preserve its visual edge.
-        if(map)a.majorIn=a.minorIn=0;
-        if(axis->ticks()){
-            QVector<double> major,minor;QVector<QString> labels;
-            axis->ticker()->generate(axis->range(),axis->parentPlot()->locale(),axis->numberFormat().front(),axis->numberPrecision(),major,axis->subTicks()?&minor:nullptr,axis->tickLabels()?&labels:nullptr);
-            for(int i=0;i<major.size();++i)a.major.push_back({axis->coordToPixel(major[i]),labels.value(i)});
-            for(double value:minor)a.minor.push_back(axis->coordToPixel(value));
-        }
-        result.push_back(std::move(a));
-    }
-    return result;
-}
 } // namespace
 
 // -- konstruktor widgetu --
 // -- od razu ustala wskaźnik na kontener z danymi --
 heat_map_widget::heat_map_widget(spectral_container* dataTable, rt4plot::ResourceManager* resources) : dataTable(dataTable)
 {
+    if(!resources){standaloneResources_=std::make_unique<rt4plot::ResourceManager>();resources=standaloneResources_.get();}
+    setupRenderer(*resources);
+    spectrumPlot=new rt4plot::Chart(spectrum_w,resources,nullptr,applicationPlotBackend());lcsPlot=new rt4plot::Chart(lcs_w,resources,nullptr,applicationPlotBackend());
+    spectrumVline=new rt4plot::LineAnnotation(spectrumPlot);lcsVline=new rt4plot::LineAnnotation(lcsPlot);
+    errorBars=new rt4plot::ErrorSeries(lcsPlot);
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
     this->setVisible(false);
@@ -159,137 +135,54 @@ heat_map_widget::heat_map_widget(spectral_container* dataTable, rt4plot::Resourc
     setLabelTexts();
     connectForAxis();
     setDownPolButtons();
-    if (qEnvironmentVariable("RT4SVPP_MAP_BACKEND") != "legacy") {
-        if (!resources) {
-            standaloneResources_ = std::make_unique<rt4plot::ResourceManager>();
-            resources = standaloneResources_.get();
-        }
-        setupRenderer(*resources);
-    }
 }
 
 heat_map_widget::~heat_map_widget()
 {
+    delete spectrumPlot;delete lcsPlot;
     delete nativeColorScale_;
-    nativeColorScale_=nullptr;
     nativeView_.clear();
-    if (renderHost_) {
-        renderHost_->collectObsolete();
-        delete renderHost_;
-    }
+    renderHost_->collectObsolete();
+    delete heatMapPlot;
 }
 
 void heat_map_widget::setupRenderer(rt4plot::ResourceManager& resources)
 {
-    scene_.source = &nativeView_;
-    scene_.embeddedColorbar = false;
-    scene_.background = QColor("#252525");
-    scene_.foreground = Qt::white;
-    scene_.selectionPen = x_axis_line->pen();
-    const auto choice = qEnvironmentVariable("RT4SVPP_MAP_BACKEND") == "software"
-        ? rt4plot::BackendChoice::Software : rt4plot::BackendChoice::Auto;
-    renderHost_ = new rt4plot::RenderHost(scene_, resources, choice, heatMapWidget_w);
+    scene_.source=&nativeView_;scene_.map=true;scene_.embeddedColorbar=false;
+    scene_.selectionPen=QPen(Qt::white);
+    heatMapPlot=new rt4plot::Chart(heatMapWidget_w,&resources,&scene_,applicationPlotBackend());
+    renderHost_=heatMapPlot->host();
     renderHost_->setObjectName("dynamicSpectrumRenderHost");
-    nativeColorScale_ = new rt4plot::ColorScaleWidget(colorMapping_,colorbarWidget_w);
+    selectionBand=new QRubberBand(QRubberBand::Rectangle,heatMapPlot);
+    nativeColorScale_=new rt4plot::ColorScaleWidget(colorMapping_,colorbarWidget_w);
     nativeColorScale_->setObjectName("dynamicSpectrumColorScale");
-    nativeColorScale_->setMaximumHeight(colorbarWidget->maximumHeight());
-    nativeColorScale_->setColors(scene_.background,scene_.foreground);
-    colorMapping_.setPalette(scene_.palette);
+    nativeColorScale_->setMaximumHeight(70);
+    colorbarWidget_w->setMaximumHeight(84);
+    colorbarWidget_w->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Maximum);
+    nativeColorScale_->setLayoutHints(QSize(60,65),QSize(400,70));
+    nativeColorScale_->setHorizontalMargins([this]{return heatMapPlot->axisRect()->margins();});
     colorMapping_.setLogarithmic(setLogScale->isChecked());
-    connect(&colorMapping_,&rt4plot::ColorMapping::changed,this,[this]{
-        const auto range=colorMapping_.range();
-        // The hidden QCP objects mirror the authoritative mapping for tick
-        // generation and legacy geometry only; never feed back into it.
-        const auto scale=colorMapping_.logarithmic()?QCPAxis::stLogarithmic:QCPAxis::stLinear;
-        if(colorbar->dataScaleType()!=scale){
-            colorbar->setDataScaleType(scale);
-            if(colorMapping_.logarithmic())colorbar->axis()->setTicker(QSharedPointer<QCPAxisTickerLog>::create());
-            else colorbar->axis()->setTicker(QSharedPointer<QCPAxisTicker>::create());
-        }
-        colorbar->setDataRange({range.lower,range.upper});
-    });
     renderHost_->bindColorMapping(&colorMapping_);
-    renderHost_->setViewportLayout([this](QSize size, double dpr) {
-        prepareLegacyLayout(size,nativeColorScale_->size());
-        const QRect r=heatMapPlot->axisRect()->rect();
-        return rt4plot::Viewport{size,dpr,QRect(qRound(r.x()*dpr),qRound(r.y()*dpr),
-            std::max(0,qRound(r.width()*dpr)),std::max(0,qRound(r.height()*dpr))),QRectF(r)};
-    });
-    renderHost_->setAxisDecorations([this](const rt4plot::Viewport&){return decorations(heatMapPlot->axisRect(),true);});
-    nativeColorScale_->setLayoutProvider([this](QSize size,double){
-        prepareLegacyLayout(renderHost_->canvas()->size(),size);
-        auto* rect=colorbar->axis()->axisRect();
-        return rt4plot::ColorScaleLayout{rect->rect(),decorations(rect),rect->rect().adjusted(0,-1,0,-1)};
-    });
-    renderHost_->inputHandler = [this](QWidget* canvas,QEvent* event) {
-        if (!nativeBand_ || nativeBand_->parentWidget()!=canvas) {
-            nativeBand_ = canvas->findChild<QRubberBand*>(QString(),Qt::FindDirectChildrenOnly);
-            if (!nativeBand_) return false;
-            canvas->setCursor(Qt::CrossCursor);
-            panning = selecting = false;
+    connect(heatMapPlot,&rt4plot::Chart::afterReplot,nativeColorScale_,[this]{
+        auto margins=heatMapPlot->axisRect()->margins();
+        if(margins.left()!=colorScaleMargins_.left()||margins.right()!=colorScaleMargins_.right()){
+            colorScaleMargins_=margins;nativeColorScale_->update();
         }
-        return eventFilter(canvas,event);
-    };
-    // Keep both original Material panels and all application layout roles.
-    heatMap->setVisible(false);
-    heatMapLayout->removeWidget(heatMapPlot);
-    colorbarLayout->removeWidget(colorbarWidget);
-    heatMapPlot->hide();
-    colorbarWidget->hide();
-    heatMapLayout->addWidget(renderHost_);
-    colorbarLayout->addWidget(nativeColorScale_);
-    renderHost_->setSizePolicy(heatMapPlot->sizePolicy());
-    nativeColorScale_->setSizePolicy(colorbarWidget->sizePolicy());
-    prepareLegacyLayout(QSize(500,300),QSize(500,60));
+    });
 }
-
-void heat_map_widget::prepareLegacyLayout(QSize mapSize,QSize scaleSize)
-{
-    heatMapPlot->setViewport(QRect(QPoint(),mapSize.expandedTo(QSize(1,1))));
-    colorbarWidget->setViewport(QRect(QPoint(),scaleSize.expandedTo(QSize(1,1))));
-    for(auto phase:{QCPLayoutElement::upPreparation,QCPLayoutElement::upMargins,QCPLayoutElement::upLayout}){
-        colorbarWidget->plotLayout()->update(phase);
-        heatMapPlot->plotLayout()->update(phase);
-    }
-    // Reproduce QCP's dynamically computed minimum/preferred dimensions.
-    // In particular the independent scale must meet the axis text + 20px
-    // gradient height after its label is installed, even in compact windows.
-    auto* mapReference=static_cast<QWidget*>(heatMapPlot);
-    auto* barReference=static_cast<QWidget*>(colorbarWidget);
-    renderHost_->setLayoutHints(mapReference->minimumSizeHint(),mapReference->sizeHint());
-    nativeColorScale_->setLayoutHints(barReference->minimumSizeHint(),barReference->sizeHint());
+QWidget* heat_map_widget::activeCanvas() const{return heatMapPlot;}
+QRect heat_map_widget::activePlotRect() const{return heatMapPlot->axisRect()->rect();}
+QPointF heat_map_widget::nativeCoordinate(QPointF p)const{return {heatMapPlot->xAxis->pixelToCoord(p.x()),heatMapPlot->yAxis->pixelToCoord(p.y())};}
+rt4plot::Range heat_map_widget::nativeCellRange(std::size_t epoch,std::size_t channel) const{
+    VelocityGrid grid(dataTable->observation(epoch).velocityKmPerSecond);
+    auto r=grid.row(channel);return {grid.edge(r),grid.edge(r+1)};
 }
-
-QWidget* heat_map_widget::activeCanvas() const
+void heat_map_widget::requestMapFrame(){heatMapPlot->replot();}
+void heat_map_widget::prepareMapFrame()
 {
-    return renderHost_ ? renderHost_->canvas() : heatMapPlot;
-}
-
-QRect heat_map_widget::activePlotRect() const
-{
-    return renderHost_ ? renderHost_->viewport().logicalPlot().toRect() : heatMapPlot->axisRect()->rect();
-}
-
-QPointF heat_map_widget::nativeCoordinate(QPointF pixel) const
-{
-    if (renderHost_) {
-        const rt4plot::Camera camera{{{heatMapPlot->xAxis->range().lower,heatMapPlot->xAxis->range().upper}},
-                                    {{heatMapPlot->yAxis->range().lower,heatMapPlot->yAxis->range().upper}}};
-        return renderHost_->viewport().coordinate(camera,pixel);
-    }
-    return {heatMapPlot->xAxis->pixelToCoord(pixel.x()),heatMapPlot->yAxis->pixelToCoord(pixel.y())};
-}
-
-void heat_map_widget::requestMapFrame()
-{
-    if (!renderHost_) {
-        heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
-        return;
-    }
     if (previewsDirty) fitLinkedPreviews(false);
     const auto x=heatMapPlot->xAxis->range(), y=heatMapPlot->yAxis->range();
     const rt4plot::Range newX{x.lower,x.upper},newY{y.lower,y.upper};
-    const bool cameraChanged=!(scene_.camera.x.range==newX)||!(scene_.camera.y.range==newY);
     scene_.camera.x.range=newX;
     scene_.camera.y.range=newY;
     scene_.normalized=normalizationB;
@@ -298,7 +191,6 @@ void heat_map_widget::requestMapFrame()
         colorRangeDirty=false;
         renderHost_->requestAutomaticColorRange();
     }else renderHost_->requestFrame();
-    if(cameraChanged)nativeColorScale_->update(); // alignment may change even if thresholds do not
 }
 
 void heat_map_widget::displayMetadataChanged()
@@ -431,7 +323,7 @@ void heat_map_widget::placeWidgets()
     addToolGroup({saveEdition, makeLcsButton, makeSpectrumButton});
     // --
     heatMapLayout->addWidget(heatMapPlot);
-    colorbarLayout->addWidget(colorbarWidget);
+    colorbarLayout->addWidget(nativeColorScale_);
     spectrumLayout->addWidget(spectrumPlot);
     lcsLayout->addWidget(lcsPlot);
     // -- dodajemy do gridu --
@@ -460,45 +352,17 @@ void heat_map_widget::managePlottables()
 {
     // -- dodajemy potrzebne graphy --
     addGraphs();
-    // --- colorbar --
-    // -- widget --
-    colorbarWidget->clearPlottables();
-    colorbarWidget->plotLayout()->clear();
-    colorbarWidget->plotLayout()->addElement(0,0,colorbar);
-    colorbarWidget->setMaximumSize(9999999,70);
-    colorbarWidget->resize(1,1);
-    // -- bar --
-    colorbar->setType(QCPAxis::atTop);
-    colorbar->setDataRange(heatMap->dataRange());
-    colorbar->setMinimumMargins(QMargins(6, 0, 6, 0));
-    // ---------------
-    QCPMarginGroup * grupa_marginesowa = new QCPMarginGroup(heatMapPlot);
-    heatMapPlot->axisRect()->setMarginGroup(QCP::msLeft|QCP::msRight, grupa_marginesowa);
-    colorbar->setMarginGroup(QCP::msLeft|QCP::msRight, grupa_marginesowa);
-    colorbarWidget->setInteractions(QCP::iRangeDrag|QCP::iRangeZoom);
-    heatMap->setColorScale(colorbar);
-    // ---------------
-    heatMapPlot->addLayer("spectrumMap");
-    heatMapPlot->addLayer("crosshair");
-    heatMapPlot->layer("crosshair")->setMode(QCPLayer::lmBuffered);
-    heatMap->setLayer("spectrumMap");
-    x_axis_line->setLayer("crosshair");
-    y_axis_line->setLayer("crosshair");
-    rectangle->setLayer("crosshair");
-
-    heatMapPlot->axisRect()->setupFullAxesBox(true);
-    heatMapPlot->setInteractions(QCP::iRangeZoom);
-    heatMapPlot->axisRect()->setRangeZoom(Qt::Horizontal | Qt::Vertical);
-    heatMapPlot->setContextMenuPolicy(Qt::CustomContextMenu);
-    heatMapPlot->xAxis->setLabel("MJD");
-    heatMapPlot->yAxis->setLabel("Vel");
-    heatMap->setInterpolate(false);
-    heatMap->setTightBoundary(false);
-    heatMapPlot->setCursor(QCursor(Qt::CrossCursor));
-    heatMapPlot->installEventFilter(this);
-    heatMapPlot->setFocusPolicy(Qt::StrongFocus);
-    setColorGradient(QCPColorGradient::gpJet);
-    // ----------------
+    heatMapPlot->axisRect()->setMinimumMargins(QMargins(55,49,14,46));
+    heatMapPlot->xAxis->ticker()->setTickCount(7);heatMapPlot->yAxis->ticker()->setTickCount(5);
+    heatMapPlot->xAxis2->setVisible(true);heatMapPlot->yAxis2->setVisible(true);
+    heatMapPlot->yAxis2->setTickLabels(false);
+    for(auto* axis:{heatMapPlot->xAxis,heatMapPlot->yAxis,heatMapPlot->xAxis2,heatMapPlot->yAxis2}){
+        axis->setBasePen(QPen(Qt::black,0));axis->setTickLengths(0,0);axis->grid()->setVisible(false);
+    }
+    heatMapPlot->setInteractions(rt4plot::Chart::Zoom);
+    heatMapPlot->xAxis->setLabel("MJD");heatMapPlot->yAxis->setLabel("Velocity (km/s)");
+    heatMapPlot->installEventFilter(this);heatMapPlot->setContextMenuPolicy(Qt::CustomContextMenu);
+    setColorGradient(rt4plot::Palette::Jet);
 
     // dane
     QPen pendane;
@@ -513,20 +377,21 @@ void heat_map_widget::managePlottables()
     // teraz widmo singlowe
     // -- dodajemy podpis --
     spectrumPlot->xAxis->setLabel("Velocity (km/s)");
+    spectrumPlot->xAxis->ticker()->setTickCount(5);
     // -- pokazujemy ticki po prawej stronie i na górnej osi --
     spectrumPlot->xAxis2->setVisible(true);
     spectrumPlot->yAxis2->setVisible(true);
     spectrumPlot->xAxis2->setTickLabels(false);
     spectrumPlot->yAxis2->setTickLabels(false);
     // -- setujemy interakcje --
-    spectrumPlot->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom | QCP::iSelectPlottables);
+    spectrumPlot->setInteractions(rt4plot::Chart::Drag | rt4plot::Chart::Zoom | rt4plot::Chart::Select);
     // -- kolory --
     spectrumPlot->graph(0)->setPen(pendane);
-    //spectrumPlot->graph(0)->setLineStyle(QCPGraph::lsNone);
-    //spectrumPlot->graph(0)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 4));
+    //spectrumPlot->graph(0)->setLineStyle(rt4plot::Series::Disconnected);
+    //spectrumPlot->graph(0)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
     spectrumPlot->graph(1)->setPen(penkropka);
-    spectrumPlot->graph(1)->setLineStyle(QCPGraph::lsNone);
-    spectrumPlot->graph(1)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 9));
+    spectrumPlot->graph(1)->setLineStyle(rt4plot::Series::Disconnected);
+    spectrumPlot->graph(1)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 9));
     lcsVline->setPen(penkropka);
     // ------------------
 
@@ -539,41 +404,17 @@ void heat_map_widget::managePlottables()
     lcsPlot->xAxis2->setTickLabels(false);
     lcsPlot->yAxis2->setTickLabels(false);
     // -- setujemy interakcje --
-    lcsPlot->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom | QCP::iSelectPlottables);
+    lcsPlot->setInteractions(rt4plot::Chart::Drag | rt4plot::Chart::Zoom | rt4plot::Chart::Select);
     // -- kolory --
     lcsPlot->graph(0)->setPen(pendane);
-    lcsPlot->graph(0)->setLineStyle(QCPGraph::lsNone);
-    lcsPlot->graph(0)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 4));
+    lcsPlot->graph(0)->setLineStyle(rt4plot::Series::Disconnected);
+    lcsPlot->graph(0)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
     lcsPlot->graph(1)->setPen(penkropka);
-    lcsPlot->graph(1)->setLineStyle(QCPGraph::lsNone);
-    lcsPlot->graph(1)->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 9));
+    lcsPlot->graph(1)->setLineStyle(rt4plot::Series::Disconnected);
+    lcsPlot->graph(1)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 9));
     errorBars->setPen(penerrory);
     spectrumVline->setPen(penkropka);
 
-    // -- crosshair --
-    QPen pen;
-    pen.setColor(QColor(255,255,255));
-    x_axis_line->setPen(pen);
-    y_axis_line->setPen(pen);
-    rectangle->setPen(pen);
-    // ---------------
-
-    // -- optimalizations --
-    heatMapPlot->setNoAntialiasingOnDrag(true);
-    heatMapPlot->setNotAntialiasedElement(QCP::aeAll);
-    heatMapPlot->setPlottingHints(QCP::phFastPolylines);
-
-    spectrumPlot->setNoAntialiasingOnDrag(true);
-    spectrumPlot->setNotAntialiasedElement(QCP::aeAll);
-    spectrumPlot->setPlottingHints(QCP::phFastPolylines);
-
-    lcsPlot->setNoAntialiasingOnDrag(true);
-    lcsPlot->setNotAntialiasedElement(QCP::aeAll);
-    lcsPlot->setPlottingHints(QCP::phFastPolylines);
-
-    colorbarWidget->setNoAntialiasingOnDrag(true);
-    colorbarWidget->setNotAntialiasedElement(QCP::aeAll);
-    colorbarWidget->setPlottingHints(QCP::phFastPolylines);
 }
 
 void heat_map_widget::setLabelTexts()
@@ -595,15 +436,16 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     firstPlotDone = true;
     nativeView_.publish(*dataTable);
     if (renderHost_) renderHost_->collectObsolete();
-    heatMap->prepareGeometry();
+    homogeneous_=true;
+    for(std::size_t i=1;i<nativeView_.size();++i)if(nativeView_.axisId(i)!=nativeView_.axisId(0)){homogeneous_=false;break;}
     heatMapPlot->xAxis->setLabel(tr("MJD"));
     heatMapPlot->yAxis->setLabel(tr("Velocity (km/s)"));
     lcsPlot->xAxis->setLabel(tr("MJD"));
     heatMapPlot->xAxis->setNumberFormat("f");
     lcsPlot->xAxis->setNumberFormat("f");
-    auto ticker = QSharedPointer<QCPAxisTicker>::create();
+    auto ticker = QSharedPointer<rt4plot::TickPolicy>::create();
     heatMapPlot->xAxis->setTicker(ticker);
-    lcsPlot->xAxis->setTicker(ticker);
+    lcsPlot->xAxis->setTicker(QSharedPointer<rt4plot::TickPolicy>::create());
     xIndex = std::min<unsigned long>(xIndex, dataTable->size()-1);
     yIndex = std::min<unsigned long>(yIndex, dataTable->observation(xIndex).channels.size()-1);
     requestedVelocity_ = dataTable->observation(xIndex).velocityKmPerSecond[yIndex];
@@ -620,30 +462,25 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
 void heat_map_widget::connectForAxis()
 {
     // single
-    connect(spectrumPlot->xAxis, SIGNAL(rangeChanged(QCPRange)), spectrumPlot->xAxis2, SLOT(setRange(QCPRange)));
-    connect(spectrumPlot->yAxis, SIGNAL(rangeChanged(QCPRange)), spectrumPlot->yAxis2, SLOT(setRange(QCPRange)));
+    connect(spectrumPlot->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), spectrumPlot->xAxis2, SLOT(setRange(rt4plot::Range)));
+    connect(spectrumPlot->yAxis, SIGNAL(rangeChanged(rt4plot::Range)), spectrumPlot->yAxis2, SLOT(setRange(rt4plot::Range)));
     // lcs
     decimal_year_axis::install(heatMapPlot);
     decimal_year_axis::install(lcsPlot);
-    connect(lcsPlot->yAxis, SIGNAL(rangeChanged(QCPRange)), lcsPlot->yAxis2, SLOT(setRange(QCPRange)));
-    auto rangeChanged = [this](QCPAxis* axis, QCPRange full) {
+    connect(lcsPlot->yAxis, SIGNAL(rangeChanged(rt4plot::Range)), lcsPlot->yAxis2, SLOT(setRange(rt4plot::Range)));
+    auto rangeChanged = [this](rt4plot::ChartAxis* axis, rt4plot::Range full) {
         if (!firstPlotDone) return;
         const auto bounded = boundedRange(axis->range(), full);
         if (bounded != axis->range()) axis->setRange(bounded);
         colorRangeDirty = true;
         previewsDirty = true;
     };
-    connect(heatMapPlot->xAxis, qOverload<const QCPRange&>(&QCPAxis::rangeChanged), this,
-        [this, rangeChanged](const QCPRange&) { rangeChanged(heatMapPlot->xAxis, heatMap->fullTimeRange()); });
-    connect(heatMapPlot->yAxis, qOverload<const QCPRange&>(&QCPAxis::rangeChanged), this,
-        [this, rangeChanged](const QCPRange&) { rangeChanged(heatMapPlot->yAxis, heatMap->fullVelocityRange()); });
-    connect(heatMapPlot, &QCustomPlot::beforeReplot, this, &heat_map_widget::updateVisibleColorRange);
-    connect(colorbar, &QCPColorScale::dataRangeChanged, this, [this] {
-        if (!renderHost_ && !colorRangeDirty)
-            heatMapPlot->replot(QCustomPlot::rpQueuedReplot);
-    });
-    connect(heatMapPlot, &QCustomPlot::mousePress, this, &heat_map_widget::pressMap);
-    connect(heatMapPlot, &QWidget::customContextMenuRequested, this, &heat_map_widget::showSpectrumMenu);
+    connect(heatMapPlot->xAxis, qOverload<const rt4plot::Range&>(&rt4plot::ChartAxis::rangeChanged), this,
+        [this, rangeChanged](const rt4plot::Range&) { rangeChanged(heatMapPlot->xAxis, nativeView_.timeRange()); });
+    connect(heatMapPlot->yAxis, qOverload<const rt4plot::Range&>(&rt4plot::ChartAxis::rangeChanged), this,
+        [this, rangeChanged](const rt4plot::Range&) { rangeChanged(heatMapPlot->yAxis, nativeView_.velocityRange()); });
+    connect(heatMapPlot,&rt4plot::Chart::beforeReplot,this,&heat_map_widget::prepareMapFrame);
+    connect(heatMapPlot,&QWidget::customContextMenuRequested,this,&heat_map_widget::showSpectrumMenu);
     connect(resetZoomAction, &QAction::triggered, this, &heat_map_widget::resetZoom);
 
     // -- zasięgi --
@@ -694,7 +531,7 @@ bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
         return QWidget::eventFilter(watched, event);
     const QRect rect = activePlotRect();
     auto* canvas = activeCanvas();
-    auto* band = renderHost_ ? nativeBand_.data() : selectionBand;
+    auto* band=selectionBand;
     auto* xAxis = heatMapPlot->xAxis;
     auto* yAxis = heatMapPlot->yAxis;
     const auto boundedPoint = [&](QPointF point) {
@@ -711,8 +548,8 @@ bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
     case QEvent::ToolTip: {
         const auto* help = static_cast<QHelpEvent*>(event);
         if (rect.contains(help->pos()) && !panning && !selecting) {
-            const int epoch = renderHost_ ? nativeView_.epochAt(nativeCoordinate(help->pos()).x()) : heatMap->epochAt(nativeCoordinate(help->pos()).x());
-            const int channel = epoch<0 ? -1 : renderHost_ ? nativeView_.channelAt(epoch,nativeCoordinate(help->pos()).y()) : heatMap->channelAt(epoch,nativeCoordinate(help->pos()).y());
+            const int epoch = nativeView_.epochAt(nativeCoordinate(help->pos()).x());
+            const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,nativeCoordinate(help->pos()).y());
             if (epoch >= 0 && channel >= 0) {
                 const auto& record = dataTable->observation(epoch);
                 static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};
@@ -723,7 +560,7 @@ bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
                     .arg(record.velocityKmPerSecond[channel], 0, 'f', 6)
                     .arg(names[pol]).arg(record.flux[pol][channel], 0, 'g', 8).arg(unit);
                 if (normalizationB) {
-                    const auto normalized = heatMap->sample(epoch, channel);
+                    const auto normalized = displayedSample(epoch, channel);
                     text += tr("\nNormalized: %1").arg(std::isfinite(normalized) ?
                         QString::number(normalized, 'g', 8) : tr("Unavailable"));
                 }
@@ -832,8 +669,8 @@ void heat_map_widget::pressMap(QMouseEvent* event)
         !activePlotRect().contains(event->position().toPoint()))
         return;
 
-    const int epoch = renderHost_ ? nativeView_.epochAt(nativeCoordinate(event->position()).x()) : heatMap->epochAt(nativeCoordinate(event->position()).x());
-    const int channel = epoch<0 ? -1 : renderHost_ ? nativeView_.channelAt(epoch,nativeCoordinate(event->position()).y()) : heatMap->channelAt(epoch,nativeCoordinate(event->position()).y());
+    const int epoch = nativeView_.epochAt(nativeCoordinate(event->position()).x());
+    const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,nativeCoordinate(event->position()).y());
     if(epoch>=0 && channel>=0) setMapPressed(epoch,channel);
     else if(epoch>=0) {
         requestedVelocity_=nativeCoordinate(event->position()).y();
@@ -879,18 +716,18 @@ void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
 void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force)
 {
     if(dataTable->empty() || epoch>=dataTable->size()) return;
-    const int channel=renderHost_?nativeView_.channelAt(epoch,requestedVelocity_):heatMap->channelAt(epoch,requestedVelocity_);
+    const int channel=nativeView_.channelAt(epoch,requestedVelocity_);
     const bool available=channel>=0;
     const bool changed=available!=selectedChannelAvailable_;
     selectedChannelAvailable_=available;
     refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force || changed);
     fitLinkedPreviews();
-    if (renderHost_) requestMapFrame();
-    else heatMapPlot->layer("crosshair")->replot();
+    requestMapFrame();
 }
 
 void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData)
 {
+    QElapsedTimer elapsed;elapsed.start();const auto timing=qScopeGuard([&]{previewPreparationMs_+=elapsed.nsecsElapsed()/1e6;});
     const bool epochChanged = refreshData || x != xIndex;
     const bool channelChanged = refreshData || y != yIndex || velocityChanged_;
     if (!epochChanged && !channelChanged) return;
@@ -903,8 +740,8 @@ void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool re
         const auto& observation=dataTable->observation(x);
         cv->setContent(observation.properties(),observation.absolutePath);
     }
-    spectrumPlot->replot(QCustomPlot::rpQueuedReplot);
-    lcsPlot->replot(QCustomPlot::rpQueuedReplot);
+    spectrumPlot->replot(rt4plot::Chart::Queued);
+    lcsPlot->replot(rt4plot::Chart::Queued);
 }
 
 // metody pomocnicze do klikałke
@@ -934,66 +771,58 @@ void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
                              {{t.lower,velocity},{t.upper,velocity},Qt::white}};
         }
     }
-    x_axis_line->start->setCoords(time, -QCPRange::maxRange);
-    x_axis_line->end->setCoords(time, QCPRange::maxRange);
-    y_axis_line->start->setCoords(-QCPRange::maxRange, velocity);
-    y_axis_line->end->setCoords(QCPRange::maxRange, velocity);
-    rectangle->setVisible(selectedChannelAvailable_);
-    if(selectedChannelAvailable_) {
-        const auto cell=heatMap->nativeCellRange(x,y);
-        rectangle->topLeft->setCoords(heatMap->temporalCellRange(x).lower,cell.upper);
-        rectangle->bottomRight->setCoords(heatMap->temporalCellRange(x).upper,cell.lower);
-    }
+
 }
 
 void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool refreshData)
 {
     const auto& velocity = dataTable->observation(x).velocityKmPerSecond;
-    if (refreshData) {
-        const auto count = velocity.size();
-        QVector<double> velocities(count), fluxes(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            velocities[i] = velocity[i];
-            fluxes[i] = heatMap->sample(x, i);
-        }
-        spectrumPlot->graph(0)->setData(velocities, fluxes, velocity.front() < velocity.back());
-    }
+    if (refreshData)
+        spectrumPlot->graph(0)->setNative(nativeView_,x,selectedPolarization(),normalizationB);
     const double marker=selectedChannelAvailable_ ? velocity[y] : requestedVelocity_;
-    if(selectedChannelAvailable_) spectrumPlot->graph(1)->setData({marker},{heatMap->sample(x,y)},true);
+    if(selectedChannelAvailable_) spectrumPlot->graph(1)->setData({marker},{displayedSample(x,y)},true);
     else spectrumPlot->graph(1)->data()->clear();
-    spectrumVline->start->setCoords(marker,-QCPRange::maxRange);
-    spectrumVline->end->setCoords(marker,QCPRange::maxRange);
+    spectrumVline->start->setCoords(marker,-rt4plot::Range::maxRange);
+    spectrumVline->end->setCoords(marker,rt4plot::Range::maxRange);
 }
 
 void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData)
 {
     if (refreshData) {
-        const auto count = dataTable->size();
-        QVector<double> epochs(count), fluxes(count), errors(count);
-        const auto polarization = selectedPolarization();
-        const int sharedChannel=heatMap->homogeneous()?heatMap->channelAt(0,requestedVelocity_):-1;
-        for (std::size_t i = 0; i < count; ++i) {
-            epochs[i] = dataTable->observation(i).mjd;
-            const int channel=heatMap->homogeneous()?sharedChannel:heatMap->channelAt(i,requestedVelocity_);
-            fluxes[i]=channel<0 ? std::numeric_limits<double>::quiet_NaN() : heatMap->sample(i,channel);
-            errors[i]=std::isfinite(fluxes[i]) ? dataTable->observation(i).rms[polarization] : std::numeric_limits<double>::quiet_NaN();
+        const auto count=dataTable->size(), generation=nativeView_.generation();
+        const auto polarization=selectedPolarization();
+        const bool normalized=normalizationB;
+        // One nearest-native index per shared grid, not a flux/time copy.
+        auto channels=std::make_shared<std::unordered_map<std::size_t,int>>();
+        for(std::size_t i=0;i<count;++i){
+            auto id=nativeView_.axisId(i);
+            if(channels->find(id)==channels->end())channels->emplace(id,nativeView_.channelAt(i,requestedVelocity_));
         }
-        lcsPlot->graph(0)->setData(epochs, fluxes, true);
-        errorBars->setData(errors);
+        auto value=[this,channels,generation,polarization,normalized](std::size_t i){
+            if(generation!=nativeView_.generation()||i>=nativeView_.size())return rt4plot::Point{NAN,NAN};
+            const int channel=channels->at(nativeView_.axisId(i));
+            return rt4plot::Point{nativeView_.record(i).mjd,channel<0?NAN:nativeView_.sample(i,channel,polarization,normalized)};
+        };
+        lcsPlot->graph(0)->setSource(count,value);
+        errorBars->setSource(count,[this,generation,polarization](std::size_t i){
+            double rms=generation==nativeView_.generation()&&i<nativeView_.size()?nativeView_.record(i).rms[polarization]:NAN;
+            return rt4plot::ErrorPoint{rms,rms};
+        });
         errorBars->setVisible(!normalizationB);
     }
     const double time = dataTable->observation(x).mjd;
-    if(selectedChannelAvailable_) lcsPlot->graph(1)->setData({time},{heatMap->sample(x,y)},true);
+    if(selectedChannelAvailable_) lcsPlot->graph(1)->setData({time},{displayedSample(x,y)},true);
     else lcsPlot->graph(1)->data()->clear();
-    lcsVline->start->setCoords(time, -QCPRange::maxRange);
-    lcsVline->end->setCoords(time, QCPRange::maxRange);
+    lcsVline->start->setCoords(time, -rt4plot::Range::maxRange);
+    lcsVline->end->setCoords(time, rt4plot::Range::maxRange);
 }
 
 void heat_map_widget::fitLinkedPreviews(bool force)
 {
+    QElapsedTimer elapsed;elapsed.start();const auto timing=qScopeGuard([&]{previewPreparationMs_+=elapsed.nsecsElapsed()/1e6;});
     if (dataTable->empty() || !firstPlotDone) return;
-    const auto velocityRange = heatMapPlot->yAxis->range();
-    const auto timeRange = heatMapPlot->xAxis->range();
+    const auto vy=heatMapPlot->yAxis->range(),tx=heatMapPlot->xAxis->range();
+    const rt4plot::Range velocityRange{vy.lower,vy.upper},timeRange{tx.lower,tx.upper};
     const bool fitSpectrum = force || fittedVelocity != velocityRange;
     const bool fitLight = force || fittedTime != timeRange;
     if (fitSpectrum) spectrumPlot->xAxis->setRange(velocityRange);
@@ -1001,8 +830,13 @@ void heat_map_widget::fitLinkedPreviews(bool force)
     const int precision = std::clamp(static_cast<int>(std::ceil(-std::log10(timeRange.size()))) + 2, 1, 9);
     heatMapPlot->xAxis->setNumberPrecision(precision);
     lcsPlot->xAxis->setNumberPrecision(precision);
-    auto fit = [](QCustomPlot* plot, QCPRange range, auto errorAt) {
+    auto fit = [](rt4plot::Chart* plot, rt4plot::Range range, PreviewFit& cached, auto errorAt) {
         const auto data = plot->graph(0)->data();
+        if(cached.revision==data->revision()&&cached.x==range){
+            if(cached.y)plot->yAxis->setRange(*cached.y);
+            plot->replot();return;
+        }
+        cached={data->revision(),range,{}};
         auto begin = data->findBegin(range.lower, true);
         auto end = data->findEnd(range.upper, true);
         double low = std::numeric_limits<double>::infinity(), high = -low;
@@ -1014,12 +848,12 @@ void heat_map_widget::fitLinkedPreviews(bool force)
         }
         if (std::isfinite(low) && std::isfinite(high)) {
             const double padding = high > low ? 0.05 * (high-low) : std::max(std::abs(low)*0.05, 1e-6);
-            plot->yAxis->setRange(low-padding, high+padding);
+            cached.y=rt4plot::Range{low-padding,high+padding};plot->yAxis->setRange(*cached.y);
         }
-        plot->replot(QCustomPlot::rpQueuedReplot);
+        plot->replot(rt4plot::Chart::Queued);
     };
-    if (fitSpectrum) fit(spectrumPlot, velocityRange, [](int) { return 0.0; });
-    if (fitLight) fit(lcsPlot, timeRange, [this](int index) {
+    if (fitSpectrum) fit(spectrumPlot, velocityRange,spectrumFit_, [](int) { return 0.0; });
+    if (fitLight) fit(lcsPlot, timeRange,lightFit_, [this](int index) {
         return normalizationB ? 0.0 : dataTable->observation(index).rms[selectedPolarization()];
     });
     fittedVelocity = velocityRange;
@@ -1074,7 +908,7 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
     std::ostringstream streamObj3;
     streamObj3 << std::fixed;
     streamObj3 << std::setprecision(3);
-    const double value = selectedChannelAvailable_ ? heatMap->sample(x,y) : std::numeric_limits<double>::quiet_NaN();
+    const double value = selectedChannelAvailable_ ? displayedSample(x,y) : std::numeric_limits<double>::quiet_NaN();
     if (std::isfinite(value)) {
         if (value > 1e6)
             streamObj3 << std::scientific;
@@ -1112,16 +946,12 @@ void heat_map_widget::rebuildHeatMap(bool resetAxes)
         unit.empty() ? tr("Amplitude (undeclared)") : tr("Amplitude (%1)").arg(QString::fromStdString(unit));
     scene_.colorLabel=label;
     if(nativeColorScale_)nativeColorScale_->setLabel(label);
-    colorbar->setLabel(label);
-    if(renderHost_)prepareLegacyLayout(renderHost_->canvas()->size(),nativeColorScale_->size());
     lcsPlot->yAxis->setLabel(label);
-    heatMap->setSamples(selectedPolarization(), normalizationB);
     if (resetAxes) {
-        heatMapPlot->xAxis->setRange(heatMap->fullTimeRange());
-        heatMapPlot->yAxis->setRange(heatMap->fullVelocityRange());
+        heatMapPlot->xAxis->setRange(nativeView_.timeRange());
+        heatMapPlot->yAxis->setRange(nativeView_.velocityRange());
     }
     selectVelocityAtEpoch(xIndex,true);
-    fitLinkedPreviews();
     setDownPolButtons();
     colorRangeDirty = true;
     requestMapFrame();
@@ -1143,18 +973,18 @@ void heat_map_widget::applyBoundary(bool time, bool lower)
     if (!firstPlotDone || dataTable->empty()) return;
     if(!time && !selectedChannelAvailable_) return;
     const auto index=time ? xIndex : yIndex;
-    if(time || heatMap->homogeneous()) {
+    if(time || homogeneous_) {
         auto& minimum=time ? minObsNumber : minRangeVelIndex;
         auto& maximum=time ? maxObsNumber : maxRangeVelIndex;
-        const bool indexLower = time || heatMap->ascendingVelocity() ? lower : !lower;
+        const bool indexLower = time || VelocityGrid(dataTable->observation(0).velocityKmPerSecond).ascending() ? lower : !lower;
         if(indexLower ? index<=maximum : index>=minimum) {
             if(indexLower) minimum=index; else maximum=index;
         }
     }
     auto* axis=time ? heatMapPlot->xAxis : heatMapPlot->yAxis;
-    const auto cell=time ? heatMap->temporalCellRange(index) :
-                          heatMap->nativeCellRange(xIndex,index);
-    const auto full=time ? heatMap->fullTimeRange() : heatMap->fullVelocityRange();
+    const auto cell=time ? nativeView_.timeCell(index) :
+                          nativeCellRange(xIndex,index);
+    const auto full=time ? nativeView_.timeRange() : nativeView_.velocityRange();
     const bool lowerCoordinate=lower;
     auto range=axis->range();
     if(lowerCoordinate) {
@@ -1186,8 +1016,8 @@ void heat_map_widget::resetHeatMap()
     rozmiarY = dataTable->commonChannelCount();
     xIndex = std::min(xIndex, maxObsNumber);
     // Reset camera only: native selection and physical reference remain intact.
-    heatMapPlot->xAxis->setRange(heatMap->fullTimeRange());
-    heatMapPlot->yAxis->setRange(heatMap->fullVelocityRange());
+    heatMapPlot->xAxis->setRange(nativeView_.timeRange());
+    heatMapPlot->yAxis->setRange(nativeView_.velocityRange());
     fitLinkedPreviews();
     colorRangeDirty = true;
     requestMapFrame();
@@ -1200,13 +1030,14 @@ void heat_map_widget::clearDataset()
     scene_.segments.clear();
     nativeView_.clear();
     if (renderHost_) renderHost_->collectObsolete();
-    heatMap->clearGeometry();
     cv->setContent({});
     for (auto* plot : {spectrumPlot, lcsPlot}) {
         for (int graph = 0; graph < plot->graphCount(); ++graph)
             plot->graph(graph)->data()->clear();
     }
     errorBars->data()->clear();
+    spectrumPlot->collectObsolete();lcsPlot->collectObsolete();
+    spectrumPlot->replot();lcsPlot->replot();
     rozmiarX = rozmiarY = 0;
 }
 
@@ -1288,9 +1119,7 @@ void heat_map_widget::rotateSpectrum(bool direction)
         if (record.format==ObservationFormat::Fits && !record.fitsStokesEdited && (mask&12u)) mask|=3u;
         rowsChanged(rotatedEpoch,mask);
     }
-    heatMap->invalidateSamples();
     selectVelocityAtEpoch(xIndex,true);
-    fitLinkedPreviews();
     colorRangeDirty = true;
     requestMapFrame();
 }
@@ -1391,48 +1220,15 @@ void heat_map_widget::makeSpectrum()
     if (automaticExportDestination()) ee.exec();
 }
 
-void heat_map_widget::setColorGradient(QCPColorGradient::GradientPreset preset)
+void heat_map_widget::setColorGradient(rt4plot::Palette preset)
 {
-    switch(preset) {
-    case QCPColorGradient::gpGrayscale: scene_.palette=rt4plot::Palette::Grayscale; break;
-    case QCPColorGradient::gpThermal: scene_.palette=rt4plot::Palette::Thermal; break;
-    case QCPColorGradient::gpPolar: scene_.palette=rt4plot::Palette::Polar; break;
-    case QCPColorGradient::gpHot: scene_.palette=rt4plot::Palette::Hot; break;
-    case QCPColorGradient::gpCold: scene_.palette=rt4plot::Palette::Cold; break;
-    default: scene_.palette=rt4plot::Palette::Jet; break;
-    }
-    QCPColorGradient gradient(preset);
-    gradient.setNanHandling(QCPColorGradient::nhTransparent);
-    colorbar->setGradient(gradient);
-    if(renderHost_)colorMapping_.setPalette(scene_.palette);
-    requestMapFrame();
-    if (!renderHost_) colorbarWidget->replot(QCustomPlot::rpQueuedReplot);
+    colorMapping_.setPalette(preset);
+    if(firstPlotDone)requestMapFrame();
 }
-
 void heat_map_widget::setLogScale_slot()
 {
-    const bool logarithmic = setLogScale->isChecked();
-    colorRangeDirty = true;
-    colorbar->setDataScaleType(logarithmic ? QCPAxis::stLogarithmic : QCPAxis::stLinear);
-    if (logarithmic)
-        colorbar->axis()->setTicker(QSharedPointer<QCPAxisTickerLog>::create());
-    else
-        colorbar->axis()->setTicker(QSharedPointer<QCPAxisTicker>::create());
-
-    if(renderHost_)colorMapping_.setLogarithmic(logarithmic);
+    colorRangeDirty=true;colorMapping_.setLogarithmic(setLogScale->isChecked());
     requestMapFrame();
-    if (!renderHost_) colorbarWidget->replot(QCustomPlot::rpQueuedReplot);
-}
-
-void heat_map_widget::updateVisibleColorRange()
-{
-    if (!firstPlotDone || renderHost_) return;
-    if (previewsDirty) fitLinkedPreviews(false);
-    if (!colorRangeDirty) return;
-    const auto range = heatMap->visibleColorRange(heatMapPlot->xAxis->range(), heatMapPlot->yAxis->range(), setLogScale->isChecked());
-    colorbar->setDataRange(range);
-    colorRangeDirty = false;
-    if (!renderHost_) colorbarWidget->replot(QCustomPlot::rpQueuedReplot);
 }
 
 void heat_map_widget::colorGraphs(QPen dataPen, QPen errorPen, QPen dotPen)
@@ -1444,12 +1240,12 @@ void heat_map_widget::colorGraphs(QPen dataPen, QPen errorPen, QPen dotPen)
     errorBars->setPen(errorPen);
 }
 
-void heat_map_widget::colorSpines(QCustomPlot *plot, QPen pendulum)
+void heat_map_widget::colorSpines(rt4plot::Chart *plot, QPen pendulum)
 {
-    plot->axisRect()->axis(QCPAxis::atTop)->setBasePen(pendulum);
-    plot->axisRect()->axis(QCPAxis::atLeft)->setBasePen(pendulum);
-    plot->axisRect()->axis(QCPAxis::atBottom)->setBasePen(pendulum);
-    plot->axisRect()->axis(QCPAxis::atRight)->setBasePen(pendulum);
+    plot->axisRect()->axis(rt4plot::ChartAxis::Top)->setBasePen(pendulum);
+    plot->axisRect()->axis(rt4plot::ChartAxis::Left)->setBasePen(pendulum);
+    plot->axisRect()->axis(rt4plot::ChartAxis::Bottom)->setBasePen(pendulum);
+    plot->axisRect()->axis(rt4plot::ChartAxis::Right)->setBasePen(pendulum);
     // - zmiana kolorów czcionki -
     // ticklabele
     plot->xAxis->setTickLabelColor(pendulum.color());
@@ -1473,19 +1269,18 @@ void heat_map_widget::colorSpines(QCustomPlot *plot, QPen pendulum)
     plot->yAxis2->setLabelColor(pendulum.color());
 }
 
-void heat_map_widget::colorCanvas(QPen background, QPen spines)
+void heat_map_widget::colorCanvas(QPen, QPen spines)
 {
     // -- tła --
-    spectrumPlot->setBackground(background.color());
-    spectrumPlot->axisRect()->setBackground(background.color());
-    lcsPlot->setBackground(background.color());
-    lcsPlot->axisRect()->setBackground(background.color());
-    heatMapPlot->setBackground(background.color());
-    heatMapPlot->axisRect()->setBackground(background.color());
-    colorbarWidget->setBackground(background.color());
+    spectrumPlot->setBackground(spines.color()==Qt::white?QColor("#252525"):QColor("#FBF0F3"));
+
+    lcsPlot->setBackground(spines.color()==Qt::white?QColor("#252525"):QColor("#FBF0F3"));
+
+    heatMapPlot->setBackground(spines.color()==Qt::white?QColor("#252525"):QColor("#FBF0F3"));
     // -- spines --
     colorSpines(spectrumPlot, spines);
     colorSpines(lcsPlot, spines);
+    for(auto* plot:{spectrumPlot,lcsPlot})for(auto* axis:{plot->xAxis,plot->yAxis})axis->grid()->setPen(QPen(QColor(200,200,200),0,Qt::DotLine));
     // szczególne przypadki
     // - heat map --
     heatMapPlot->xAxis->setTickLabelColor(spines.color());
@@ -1497,12 +1292,10 @@ void heat_map_widget::colorCanvas(QPen background, QPen spines)
     heatMapPlot->xAxis2->setLabelColor(spines.color());
     heatMapPlot->yAxis->setLabelColor(spines.color());
     heatMapPlot->yAxis2->setLabelColor(spines.color());
-    // - colorbar -
-    // ticklabele
-    colorbar->axis()->setTickPen(spines);
-    colorbar->axis()->setSubTickPen(spines);
-    colorbar->axis()->setTickLabelColor(spines.color());
-    colorbar->axis()->setLabelColor(spines.color());
+    for(auto* axis:{heatMapPlot->xAxis,heatMapPlot->yAxis,heatMapPlot->xAxis2,heatMapPlot->yAxis2}){
+        axis->setTickPen(spines);axis->setSubTickPen(spines);
+    }
+
 }
 
 void heat_map_widget::setDarkMode()
@@ -1538,10 +1331,7 @@ void heat_map_widget::darthMode(bool enabled)
     scene_.background=QColor(enabled?"#252525":"#FBF0F3");
     scene_.foreground=QColor(enabled?"#FFFFFF":"#514349");
     if (renderHost_) { nativeColorScale_->setColors(scene_.background,scene_.foreground); requestMapFrame(); }
-    else {
-        heatMapPlot->replot();
-        colorbarWidget->replot();
-    }
+
     spectrumPlot->replot();
     lcsPlot->replot();
 }
@@ -1564,15 +1354,15 @@ void heat_map_widget::prevEpoch()
 void heat_map_widget::nextChan()
 {
     if(!selectedChannelAvailable_) return;
-    const auto max=heatMap->homogeneous() ? maxRangeVelIndex : dataTable->observation(xIndex).channels.size()-1;
-    const auto min=heatMap->homogeneous() ? minRangeVelIndex : 0;
+    const auto max=homogeneous_ ? maxRangeVelIndex : dataTable->observation(xIndex).channels.size()-1;
+    const auto min=homogeneous_ ? minRangeVelIndex : 0;
     setMapPressed(xIndex,yIndex<max ? yIndex+1 : min);
 }
 
 void heat_map_widget::prevChan()
 {
     if(!selectedChannelAvailable_) return;
-    const auto max=heatMap->homogeneous() ? maxRangeVelIndex : dataTable->observation(xIndex).channels.size()-1;
-    const auto min=heatMap->homogeneous() ? minRangeVelIndex : 0;
+    const auto max=homogeneous_ ? maxRangeVelIndex : dataTable->observation(xIndex).channels.size()-1;
+    const auto min=homogeneous_ ? minRangeVelIndex : 0;
     setMapPressed(xIndex,yIndex>min ? yIndex-1 : max);
 }

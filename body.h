@@ -1,6 +1,8 @@
 #ifndef BODY_H
 #define BODY_H
 
+#include <QtWidgets>
+
 #include <QObject>
 #include <QApplication>
 #include <QPushButton>
@@ -9,7 +11,6 @@
 #include <QtGui>
 #include <fstream>
 #include <vector>
-#include "libs/qcustomplot.h"
 #include <stdlib.h>
 #include "data/spectral_container.h"
 #include "UI/vbox_main.h"
@@ -63,10 +64,10 @@ public:
     // -- do widma dynamicznego --
     heat_map_widget * dynspecWidget = new heat_map_widget(&dataTable, &plotResources);
     // -- do single spectrum --
-    single_spec_widget * ssWidget = new single_spec_widget(&dataTable);
+    single_spec_widget * ssWidget = new single_spec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView());
     // -- do RMS section --
-    light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable);
-    Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable);
+    light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable,&plotResources);
+    Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView());
     QComboBox* aovMode = nullptr;
     QSpinBox* aovReference = nullptr;
     QLineEdit* aovLower = nullptr;
@@ -302,7 +303,6 @@ public slots:
     void close_rms_section_slot();
 
     void save_all_to_gnuplot_slot();
-    //void autorange_plot(QCustomPlot * plot);
     void set_dark_mode(bool mode = true);
 public:
     // ZMIENNE do uzycia tymczasowego:

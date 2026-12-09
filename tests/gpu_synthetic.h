@@ -6,7 +6,7 @@
 #include <stdexcept>
 namespace gpu_test {
 struct Random {std::uint64_t s;double unit(){s^=s>>12;s^=s<<25;s^=s>>27;return ((s*2685821657736338717ULL)>>11)*(1./9007199254740992.);}};
-inline spectral_container synthetic(int n,int width,bool heterogeneous,quint64 seed){
+inline spectral_container synthetic(int n,int width,bool heterogeneous,quint64 seed,int duplicateGroup=0){
     if(n<=0||width<2)throw std::runtime_error("Invalid synthetic dimensions");
     std::vector<Observation> records;records.reserve(n);
     std::map<std::pair<int,int>,std::pair<SharedAxis,SharedAxis>> grids;
@@ -26,7 +26,7 @@ inline spectral_container synthetic(int n,int width,bool heterogeneous,quint64 s
             it=grids.emplace(key,std::make_pair(SharedAxis(std::move(velocity)),SharedAxis(std::move(channels)))).first;
         }
         Observation o;o.velocityKmPerSecond=it->second.first;o.channels=it->second.second;o.source="Synthetic G.1";o.filename="epoch-"+std::to_string(i);
-        if(i%17!=0||i==0)time+=.013+.002*random.unit();
+        if(duplicateGroup?i%duplicateGroup==0:(i%17!=0||i==0))time+=.013+.002*random.unit();
         o.mjd=time;o.jd=time+2400000.5;o.intensityUnit="K";
         std::vector<float> left(count),right(count);std::vector<double> I(count),V(count);
         double intensity=4+2*std::sin(i*.017)+.4*std::cos(i*.3);

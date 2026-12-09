@@ -42,6 +42,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
     friend class GLCanvas;
+    friend class RenderHost;
     friend class SoftwareCanvas;
 };
 
@@ -78,7 +79,10 @@ public:
     QSize minimumSizeHint() const override;
     void setLayoutHints(QSize minimum,QSize preferred);
     void setLayoutProvider(std::function<ColorScaleLayout(QSize,double)>);
+    QString label()const{return label_;}
     void setLabel(QString);
+    void setHorizontalMargins(std::function<QMargins()> margins){margins_=std::move(margins);update();}
+    void setBorder(QPen pen){border_=std::move(pen);update();}
     void setColors(QColor background,QColor foreground);
     QRect barRect() const;
     bool setRange(Range range) { return mapping_ && mapping_->setRange(range); }
@@ -93,6 +97,7 @@ private:
     QPointer<ColorMapping> mapping_;
     std::function<ColorScaleLayout(QSize,double)> provider_;
     QString label_;
+    std::function<QMargins()> margins_;QPen border_{Qt::black,0};
     QSize minimumHint_{50,50},preferredHint_{200,60};
     QColor background_{22,22,25},foreground_{230,230,230};
     std::optional<Axis> drag_;
@@ -115,6 +120,7 @@ public:
     void requestAutomaticColorRange();
     void forceSoftware(QString reason="forced software");
     void recreate(BackendChoice choice);
+    void releaseHiddenSurface(); // release inactive target, shared data cache remains managed
     void collectObsolete(); // GUI thread, after publication/edit even if hidden
     const FrameMetrics& lastFrame()const;
     ResourceCounters resourceCounters()const;

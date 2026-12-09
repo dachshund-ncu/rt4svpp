@@ -11,7 +11,8 @@
 #include <QWidget>
 #include <QGridLayout>
 #include "data/spectral_container.h"
-#include "libs/qcustomplot.h"
+#include "UI/plot/chart.h"
+#include <QPushButton>
 #include <QCheckBox>
 #include <QListWidget>
 #include <QListWidgetItem>
@@ -24,7 +25,8 @@ class single_spec_widget : public QWidget
 public:
     // -- wskaźnik na obiekt, przechowujący dane --
     spectral_container * dataTable;
-    explicit single_spec_widget(spectral_container * dataTable);
+    explicit single_spec_widget(spectral_container * dataTable,rt4plot::ResourceManager* = nullptr,const rt4plot::DatasetView* = nullptr);
+    ~single_spec_widget() override;
 
     // -- grid --
     QGridLayout * grid = new QGridLayout(this);
@@ -39,7 +41,7 @@ public:
     // -- ploty --
     customWidget * singleSpectrumWidget_w = new customWidget(this);
     QVBoxLayout * singleSpectrumWidget__layout = new QVBoxLayout(singleSpectrumWidget_w);
-    QCustomPlot * SingleSpectrumWidget;
+    rt4plot::Chart * SingleSpectrumWidget;
 private:
     void showEvent(QShowEvent* event) override;
     void queuePlotRefresh();
@@ -47,19 +49,21 @@ private:
     void placeEverythingTogether();
     void connectEv();
     void setUpGraphs();
-    void rescaleGraph(QCustomPlot * plot);
+    void rescaleGraph(rt4plot::Chart * plot);
     void fillListWithObservations();
     void updateObservationHighlight(int epoch);
     void updateLegendVisibility();
-    void styleSpectrum(QCPGraph* graph, std::size_t index) const;
+    void styleSpectrum(rt4plot::Series* graph, std::size_t index) const;
 
+    rt4plot::DatasetView localView_;
+    const rt4plot::DatasetView* native_;
     QCheckBox* showLegend = new QCheckBox(tr("Show legend"), this);
     std::vector<int> epochsPlotted;
     std::vector<AmplitudeUnitSummary> plottedUnits;
     bool darkMode = true;
     bool refreshPending = true;
     bool fitPending = false;
-    void colorSpines(QCustomPlot * plot, QPen pendulum);
+    void colorSpines(rt4plot::Chart * plot, QPen pendulum);
 public:
     void darthMode(bool enabled = false);
     void reset();

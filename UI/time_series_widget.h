@@ -2,7 +2,7 @@
 #define RT4SV_TIME_SERIES_WIDGET_H
 
 #include "data/time_series_analysis.h"
-#include "libs/qcustomplot.h"
+#include "UI/plot/chart.h"
 #include <QWidget>
 #include <QThreadPool>
 #include <QLineEdit>
@@ -23,7 +23,7 @@ class TimeSeriesWidget : public QWidget
 public:
     TimeSeriesWidget(std::shared_ptr<const time_series::Snapshot> source, Polarization pol,
                      QString label, spectral_container* dataset, QThreadPool* pool,
-                     unsigned number, QWidget* parent = nullptr);
+                     unsigned number, QWidget* parent = nullptr,rt4plot::ResourceManager* resources=nullptr);
     ~TimeSeriesWidget() override;
     void darthMode(bool dark);
     void cancelWork();
@@ -32,9 +32,9 @@ public:
     Polarization polarization() const { return pol_; }
     bool busy() const { return bool(job_); }
     bool currentResult() const { return result_ && !stale_; }
-    QCustomPlot* periodogram;
-    QCustomPlot* spectralWindow;
-    QCustomPlot* phasePlot;
+    rt4plot::Chart* periodogram;
+    rt4plot::Chart* spectralWindow;
+    rt4plot::Chart* phasePlot;
     QLineEdit *epochMin, *epochMax, *periodMin, *periodMax, *samplesPerPeak, *calibrationPercent, *selectedPeriod, *referenceMjd;
     QCheckBox *weighted, *calibration, *weightedWindow, *twoCycles, *markers, *errorBars, *modelOverlay, *logarithmicX;
     QSlider *phaseOffset;
@@ -80,15 +80,14 @@ private:
     void syncPhaseReference();
     void manualPhaseReference();
     // Last automatic phase envelope; distinguish it from manual zoom.
-    std::optional<QCPRange> phaseAutoY_;
+    std::optional<rt4plot::Range> phaseAutoY_;
     int fittedCycles_ = 0;
     bool forcePhaseYFit_ = false;
-    QCPErrorBars* errors_;
-    QCPItemStraightLine *periodMarker_,*windowMarker_;
-    std::array<QCPItemStraightLine*,3> levels_{};
+    rt4plot::ErrorSeries* errors_;
+    rt4plot::StraightLineAnnotation *periodMarker_,*windowMarker_;
+    std::array<rt4plot::StraightLineAnnotation*,3> levels_{};
     std::vector<time_series::Folded> plotted_;
-    QVector<double> phaseKeys_,phaseAmplitudes_;
-    QCustomPlot* gesture_=nullptr;
+    rt4plot::Chart* gesture_=nullptr;
     QPointF gestureStart_,lastPan_;
     bool panning_=false;
     QRubberBand* rubber_=nullptr;

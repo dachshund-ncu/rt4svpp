@@ -144,34 +144,31 @@ int main(int argc, char** argv)
             settle();
             measure(result, "initial_workspace_ms", [&] { view.firstPlotOnDynamicSpectrum(); });
             result["workspace_rss_kib"] = memoryKiB("VmRSS");
-            result["geometry_bytes"]=static_cast<qint64>(view.heatMap->geometryBytes());
+            result["geometry_bytes"]=static_cast<qint64>(view.renderHost()->resourceCounters().geometryBytes);
             if(stress) {
-                if(view.heatMap->data()->keySize()!=0||view.heatMap->data()->valueSize()!=0)
-                    throw std::runtime_error("Unexpected rectangular display matrix in native-grid renderer.");
                 result["regular_matrix_cells"]=0;
                 std::size_t payload=0;
                 for(const auto& record:data.observations())for(const auto& row:record.flux)payload+=row.storageBytes();
                 result["native_sample_payload_bytes"]=static_cast<qint64>(payload);
-                result["viewport_raster_bytes"]=static_cast<qint64>(view.heatMap->viewportRaster().sizeInBytes());
-                view.heatMap->invalidateSamples();
+                result["viewport_raster_bytes"]=static_cast<qint64>(view.renderHost()->resourceCounters().softwareRasterBytes);
                 QElapsedTimer timer;timer.start();
-                auto range=view.heatMap->visibleColorRange(view.heatMapPlot->xAxis->range(),view.heatMapPlot->yAxis->range(),false);
+                auto range=rt4plot::exactStatistics(view.nativeView(),view.heatMapPlot->xAxis->range(),view.heatMapPlot->yAxis->range(),view.selectedPolarization(),view.normalizationB).range(false);
                 result["visible_statistics_ms"]=timer.nsecsElapsed()/1e6;
                 result["visible_upper"]=range.upper;
             }
             measure(result, "polarization_ms", [&] { view.choosePolV(); });
             measure(result, "log_ms", [&] { view.setLogScale->setChecked(true); view.setLogScale_slot(); });
-            measure(result, "palette_ms", [&] { view.setColorGradient(QCPColorGradient::gpThermal); });
+            measure(result, "palette_ms", [&] { view.setColorGradient(rt4plot::Palette::Thermal); });
             auto* plot = view.heatMapPlot;
             measure(result, "zoom_ms", [&] {
                 plot->xAxis->scaleRange(0.5);
                 plot->yAxis->scaleRange(0.5);
-                plot->replot(QCustomPlot::rpQueuedReplot);
+                plot->replot(rt4plot::Chart::Queued);
             });
             measure(result, "pan_ms", [&] {
                 plot->xAxis->moveRange(plot->xAxis->range().size() * 0.1);
                 plot->yAxis->moveRange(plot->yAxis->range().size() * 0.1);
-                plot->replot(QCustomPlot::rpQueuedReplot);
+                plot->replot(rt4plot::Chart::Queued);
             });
             const auto first=data.size()/2, next=std::min(first+1,data.size()-1);
             const auto channel=std::min<std::size_t>(1024,data.observation(first).channels.size()-1);

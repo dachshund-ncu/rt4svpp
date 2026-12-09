@@ -4,7 +4,7 @@ RT4SV++ is a C++ application designed for visualization and analysis of radio as
 
 The application provides both a graphical user interface (GUI) and a command-line interface (CLI), allowing interactive exploration of spectra as well as automated processing of observational data.
 
-RT4SV++ is built using **Qt6** and uses the [QCustomPlot](https://www.qcustomplot.com/) library for scientific plotting. FITS file handling is provided by [CCfits](https://heasarc.gsfc.nasa.gov/fitsio/CCfits/) and [CFITSIO](https://heasarc.gsfc.nasa.gov/docs/software/fitsio/fitsio.html).
+RT4SV++ is built using **Qt 6** and its in-tree **QPlotOverclocked (QPlotOC)** infrastructure for scientific plotting, with a shared OpenGL renderer and an independent software backend. FITS file handling is provided by [CCfits](https://heasarc.gsfc.nasa.gov/fitsio/CCfits/) and [CFITSIO](https://heasarc.gsfc.nasa.gov/docs/software/fitsio/fitsio.html).
 
 ## Features
 
@@ -343,9 +343,8 @@ RT4SV++ requires:
 - CCfits
 - CFITSIO
 - GNU Make
-- QCustomPlot (included in the source tree)
 
-The application currently uses **qmake** as its build system.
+The application currently uses **qmake** as its build system. QPlotOC is compiled from the in-tree sources; no external plotting library is required. Set `RT4SVPP_MAP_BACKEND=software` before launch to explicitly select independent software rendering (unsupported native GL surfaces fall back automatically).
 
 ### Ubuntu / Debian
 
@@ -400,7 +399,7 @@ mkdir -p build/local
 ./build/local/rt4sv++
 ```
 
-Use a fresh build directory when changing Qt installations or compiler flags. If QCustomPlot compilation or link-time optimization exhausts available memory, reduce the number of build jobs.
+Use a fresh build directory when changing Qt installations or compiler flags. If C++ compilation or link-time optimization exhausts available memory, reduce the number of build jobs.
 
 ## Testing
 
@@ -519,6 +518,5 @@ RT4SV++ was developed for analysis and visualization of radio astronomical obser
 The application uses the following external libraries:
 
 - [Qt](https://www.qt.io/)
-- [QCustomPlot](https://www.qcustomplot.com/)
 - [CCfits](https://heasarc.gsfc.nasa.gov/fitsio/CCfits/)
 - [CFITSIO](https://heasarc.gsfc.nasa.gov/docs/software/fitsio/fitsio.html)

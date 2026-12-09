@@ -70,6 +70,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("executable", type=Path)
     parser.add_argument("label")
+    parser.add_argument("--renderer", default="QPlotOC", help="renderer used by the measured executable")
     parser.add_argument("--repetitions", type=int, default=2)
     parser.add_argument("--session", action="store_true", help="measure whole main-window session workflow")
     parser.add_argument("--counts", type=int, nargs="+", default=[5, 512, 1000, 3600, 10000])
@@ -88,7 +89,7 @@ def main():
                               "platform": platform.platform(), "cpu": Path("/proc/cpuinfo").read_text().split("model name")[1].splitlines()[0],
                               "compiler": subprocess.check_output(["g++", "--version"], text=True).splitlines()[0],
                               "qt": subprocess.check_output(["qmake6", "-query", "QT_VERSION"], text=True).strip(),
-                              "qcustomplot": "2.1.1", "flags": "-O3 -flto C++17; qmake release", "executable_sha256": digest(exe),
+                              "plot_renderer": args.renderer, "flags": "-O3 -flto C++17; qmake release", "executable_sha256": digest(exe),
                               "platform_plugin": "offscreen", "scale": 1, "workspace": [1440, 900],
                               "mode": "whole session" if args.session else "standalone scientific widget",
                               "science_parameters": {"aov": [[100,110],[900,1100],[1024,1024]], "aot": [1,5],

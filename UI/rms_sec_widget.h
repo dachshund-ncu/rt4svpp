@@ -6,17 +6,23 @@
  */
 #include <QObject>
 #include <QWidget>
-#include "libs/qcustomplot.h"
+#include "UI/plot/chart.h"
 #include "data/spectral_container.h"
 #include "UI/custom_ui_elements.h"
 #include <algorithm>
+#include <QPushButton>
+#include <QCheckBox>
+#include <QSpinBox>
+#include <QTabWidget>
 
 class Rms_sec_widget : public QWidget
 {
     Q_OBJECT
 public:
     spectral_container * dataTable;
-    Rms_sec_widget(spectral_container * dataTable);
+    Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* = nullptr,const rt4plot::DatasetView* = nullptr);
+    ~Rms_sec_widget() override;
+    void clearData();
 
     // -- buttony --
     QPushButton * recalculateIntegration = new QPushButton(this);
@@ -29,23 +35,23 @@ public:
     // -- wykresy --
     customWidget * RmsVsTime_w = new customWidget(this);
     QVBoxLayout * RmsVsTime_layout = new QVBoxLayout(RmsVsTime_w);
-    QCustomPlot * RmsVsTime = new QCustomPlot(this);
+    rt4plot::Chart * RmsVsTime=nullptr;
     customWidget * tsysVsTime_w = new customWidget(this);
     QVBoxLayout * tsysVsTime_layout = new QVBoxLayout(tsysVsTime_w);
-    QCustomPlot * tsysVsTime = new QCustomPlot(this);
+    rt4plot::Chart * tsysVsTime=nullptr;
     customWidget * intVsTime_w = new customWidget(this);
     QVBoxLayout * intVsTime_layout = new QVBoxLayout(intVsTime_w);
-    QCustomPlot * intVsTime = new QCustomPlot(this);
+    rt4plot::Chart * intVsTime=nullptr;
     // -- crosshairs --
-    QCPItemLine * RmsXAxisLine = new QCPItemLine(RmsVsTime);
-    QCPItemLine * RmsYAxisLine = new QCPItemLine(RmsVsTime);
-    QCPItemLine * tsysXAxisLine = new QCPItemLine(tsysVsTime);
-    QCPItemLine * tsysYAxisLine = new QCPItemLine(tsysVsTime);
-    QCPItemLine * tintXAxisLine = new QCPItemLine(intVsTime);
-    QCPItemLine * tintYAxisLine = new QCPItemLine(intVsTime);
-    QCPItemText * rmsCshLabel = new QCPItemText(RmsVsTime);
-    QCPItemText * tsysCshLabel = new QCPItemText(tsysVsTime);
-    QCPItemText * tintCshLabel = new QCPItemText(intVsTime);
+    rt4plot::LineAnnotation * RmsXAxisLine=nullptr;
+    rt4plot::LineAnnotation * RmsYAxisLine=nullptr;
+    rt4plot::LineAnnotation * tsysXAxisLine=nullptr;
+    rt4plot::LineAnnotation * tsysYAxisLine=nullptr;
+    rt4plot::LineAnnotation * tintXAxisLine=nullptr;
+    rt4plot::LineAnnotation * tintYAxisLine=nullptr;
+    rt4plot::TextAnnotationItem * rmsCshLabel=nullptr;
+    rt4plot::TextAnnotationItem * tsysCshLabel=nullptr;
+    rt4plot::TextAnnotationItem * tintCshLabel=nullptr;
     // -- checkboxy --
     QCheckBox * IOnRms = new QCheckBox("I", this);
     QCheckBox * VOnRms = new QCheckBox("V", this);
@@ -77,7 +83,7 @@ public:
     QLabel * startIntegrateLabel = new QLabel(this);
     QLabel * endIntegrateLabel = new QLabel(this);
     // -- dekorator --
-    QCPSelectionDecorator * dekorator = new QCPSelectionDecorator();
+
     // boole
     bool selectable = false;
     // --------------------------
@@ -86,7 +92,7 @@ public:
     QGridLayout * gridOfPopupWindow = new QGridLayout(popupWindow);
     customWidget * spectrumOnPopupWindow_w = new customWidget(popupWindow);
     QVBoxLayout * spectrumOnPopupWindow_layout = new QVBoxLayout(spectrumOnPopupWindow_w);
-    QCustomPlot * spectrumOnPopupWindow = new QCustomPlot(popupWindow);
+    rt4plot::Chart * spectrumOnPopupWindow=nullptr;
     QPushButton * flagOnPopupWindow = new QPushButton(popupWindow);
     QPushButton * closePopupWIndow = new QPushButton(popupWindow);
     QLabel * labelOnPopupWindow = new QLabel(popupWindow);
@@ -95,20 +101,22 @@ public:
     // --------------------------
     // -----------------------------------------------------
 private:
+    rt4plot::DatasetView localView_;
+    const rt4plot::DatasetView* native_;
     void setUpButtons();
     void setUpLabels();
     void setUpPlottables();
     void placeOnGrid();
     void connectElementsToSlots();
-    void autoscaleGraph(QCustomPlot * plot);
+    void autoscaleGraph(rt4plot::Chart * plot);
     spectral_container::PolarizationSeries getIntegrateFromDataTable();
     int getChannel(QSpinBox * pole);
     void colorCanvas(QPen background, QPen spines);
-    void colorSpines(QCustomPlot *plot, QPen pendulum);
+    void colorSpines(rt4plot::Chart *plot, QPen pendulum);
     void setDarkMode();
     void setLightMode();
     void setCrosshairPen(QPen pen);
-    void setSelectionForPlot(QCustomPlot * plotSelection, QCustomPlot * plot1, QCustomPlot * plot2);
+    void setSelectionForPlot(rt4plot::Chart * plotSelection, rt4plot::Chart * plot1, rt4plot::Chart * plot2);
     void setUpPopupWindow();
     void fillPopupWindowWithData(int index);
     void setLabelOnPopupWindow(int index);

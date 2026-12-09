@@ -1,3 +1,4 @@
+#include "UI/plot_backend_choice.h"
 #include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "light_curve_widget.h"
@@ -18,8 +19,8 @@
 #include <algorithm>
 #include <cmath>
 
-light_curve_widget::light_curve_widget(spectral_container* dataset)
-    : plot(new LightCurvePlot(this)), legend(new QCheckBox(tr("Show legend"), this)),
+light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::ResourceManager* resources)
+    : plot(new LightCurvePlot(this,resources,nullptr,applicationPlotBackend())), legend(new QCheckBox(tr("Show legend"), this)),
       connected(new QCheckBox(tr("Connected points"), this)),
       markers(new QCheckBox(tr("Show markers"), this)), dataset(dataset)
 {
@@ -86,13 +87,13 @@ light_curve_widget::light_curve_widget(spectral_container* dataset)
     connect(curveList,&QListWidget::customContextMenuRequested,this,[this](const QPoint& point){showCurveMenu(curveList->viewport()->mapToGlobal(point));});
     controls->setMinimumWidth(238);controls->setMaximumWidth(330);layout->addWidget(controls);
     plot->xAxis->setLabel(tr("MJD"));
-    plot->setInteractions(QCP::iRangeZoom | QCP::iRangeDrag);
+    plot->setInteractions(rt4plot::Chart::Zoom | rt4plot::Chart::Drag);
     plot->axisRect()->setRangeDrag(Qt::Horizontal | Qt::Vertical);
     plot->axisRect()->setRangeZoom(Qt::Horizontal | Qt::Vertical);
-    plot->setSelectionRectMode(QCP::srmZoom);
+    plot->setSelectionRectMode(rt4plot::Chart::BoxZoom);
     plot->setCursor(Qt::CrossCursor);
     plot->installEventFilter(this);
-    plot->setPlottingHint(QCP::phFastPolylines);
+
     decimal_year_axis::install(plot);
     darthMode(true);
 }
@@ -118,7 +119,7 @@ bool light_curve_widget::eventFilter(QObject* watched, QEvent* event)
             plot->xAxis->moveRange(plot->xAxis->pixelToCoord(lastPan.x())-plot->xAxis->pixelToCoord(pos.x()));
             plot->yAxis->moveRange(plot->yAxis->pixelToCoord(lastPan.y())-plot->yAxis->pixelToCoord(pos.y()));
             lastPan = pos;
-            plot->replot(QCustomPlot::rpQueuedReplot);
+            plot->replot(rt4plot::Chart::Queued);
             return true;
         } else if ((event->type() == QEvent::MouseButtonRelease &&
                     static_cast<QMouseEvent*>(event)->button() == Qt::MiddleButton && panning) ||
@@ -141,50 +142,44 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
     // visible series. Existing manually zoomed ranges are not a fit request.
     light_curve_plot::Bounds previous;
     for (const auto& curve : curves) previous.add(curve.graph, curve.errors);
-    QVector<double> x, y, rms;
-    x.reserve(result.epochs.size()); y.reserve(result.epochs.size()); rms.reserve(result.epochs.size());
-    // Preserve duplicate observations at their exact physical times.
+    // Retain the immutable science snapshot, not redundant coordinate arrays.
+    auto snapshot=std::make_shared<const spectral_container::VelocityAverage>(std::move(result));
+    auto order=std::make_shared<std::vector<std::size_t>>();
+    bool direct=true;
+    double previousKey=-INFINITY;
+    for(const auto& e:snapshot->epochs){
+        if(!std::isfinite(e.mjd)||e.mjd<previousKey)direct=false;
+        previousKey=e.mjd;
+    }
+    if(!direct){
+        for(std::size_t i=0;i<snapshot->epochs.size();++i)
+            if(std::isfinite(snapshot->epochs[i].mjd))order->push_back(i);
+        std::stable_sort(order->begin(),order->end(),[snapshot](auto a,auto b){return snapshot->epochs[a].mjd<snapshot->epochs[b].mjd;});
+    }
+    const auto count=direct?snapshot->epochs.size():order->size();
+    auto epoch=[snapshot,order,direct](std::size_t i)->const auto&{return snapshot->epochs[direct?i:(*order)[i]];};
     plot->xAxis->setLabel(tr("MJD"));
-    struct Point { double key, value, error; };
-    std::vector<Point> points;
-    points.reserve(result.epochs.size());
-    const auto missing = std::numeric_limits<double>::quiet_NaN();
-    for (std::size_t i = 0; i < result.epochs.size(); ++i) {
-        const auto& epoch = result.epochs[i];
-        const double key = epoch.mjd;
-        if (!std::isfinite(key)) continue;
-        const double value = epoch.flux[polarization];
-        const double error = epoch.rms[polarization];
-        points.push_back({key, std::isfinite(value) ? value : missing,
-            std::isfinite(value) && std::isfinite(error) && error >= 0 ? error : missing});
-    }
-    const auto byKey = [](const Point& a, const Point& b) { return a.key < b.key; };
-    if (!std::is_sorted(points.begin(), points.end(), byKey))
-        std::stable_sort(points.begin(), points.end(), byKey);
-    for (const auto& point : points) {
-        x.push_back(point.key);
-        y.push_back(point.value);
-        rms.push_back(point.error);
-    }
-    plot->xAxis->setTicker(QSharedPointer<QCPAxisTicker>::create());
+    plot->xAxis->setTicker(QSharedPointer<rt4plot::TickPolicy>::create());
     plot->xAxis->setNumberFormat("f");
-    const double span = x.isEmpty() ? 0 : x.back() - x.front();
-    const int precision = span > 0 && std::isfinite(span)
-        ? std::clamp(static_cast<int>(std::ceil(-std::log10(span))) + 2, 1, 9) : 4;
+    const double span=count?epoch(count-1).mjd-epoch(0).mjd:0;
+    const int precision=span>0&&std::isfinite(span)?std::clamp(static_cast<int>(std::ceil(-std::log10(span)))+2,1,9):4;
     plot->xAxis->setNumberPrecision(precision);
-    auto* graph = plot->addGraph();
-    graph->setData(x, y, true);
+    auto* graph=plot->addGraph();
+    graph->setSource(count,[epoch,polarization](std::size_t i){
+        const auto& e=epoch(i);return rt4plot::Point{e.mjd,std::isfinite(e.flux[polarization])?e.flux[polarization]:NAN};});
     static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};
     graph->setName(aov ? tr("AOV · %1–%2 km/s · %3")
-        .arg(result.lowerVelocity, 0, 'f', 6)
-        .arg(result.upperVelocity, 0, 'f', 6).arg(names[polarization]) :
-        tr("Velocity %1 km/s · %2").arg(nativeVelocity.value_or(result.centralVelocity), 0, 'f', 6).arg(names[polarization]));
-    auto* errors = new QCPErrorBars(plot->xAxis, plot->yAxis);
+        .arg(snapshot->lowerVelocity, 0, 'f', 6)
+        .arg(snapshot->upperVelocity, 0, 'f', 6).arg(names[polarization]) :
+        tr("Velocity %1 km/s · %2").arg(nativeVelocity.value_or(snapshot->centralVelocity), 0, 'f', 6).arg(names[polarization]));
+    auto* errors = new rt4plot::ErrorSeries(plot);
     errors->setDataPlottable(graph);
-    errors->setData(rms);
-    errors->removeFromLegend();
+    errors->setSource(count,[epoch,polarization](std::size_t i){
+        const auto& e=epoch(i);const double v=e.rms[polarization];
+        const double error=std::isfinite(e.flux[polarization])&&std::isfinite(v)&&v>=0?v:NAN;
+        return rt4plot::ErrorPoint{error,error};});
+
     errors->setWhiskerWidth(3);
-    auto snapshot=std::make_shared<const spectral_container::VelocityAverage>(std::move(result));
     const auto id=nextCurve_++;
     curves.push_back({snapshot,polarization,id,graph,errors});
     auto* item=new QListWidgetItem(QString("[%1] ").arg(id)+graph->name()+QString("\n%1").arg(QString::fromStdString(snapshot->polarizationUnit(polarization))),curveList);
@@ -196,7 +191,7 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
     const bool expand = !previous.x.empty();
     light_curve_plot::apply(plot->xAxis, added.x, expand, light_curve_plot::Domain::Unbounded, 0.5);
     light_curve_plot::apply(plot->yAxis, added.y, expand);
-    plot->replot(QCustomPlot::rpQueuedReplot);
+    plot->replot(rt4plot::Chart::Queued);
 }
 
 light_curve_widget::~light_curve_widget()
@@ -228,7 +223,7 @@ TimeSeriesWidget* light_curve_widget::openAnalysis()
     if(tabs->count()>=13){QMessageBox::warning(this,tr("Analysis tabs"),tr("Close an analysis tab before opening another (12 tab limit)."));return nullptr;}
     const auto& curve=curves[row];
     const auto label=tr("Curve %1 · %2").arg(curve.id).arg(curve.graph->name());
-    auto* analysis=new TimeSeriesWidget(curve.result,curve.polarization,label,dataset,&analysisPool_,nextAnalysis_,tabs);
+    auto* analysis=new TimeSeriesWidget(curve.result,curve.polarization,label,dataset,&analysisPool_,nextAnalysis_,tabs,&plot->resources());
     const auto tabLabel=tr("Periodogram %1 — %2").arg(nextAnalysis_++).arg(label);
     const auto index=tabs->addTab(analysis,tabLabel);tabs->setTabToolTip(index,tabLabel);analysis->darthMode(dark);
     tabs->setCurrentIndex(index);
@@ -282,7 +277,7 @@ void light_curve_widget::resetZoom()
     for (const auto& curve : curves) bounds.add(curve.graph, curve.errors);
     light_curve_plot::apply(plot->xAxis, bounds.x, false, light_curve_plot::Domain::Unbounded, 0.5);
     light_curve_plot::apply(plot->yAxis, bounds.y);
-    plot->replot(QCustomPlot::rpQueuedReplot);
+    plot->replot(rt4plot::Chart::Queued);
 }
 
 void light_curve_widget::style()
@@ -302,13 +297,13 @@ void light_curve_widget::style()
         QPixmap swatch(28,28);swatch.setDevicePixelRatio(2);swatch.fill(Qt::transparent);
         QPainter painter(&swatch);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawRoundedRect(QRectF(1,3,12,8),2,2);painter.end();
         if(auto* item=curveList->item(int(i))){QSignalBlocker block(curveList);item->setIcon(QIcon(swatch));}
-        curve.graph->setLineStyle(connected->isChecked() ? QCPGraph::lsLine : QCPGraph::lsNone);
-        curve.graph->setScatterStyle(markers->isChecked() ? QCPScatterStyle(QCPScatterStyle::ssDisc, color, 5) : QCPScatterStyle());
+        curve.graph->setLineStyle(connected->isChecked() ? rt4plot::Series::Connected : rt4plot::Series::Disconnected);
+        curve.graph->setScatterStyle(markers->isChecked() ? rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, color, 5) : rt4plot::MarkerStyle());
         color.setAlpha(90);
         curve.errors->setPen(QPen(color));
     }
     plot->legend->setVisible(legend->isChecked() && !curves.empty());
-    plot->replot(QCustomPlot::rpQueuedReplot);
+    plot->replot(rt4plot::Chart::Queued);
 }
 
 void light_curve_widget::darthMode(bool enabled)
@@ -317,8 +312,8 @@ void light_curve_widget::darthMode(bool enabled)
     for(auto* button:collectionPage_->findChildren<QAbstractButton*>())if(button->property("curveIcon").isValid())button->setIcon(actionIcon(button->property("curveIcon").toString().toLatin1().constData(),dark || button->property("buttonRole")=="primary"));
     for(int i=1;i<tabs->count();++i)if(auto* a=qobject_cast<TimeSeriesWidget*>(tabs->widget(i)))a->darthMode(dark);
     const QColor foreground = dark ? Qt::white : QColor("#514349");
-    plot->setBackground(Qt::transparent);
-    plot->axisRect()->setBackground(Qt::transparent);
+    plot->setBackground(dark?QColor("#252525"):QColor("#fbf0f3"));
+
     for (auto* axis : {plot->xAxis, plot->xAxis2, plot->yAxis}) {
         axis->setBasePen(QPen(foreground));
         axis->setTickPen(QPen(foreground));

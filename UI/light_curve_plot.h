@@ -1,7 +1,7 @@
 #ifndef RT4SV_LIGHT_CURVE_PLOT_H
 #define RT4SV_LIGHT_CURVE_PLOT_H
 
-#include "libs/qcustomplot.h"
+#include "UI/plot/chart.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -22,7 +22,7 @@ struct Extent {
         }
     }
     bool empty() const { return lower > upper; }
-    bool outside(const QCPRange& range) const
+    bool outside(const rt4plot::Range& range) const
     {
         return !empty() && (lower < range.lower || upper > range.upper);
     }
@@ -31,11 +31,11 @@ struct Extent {
 struct Bounds {
     Extent x, y;
 
-    void add(const QCPGraph* graph, const QCPErrorBars* errors = nullptr)
+    void add(const rt4plot::Series* graph, const rt4plot::ErrorSeries* errors = nullptr)
     {
         if (!graph || !graph->visible()) return;
         const auto data = graph->data();
-        const auto uncertainty = errors && errors->visible() ? errors->data() : QSharedPointer<QCPErrorBarsDataContainer>{};
+        const auto uncertainty = errors && errors->visible() ? errors->data() : nullptr;
         for (auto i = 0; i < data->size(); ++i) {
             const auto it = data->at(i);
             if (!std::isfinite(it->key) || !std::isfinite(it->value)) continue;
@@ -54,7 +54,7 @@ struct Bounds {
 
 enum class Domain { Unbounded, Positive, Power };
 
-inline std::optional<QCPRange> fitted(const Extent& extent, Domain domain = Domain::Unbounded,
+inline std::optional<rt4plot::Range> fitted(const Extent& extent, Domain domain = Domain::Unbounded,
                                      double singletonPadding = 0, double lowerFraction = 0.05,
                                      double upperFraction = 0.05)
 {
@@ -71,8 +71,8 @@ inline std::optional<QCPRange> fitted(const Extent& extent, Domain domain = Doma
         lowerPadding = upperPadding = padding;
     }
     const double minimumPadding = std::max(8 * std::numeric_limits<double>::epsilon() * magnitude,
-                                           10 * QCPRange::minRange);
-    QCPRange range(extent.lower - std::max(lowerPadding, minimumPadding),
+                                           10 * rt4plot::Range::minRange);
+    rt4plot::Range range(extent.lower - std::max(lowerPadding, minimumPadding),
                    extent.upper + std::max(upperPadding, minimumPadding));
     if (domain == Domain::Positive) {
         // Keep a positive period lower edge even for very broad searches.
@@ -80,54 +80,26 @@ inline std::optional<QCPRange> fitted(const Extent& extent, Domain domain = Doma
     }
     // Power is normalized scientifically, but its visual camera may extend
     // slightly outside [0,1] to keep peaks away from the plot boundary.
-    if (QCPRange::validRange(range)) return range;
-    // Never hand QCustomPlot a nonrepresentable range. If margin alone
+    if (rt4plot::Range::validRange(range)) return range;
+    // Never hand the renderer a nonrepresentable range. If margin alone
     // exceeds its coordinate limits, try the actual extent.
-    QCPRange raw(extent.lower, extent.upper);
-    if (QCPRange::validRange(raw)) return raw;
+    rt4plot::Range raw(extent.lower, extent.upper);
+    if (rt4plot::Range::validRange(raw)) return raw;
     return {};
 }
 
-inline void apply(QCPAxis* axis, const Extent& extent, bool expand = false,
+inline void apply(rt4plot::ChartAxis* axis, const Extent& extent, bool expand = false,
                   Domain domain = Domain::Unbounded, double singletonPadding = 0,
                   double lowerFraction = 0.05, double upperFraction = 0.05)
 {
     if (expand && !extent.outside(axis->range())) return;
     if (auto range = fitted(extent, domain, singletonPadding, lowerFraction, upperFraction)) {
         if (expand) range->expand(axis->range());
-        if (QCPRange::validRange(*range)) axis->setRange(*range);
+        if (rt4plot::Range::validRange(*range)) axis->setRange(*range);
     }
 }
 }
 
-// Fit is always a data/command operation in the owner, never an exposure
-// operation. Match Single Spectrum's activation pattern: finish pending
-// content/geometry/device-pixel-ratio work before first paint.
-class LightCurvePlot final : public QCustomPlot {
-public:
-    using QCustomPlot::QCustomPlot;
-
-protected:
-    void showEvent(QShowEvent* event) override
-    {
-        QCustomPlot::showEvent(event);
-        const bool geometryChanged = viewport() != rect();
-        const double ratio = devicePixelRatioF();
-        const bool scaleChanged = !qFuzzyCompare(ratio, bufferDevicePixelRatio());
-        if (geometryChanged) setViewport(rect());
-        if (scaleChanged) setBufferDevicePixelRatio(ratio);
-        if (firstShow_ || geometryChanged || scaleChanged || mReplotQueued)
-            replot(rpQueuedRefresh);
-        firstShow_ = false;
-    }
-    void resizeEvent(QResizeEvent*) override
-    {
-        setViewport(rect());
-        replot(rpQueuedReplot);
-    }
-
-private:
-    bool firstShow_ = true;
-};
+using LightCurvePlot = rt4plot::Chart;
 
 #endif
