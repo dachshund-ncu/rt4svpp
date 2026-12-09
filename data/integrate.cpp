@@ -1,38 +1,225 @@
 #include "spectral_container.h"
 #include "export_table.h"
+#include "velocity_grid.h"
+#include <limits>
+#include <sstream>
+#include <cmath>
+#include <atomic>
+#include <chrono>
+#include <thread>
+#include <mutex>
+#include <algorithm>
+#include <unordered_map>
 
-void spectral_container::integrate4Pols(int min_channel, int max_channel, bool isotimeInclude, const std::string& path) const
-{
-    const auto results = getIntegrate(min_channel, max_channel);
-    PolarizationSeries errors;
-    for (const auto& epoch : observations()) {
-        for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-            errors[pol].push_back(spectral_analysis::integrationNoise(
-                epoch.velocityKmPerSecond, epoch.rms[pol], min_channel, max_channel));
+namespace {
+using Clock=std::chrono::steady_clock;
+double ms(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
+std::uint64_t revisionId(){static std::atomic<std::uint64_t> next{1};return next.fetch_add(1,std::memory_order_relaxed);}
+using Selection=spectral_container::IntegrationSelection;
+std::pair<int,int> integrationChannels(const Observation& epoch,Selection s){
+    switch(s.mode){
+    case Selection::Mode::LegacyChannels:return {s.first,s.last};
+    case Selection::Mode::FullNative:return {1,static_cast<int>(epoch.velocityKmPerSecond.size())};
+    case Selection::Mode::VelocityInterval:return VelocityGrid(epoch.velocityKmPerSecond).centers(s.lower,s.upper);
+    }
+    throw std::invalid_argument("Invalid integration mode");
+}
+struct IntegrationCancelled:std::exception {const char* what()const noexcept override{return "Integration cancelled";}};
+void checkCancel(const std::atomic<bool>& stop){if(stop.load(std::memory_order_relaxed))throw IntegrationCancelled{};}
+template<class Function> void parallelEpochs(std::size_t count,std::size_t workers,const std::atomic<bool>& stop,Function fn){
+    std::atomic<bool> failed{false};std::exception_ptr error;std::mutex lock;
+    auto run=[&](std::size_t worker){
+        try{
+            const auto lo=count*worker/workers,hi=count*(worker+1)/workers;
+            fn(lo,hi,[&]{checkCancel(stop);if(failed.load(std::memory_order_relaxed))throw IntegrationCancelled{};});
+        }catch(...){std::lock_guard<std::mutex> guard(lock);if(!error)error=std::current_exception();failed=true;}
+    };
+    std::vector<std::thread> threads;
+    try{for(std::size_t w=1;w<workers;++w)threads.emplace_back(run,w);run(0);}
+    catch(...){failed=true;for(auto& t:threads)t.join();throw;}
+    for(auto& t:threads)t.join();
+    if(error)std::rethrow_exception(error);
+}
+}
+struct spectral_container::IntegrationCache::State {
+    DataRevision revision{revisionId(),revisionId(),revisionId()};
+    IntegrationMetrics metrics;
+    // Two most recently used channel intervals, bounded by derived samples
+    // only. Flux and noise have independent revision dependencies.
+    struct Entry { IntegrationResult result;std::vector<std::size_t> fluxDirty,noiseDirty; };
+    std::vector<Entry> entries;
+    std::thread worker;
+    std::atomic<bool> stop{false},done{false};
+    IntegrationSelection selection;
+    std::shared_ptr<const IntegrationResult> pending;
+    std::exception_ptr error;
+    IntegrationMetrics workMetrics;
+    void cancel(){
+        if(worker.joinable()){
+            stop=true;worker.join();++metrics.cancelled;
+        }
+        pending.reset();error=nullptr;done=false;stop=false;
+    }
+    Entry* find(IntegrationSelection key){
+        for(auto& e:entries)if(e.result.selection==key&&e.result.revision.dataset==revision.dataset)return &e;
+        return nullptr;
+    }
+    void retain(const IntegrationResult& r){
+        entries.erase(std::remove_if(entries.begin(),entries.end(),[&](const auto& e){return e.result.selection==r.selection;}),entries.end());
+        if(entries.size()==2)entries.erase(entries.begin());
+        entries.push_back({r,{},{}});
+    }
+    void harvest(bool wait=false){
+        if(!worker.joinable()||(!wait&&!done.load(std::memory_order_acquire)))return;
+        worker.join();
+        metrics.lastMs=workMetrics.lastMs;metrics.gridMs=workMetrics.gridMs;metrics.fluxMs=workMetrics.fluxMs;metrics.noiseMs=workMetrics.noiseMs;metrics.workers=workMetrics.workers;
+        if(pending&&pending->revision==revision){
+            ++metrics.completed;metrics.fluxComputations+=workMetrics.fluxComputations;metrics.noiseComputations+=workMetrics.noiseComputations;metrics.fluxEpochs+=workMetrics.fluxEpochs;metrics.noiseEpochs+=workMetrics.noiseEpochs;
+            retain(*pending);
         }
     }
-    saveIntegrationToFile(min_channel, max_channel, results, errors, isotimeInclude, path);
+    ~State(){cancel();}
+};
+spectral_container::IntegrationCache::IntegrationCache():state(std::make_unique<State>()){}
+spectral_container::IntegrationCache::~IntegrationCache()=default;
+spectral_container::IntegrationCache::IntegrationCache(const IntegrationCache& other):IntegrationCache(){other.cancel();}
+spectral_container::IntegrationCache& spectral_container::IntegrationCache::operator=(const IntegrationCache& other){
+    if(this!=&other){cancel();other.cancel();state=std::make_unique<State>();}return *this;
 }
-
-spectral_container::PolarizationSeries spectral_container::getIntegrate(int min_channel, int max_channel) const
-{
-    validateChannelRange(min_channel, max_channel);
-    validateCommonGrid(1,static_cast<int>(size()));
-    PolarizationSeries results;
-    for (const auto& epoch : observations()) {
-        for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-            results[pol].push_back(spectral_analysis::integrate(
-                epoch.velocityKmPerSecond, epoch.flux[pol], min_channel, max_channel));
-        }
+spectral_container::IntegrationCache::IntegrationCache(IntegrationCache&& other){other.cancel();state=std::move(other.state);}
+spectral_container::IntegrationCache& spectral_container::IntegrationCache::operator=(IntegrationCache&& other){
+    if(this!=&other){cancel();other.cancel();state=std::move(other.state);}return *this;
+}
+spectral_container::IntegrationCache::State& spectral_container::IntegrationCache::get()const{
+    if(!state)state=std::make_unique<State>();return *state;
+}
+void spectral_container::IntegrationCache::cancel()const{if(state)state->cancel();}
+spectral_container::~spectral_container(){integration_.cancel();}
+void spectral_container::cancelIntegration()const{integration_.cancel();}
+bool spectral_container::integrationPending(IntegrationSelection selection)const{auto& s=integration_.get();return s.worker.joinable()&&s.selection==selection;}
+spectral_container::DataRevision spectral_container::dataRevision()const{return integration_.get().revision;}
+spectral_container::IntegrationMetrics spectral_container::integrationMetrics()const{return integration_.get().metrics;}
+void spectral_container::invalidateIntegration(bool flux,bool rms,bool replacement,std::optional<std::size_t> epoch){
+    auto& s=integration_.get();s.cancel();
+    if(replacement){s.revision.dataset=revisionId();s.entries.clear();}
+    if(flux)s.revision.flux=revisionId();
+    if(rms)s.revision.rms=revisionId();
+    auto invalidate=[&](auto& values,auto& dirty){
+        if(epoch&&values&&dirty.size()<64){
+            if(std::find(dirty.begin(),dirty.end(),*epoch)==dirty.end())dirty.push_back(*epoch);
+        }else{values.reset();dirty.clear();}
+    };
+    for(auto& e:s.entries){
+        if(flux)invalidate(e.result.flux,e.fluxDirty);
+        if(rms)invalidate(e.result.errors,e.noiseDirty);
+        e.result.revision=s.revision;
     }
-    return results;
+}
+std::shared_ptr<const spectral_container::IntegrationResult> spectral_container::cachedIntegration(IntegrationSelection selection)const{
+    auto& s=integration_.get();s.harvest();
+    auto* e=s.find(selection);
+    if(!e||e->result.revision!=s.revision||!e->result.flux||!e->result.errors||!e->fluxDirty.empty()||!e->noiseDirty.empty())return {};
+    return std::make_shared<const IntegrationResult>(e->result);
+}
+void spectral_container::requestIntegration(IntegrationSelection selection)const{
+    validateIntegrationSelection(selection);
+    auto& s=integration_.get();s.harvest();
+    if(auto* e=s.find(selection);e&&e->result.revision==s.revision&&e->result.flux&&e->result.errors&&e->fluxDirty.empty()&&e->noiseDirty.empty()){
+        if(s.worker.joinable())s.cancel();
+        // Refresh recency on a genuine complete cache hit.
+        auto copy=e->result;s.retain(copy);
+        ++s.metrics.hits;s.metrics.lastMs=s.metrics.fluxMs=s.metrics.noiseMs=s.metrics.gridMs=0;return;
+    }
+    if(s.worker.joinable()&&s.selection==selection)return;
+    s.cancel();s.selection=selection;
+    IntegrationResult result{s.revision,selection,{},{}};
+    std::vector<std::size_t> fluxDirty,noiseDirty;
+    if(auto* e=s.find(selection)){result=e->result;fluxDirty=e->fluxDirty;noiseDirty=e->noiseDirty;}
+    ++s.metrics.started;
+    s.worker=std::thread([this,&s,result=std::move(result),fluxDirty=std::move(fluxDirty),noiseDirty=std::move(noiseDirty)]()mutable{
+        auto started=Clock::now();s.workMetrics={};
+        try{
+            auto t=Clock::now();
+            // Each epoch retains its own width even when grids are only
+            // tolerance-compatible. Exact shared axes make validation O(N).
+            const auto& reference=observation(0);
+            for(std::size_t i=1;result.selection.mode==IntegrationSelection::Mode::LegacyChannels&&i<size()&&(!result.flux||!result.errors);++i){checkCancel(s.stop);const auto& next=observation(i);
+                if(!spectral_analysis::compatibleVelocityGrids(reference,next))
+                    throw std::invalid_argument("Incompatible velocity grids or channel counts: "+reference.filename+" and "+next.filename);}
+            s.workMetrics.gridMs=ms(t);
+            const auto n=size();const auto workers=std::max<std::size_t>(1,std::min({std::size_t(4),std::size_t(std::max(1u,std::thread::hardware_concurrency())),(n+511)/512}));
+            s.workMetrics.workers=workers;
+            if(!result.flux||!fluxDirty.empty()){
+                t=Clock::now();const bool partial=bool(result.flux);
+                auto values=partial?std::make_shared<PolarizationSeries>(*result.flux):std::make_shared<PolarizationSeries>();
+                if(!partial)for(auto& row:*values)row.resize(n);
+                const auto work=partial?fluxDirty.size():n;
+                parallelEpochs(work,partial?1:workers,s.stop,[&](auto lo,auto hi,auto checkpoint){
+                    for(auto j=lo;j<hi;++j){checkpoint();const auto i=partial?fluxDirty[j]:j;const auto& epoch=observation(i);
+                        const auto [first,last]=integrationChannels(epoch,result.selection);
+                        for(std::size_t pol=0;pol<polarizationCount;++pol)
+                            (*values)[pol][i]=first?spectral_analysis::integrate(epoch.velocityKmPerSecond,epoch.flux[pol],first,last):NAN;}
+                });
+                result.flux=std::move(values);s.workMetrics.fluxComputations=1;s.workMetrics.fluxEpochs=work;s.workMetrics.fluxMs=ms(t);
+            }
+            if(!result.errors||!noiseDirty.empty()){
+                t=Clock::now();const bool partial=bool(result.errors);
+                auto errors=partial?std::make_shared<PolarizationSeries>(*result.errors):std::make_shared<PolarizationSeries>();
+                if(!partial)for(auto& row:*errors)row.resize(n);
+                const auto work=partial?noiseDirty.size():n;
+                parallelEpochs(work,partial?1:workers,s.stop,[&](auto lo,auto hi,auto checkpoint){
+                    // Keyed by immutable exact native axis identity, not
+                    // tolerance compatibility. No spectral row copies.
+                    std::unordered_map<const std::vector<double>*,double> factors;
+                    for(auto j=lo;j<hi;++j){checkpoint();const auto i=partial?noiseDirty[j]:j;const auto& epoch=observation(i);const auto* axis=&epoch.velocityKmPerSecond.values();
+                        auto it=factors.find(axis);if(it==factors.end()){
+                            const auto [first,last]=integrationChannels(epoch,result.selection);
+                            it=factors.emplace(axis,first?spectral_analysis::integrationNoise(*axis,1.,first,last):NAN).first;
+                        }
+                        for(std::size_t pol=0;pol<polarizationCount;++pol)(*errors)[pol][i]=epoch.rms[pol]*it->second;}
+                });
+                result.errors=std::move(errors);s.workMetrics.noiseComputations=1;s.workMetrics.noiseEpochs=work;s.workMetrics.noiseMs=ms(t);
+            }
+            checkCancel(s.stop);s.pending=std::make_shared<const IntegrationResult>(std::move(result));
+        }catch(...){s.error=std::current_exception();}
+        s.workMetrics.lastMs=ms(started);s.done.store(true,std::memory_order_release);
+    });
+}
+std::shared_ptr<const spectral_container::IntegrationResult> spectral_container::pollIntegration(IntegrationSelection selection)const{
+    auto& s=integration_.get();s.harvest();
+    if(s.selection==selection&&!s.worker.joinable()&&s.error)std::rethrow_exception(s.error);
+    return cachedIntegration(selection);
+}
+std::shared_ptr<const spectral_container::IntegrationResult> spectral_container::integrationResult(IntegrationSelection selection)const{
+    requestIntegration(selection);
+    auto& s=integration_.get();
+    if(auto r=cachedIntegration(selection))return r;
+    // The synchronous export/legacy API joins the same in-flight job.
+    s.harvest(true);
+    if(auto r=pollIntegration(selection))return r;
+    throw IntegrationCancelled{};
+}
+void spectral_container::integrate4Pols(int min_channel,int max_channel,bool isotimeInclude,const std::string& path)const{
+    const auto result=integrationResult(min_channel,max_channel);
+    exportIntegration(*result,isotimeInclude,path);
+}
+void spectral_container::exportIntegration(const IntegrationResult& result,bool iso,const std::string& path)const{
+    if(result.revision!=dataRevision()||!result.flux||!result.errors)
+        throw std::invalid_argument("Integrated result no longer matches the dataset.");
+    validateIntegrationSelection(result.selection);
+    for(std::size_t p=0;p<polarizationCount;++p)if((*result.flux)[p].size()!=size()||(*result.errors)[p].size()!=size())
+        throw std::invalid_argument("Integrated result length no longer matches the dataset.");
+    saveIntegrationToFile(result.selection,*result.flux,*result.errors,iso,path);
+}
+spectral_container::PolarizationSeries spectral_container::getIntegrate(int min_channel,int max_channel)const{
+    return *integrationResult(min_channel,max_channel)->flux;
 }
 
-void spectral_container::saveIntegrationToFile(int min_channel, int max_channel, const PolarizationSeries& integrationResults,
+void spectral_container::saveIntegrationToFile(IntegrationSelection selection, const PolarizationSeries& integrationResults,
                                                const PolarizationSeries& integrationErrors, bool isotimeInclude, const std::string& path) const
 {
     // otwieramy plik do zapistwania
-    ExportFile integ(path.empty() ? getIntegrationFileName(min_channel, max_channel) : path);
+    ExportFile integ(path.empty() ? getIntegrationFileName(selection) : path);
 
     int columnw = 14;
     // piszemy nagłówek pliku
@@ -48,11 +235,17 @@ void spectral_container::saveIntegrationToFile(int min_channel, int max_channel,
         table.columns({"MJD", "year"});
         table.fluxColumns(mixed || unit.empty() ? std::string{} : unit + " km/s");
         if (mixed) table.unitColumns(true);
+        if(includesVelocityInfo())table.columns({"integration_mode","requested_lower_km_s","requested_upper_km_s","actual_lower_km_s","actual_upper_km_s","native_channel_count","coverage"});
         table.endRow();
     } else {
         integ << "# ----------------------------------------------" << std::endl;
-        integ << "# integrated from channel " << min_channel << " to " << max_channel << std::endl;
-        integ << "# velocity range: " << observation(0).velocityKmPerSecond[min_channel-1] << " to " << observation(0).velocityKmPerSecond[max_channel-1] << " km/s" << std::endl;
+        if(selection.mode==IntegrationSelection::Mode::LegacyChannels){
+            integ << "# integrated from channel " << selection.first << " to " << selection.last << std::endl;
+            integ << "# velocity range: " << observation(0).velocityKmPerSecond[selection.first-1] << " to " << observation(0).velocityKmPerSecond[selection.last-1] << " km/s" << std::endl;
+        }else if(selection.mode==IntegrationSelection::Mode::FullNative)
+            integ << "# integrated over full native channel-center extent of each observation\n";
+        else integ << "# requested velocity interval (km/s): " << std::setprecision(17) << selection.lower << " to " << selection.upper << '\n';
+        if(includesVelocityInfo()) integ << "# Appended fields: integration_mode requested_lower_km_s requested_upper_km_s actual_lower_km_s actual_upper_km_s native_channel_count coverage\n";
         integ << "# columns:" << std::endl;
         integ << "# " << std::left;
         if(isotimeInclude)
@@ -79,6 +272,24 @@ void spectral_container::saveIntegrationToFile(int min_channel, int max_channel,
             table.number(integrationErrors[pol][i], columnw - 1);
         }
         if (mixed) table.rowUnits(observation(i).displayUnits(), true);
+        if(includesVelocityInfo()){
+            const auto& epoch=observation(i);
+            const auto& axis=epoch.velocityKmPerSecond;
+            const auto [first,last]=integrationChannels(epoch,selection);
+            const double nativeLow=std::min(axis.front(),axis.back()),nativeHigh=std::max(axis.front(),axis.back());
+            const double actualLow=first?std::min(axis[first-1],axis[last-1]):NAN;
+            const double actualHigh=first?std::max(axis[first-1],axis[last-1]):NAN;
+            const bool explicitRange=selection.mode==IntegrationSelection::Mode::VelocityInterval;
+            const bool full=selection.mode==IntegrationSelection::Mode::FullNative;
+            const double requestedLow=explicitRange?selection.lower:actualLow,requestedHigh=explicitRange?selection.upper:actualHigh;
+            table.text(full?"full_native":explicitRange?"velocity_interval":"legacy_channels");
+            // Keep existing science precision; coordinates are exact round-trip.
+            integ << std::defaultfloat << std::setprecision(17);
+            for(double v:{requestedLow,requestedHigh,actualLow,actualHigh})table.number(v,24);
+            integ << std::fixed << std::setprecision(7);
+            table.number(first?last-first+1:0,10);
+            table.text(!first?"unavailable":full?"full_native":explicitRange&&(requestedLow<nativeLow||requestedHigh>nativeHigh)?"partial":"covered");
+        }
         table.endRow();
     }
     integ.finish();
@@ -88,4 +299,24 @@ std::string spectral_container::getIntegrationFileName(int min_channel, int max_
 {
     std::string integration_file_name = exportPath("_integrated_from_" + std::to_string(min_channel) + "_to_" + std::to_string(max_channel) + exportExtension());
     return integration_file_name;
+}
+
+void spectral_container::validateIntegrationSelection(IntegrationSelection selection) const {
+    validateEpochRange(1,static_cast<int>(size()));
+    switch(selection.mode){
+    case IntegrationSelection::Mode::LegacyChannels:validateChannelRange(selection.first,selection.last);break;
+    case IntegrationSelection::Mode::FullNative:break;
+    case IntegrationSelection::Mode::VelocityInterval:
+        if(!std::isfinite(selection.lower)||!std::isfinite(selection.upper)||selection.lower>selection.upper)
+            throw std::invalid_argument("Integration velocity bounds must be finite and ordered (lower <= upper).");
+        break;
+    default:throw std::invalid_argument("Invalid integration mode");
+    }
+}
+std::string spectral_container::getIntegrationFileName(IntegrationSelection selection) const {
+    if(selection.mode==IntegrationSelection::Mode::LegacyChannels)return getIntegrationFileName(selection.first,selection.last);
+    if(selection.mode==IntegrationSelection::Mode::FullNative)return exportPath(std::string("_integrated_full_native")+exportExtension());
+    std::ostringstream name;name.imbue(std::locale::classic());
+    name<<std::setprecision(17)<<"_integrated_velocity_"<<selection.lower<<"_to_"<<selection.upper<<exportExtension();
+    return exportPath(name.str());
 }

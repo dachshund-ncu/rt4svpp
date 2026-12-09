@@ -122,6 +122,7 @@ heat_map_widget::heat_map_widget(spectral_container* dataTable, rt4plot::Resourc
     if(!resources){standaloneResources_=std::make_unique<rt4plot::ResourceManager>();resources=standaloneResources_.get();}
     setupRenderer(*resources);
     spectrumPlot=new rt4plot::Chart(spectrum_w,resources,nullptr,applicationPlotBackend());lcsPlot=new rt4plot::Chart(lcs_w,resources,nullptr,applicationPlotBackend());
+    spectrumPlot->setRetainHiddenSurface(true);lcsPlot->setRetainHiddenSurface(true);
     spectrumPlot->host()->setDiagnosticName(tr("Linked spectrum"));
     lcsPlot->host()->setDiagnosticName(tr("Linked light curve"));
     spectrumVline=new rt4plot::LineAnnotation(spectrumPlot);lcsVline=new rt4plot::LineAnnotation(lcsPlot);
@@ -436,6 +437,7 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
         return;
     // -----------------------------
 
+    hiddenRebuildPending_=false;
     firstPlotDone = true;
     nativeView_.publish(*dataTable);
     if (renderHost_) renderHost_->collectObsolete();
@@ -935,8 +937,14 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
 
 void heat_map_widget::updateHeatMap()
 {
-    if (firstPlotDone)
-        rebuildHeatMap(false);
+    if(!firstPlotDone)return;
+    if(!isVisible()&&!standaloneResources_){hiddenRebuildPending_=true;return;}
+    rebuildHeatMap(false);
+}
+void heat_map_widget::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if(hiddenRebuildPending_){hiddenRebuildPending_=false;rebuildHeatMap(false);}
 }
 
 void heat_map_widget::rebuildHeatMap(bool resetAxes)
@@ -1028,7 +1036,7 @@ void heat_map_widget::resetHeatMap()
 
 void heat_map_widget::clearDataset()
 {
-    firstPlotDone = false;
+    firstPlotDone = false;hiddenRebuildPending_=false;
     scene_.interaction.reset();
     scene_.segments.clear();
     nativeView_.clear();

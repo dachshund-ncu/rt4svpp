@@ -176,7 +176,8 @@ private:
     rt4plot::ColorScaleWidget* nativeColorScale_ = nullptr;
     QMargins colorScaleMargins_;
     double previewPreparationMs_=0;
-    bool homogeneous_=true;
+    bool homogeneous_=true,hiddenRebuildPending_=false;
+    void showEvent(QShowEvent*) override;
     rt4plot::Range nativeCellRange(std::size_t epoch,std::size_t channel) const;
     double displayedSample(std::size_t epoch,std::size_t channel)const{return nativeView_.sample(epoch,channel,selectedPolarization(),normalizationB);}
     rt4plot::RenderHost* renderHost_ = nullptr;

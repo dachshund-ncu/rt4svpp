@@ -14,6 +14,8 @@
 #include <QCheckBox>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QTimer>
+#include <optional>
 
 class Rms_sec_widget : public QWidget
 {
@@ -23,6 +25,8 @@ public:
     Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* = nullptr,const rt4plot::DatasetView* = nullptr);
     ~Rms_sec_widget() override;
     void clearData();
+    bool integrationBusy()const{return integrationTimer_.isActive();}
+    std::shared_ptr<const spectral_container::IntegrationResult> displayedIntegration()const{return displayedIntegration_;}
 
     // -- buttony --
     QPushButton * recalculateIntegration = new QPushButton(this);
@@ -109,7 +113,25 @@ private:
     void placeOnGrid();
     void connectElementsToSlots();
     void autoscaleGraph(rt4plot::Chart * plot);
-    spectral_container::PolarizationSeries getIntegrateFromDataTable();
+    using Revision=spectral_container::DataRevision;
+    using IntegrationResult=spectral_container::IntegrationResult;
+    std::optional<Revision> preparedRevision_,requestedRevision_;
+    std::shared_ptr<const IntegrationResult> displayedIntegration_;
+    int requestedFirst_=0,requestedLast_=0;
+    QString integralLabel_;
+    bool integrationFailed_=false,syncReplotPending_=false;
+    QTimer integrationTimer_;
+    void startIntegration(bool retry=false);
+    void pollIntegration();
+    void stopIntegration();
+    void publishIntegration(std::shared_ptr<const IntegrationResult>);
+    void integrationError(const QString&);
+    void updateIntegrationMetrics();
+    void fitY(rt4plot::Chart*);
+protected:
+    void showEvent(QShowEvent*) override;
+    void hideEvent(QHideEvent*) override;
+private:
     int getChannel(QSpinBox * pole);
     void colorCanvas(QPen background, QPen spines);
     void colorSpines(rt4plot::Chart *plot, QPen pendulum);

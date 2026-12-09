@@ -106,6 +106,7 @@ void spectral_container::calibrateAll(bool direction)
         coefficients.push_back({left, right});
     }
 
+    invalidateIntegration(true,true);
     for (std::size_t index = 0; index < size(); ++index) {
         auto& observation = observations_[index];
         for (std::size_t pol = Lhc; pol <= Rhc; ++pol) {

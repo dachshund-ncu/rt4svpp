@@ -305,10 +305,11 @@ public:
     Interactions interactions()const{return interactions_;}
     void setSelectionRectMode(SelectionRectMode m){selectionMode_=m;}
     void replot(RefreshPriority=Queued);
-    void collectObsolete(){host_->collectObsolete();}
+    void collectObsolete();
+    void setRetainHiddenSurface(bool retain){retainHiddenSurface_=retain;}
     QRect viewport()const{return rect();}
     double bufferDevicePixelRatio()const{return devicePixelRatioF();}
-    QImage capture(){replot();return host_->capture();}
+    QImage capture();
     QImage renderImage(QSize,double dpr=1);
     void renderToPainter(QPainter&,QSize,double dpr=1);
     bool exportRaster(const QString&,QSize,double dpr=1);
@@ -339,7 +340,7 @@ private:
     QList<Series*> graphs_;QList<ErrorSeries*> errors_;QList<Annotation*> annotations_;
     Interactions interactions_=Zoom;SelectionRectMode selectionMode_=NoBox;
     Qt::Orientations dragAxes_;QPointF start_,last_;bool panning_=false,selecting_=false;
-    QRubberBand* rubber_;QColor background_{37,37,37};bool dirty_=true;
+    QRubberBand* rubber_;QColor background_{37,37,37};bool dirty_=true,retainHiddenSurface_=false;
 };
 Q_DECLARE_OPERATORS_FOR_FLAGS(Chart::Interactions)
 }

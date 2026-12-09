@@ -367,13 +367,13 @@ void body::closeSession()
     if (dataTable.hasEdits() && QMessageBox::question(this, tr("Unsaved spectrum edits"),
         tr("Discard spectrum edits and close the session?")) != QMessageBox::Yes) return;
     showWelcome();
+    rms_sec_w->clearData();
     dynspecWidget->clearDataset();
     dataTable = dataTable.emptyWithCurrentSettings(true);
     currentSession.reset();
     resumableView = nullptr;
     ssWidget->reset();
     lightCurveWidget->reset();
-    rms_sec_w->clearData();
     setWindowTitle("RT4SV++");
     statusBar()->clearMessage();
     closeSessionAction->setEnabled(false);
@@ -418,6 +418,7 @@ void body::showView(QWidget* view)
         grid->removeWidget(displayedView);
     }
 
+    dynspecWidget->heatMapPlot->resources().trimInactiveSurfaces(view);
     displayedView = view;
     if (displayedView) {
         if (displayedView == welcome)
@@ -1063,7 +1064,6 @@ void body::setNewRMSChannels()
     if (displayedView == rms_sec_w)
     {
         rms_sec_w->fillWithData();
-        rms_sec_w->replotGraphs();
     }
 }
 
@@ -1678,7 +1678,6 @@ void body::open_rms_section_slot()
         rms_sec_w->closePopupWindowSlot();
         rms_sec_w->popupWindowOpened = false;
     }
-    rms_sec_w->fillWithData();
     showView(rms_sec_w);
 }
 
@@ -2312,6 +2311,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     selectorOfRMS->hide();
     if (rms_sec_w->popupWindowOpened)
         rms_sec_w->closePopupWindowSlot();
+    rms_sec_w->clearData();
     dynspecWidget->clearDataset();
     dataTable = std::move(staged);
     working_directory = session.workingDirectory.toStdString();
@@ -2319,6 +2319,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     refreshLoadedDataset();
     if (!keepView || displayedView == welcome)
         showView(dynspecWidget);
+    else if(displayedView==rms_sec_w)rms_sec_w->fillWithData();
     resumableView = displayedView;
 }
 
@@ -2339,11 +2340,8 @@ void body::refreshLoadedDataset()
 
     ssWidget->reset();
     lightCurveWidget->reset();
-    if (displayedView == rms_sec_w)
-        rms_sec_w->fillWithData();
-    else {
-        rms_sec_w->clearData();
-    }
+    // Diagnostic data was cleared before publication, and is prepared only
+    // when its view is activated.
     setWindowTitle(QString::fromStdString("RT4SV++: " + dataTable.sourceName()) +
         (dataTable.mixedUnits() ? QStringLiteral(" — ")+QString::fromStdString(dataTable.intensityUnit()) : QString{}));
     if (dataTable.mixedUnits())

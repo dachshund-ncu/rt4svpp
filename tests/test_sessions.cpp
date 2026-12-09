@@ -196,7 +196,7 @@ private slots:
         using namespace rt4plot;
         ResourceManager manager;manager.setDetailedProfiling(true);
         Scene scene;scene.map=false;scene.axes=false;scene.background=Qt::black;
-        scene.camera={{Range{60000,60000.00001},false},{Range{0,10},false}};
+        scene.camera={{Range{60000,60000.00000001},false},{Range{0,10},false}};
         const double span=scene.camera.x.range.span();
         auto x=[&](double f){return 60000+span*f;};
         std::vector<QPointF> points{{x(.1),8},{x(.3),8},{x(.4),NAN},{x(.6),8},{x(.9),8}};
@@ -206,6 +206,7 @@ private slots:
         Polyline dots;dots.revision=nextIdentity();dots.count=1;dots.connected=false;dots.point=[&](std::size_t){return QPointF(x(.5),4);};
         dots.color=Qt::green;dots.markerRadius=4;dots.uncertainty=[](std::size_t){return QPointF(1,2);};dots.errorColor=Qt::yellow;dots.whisker=14;dots.persistent=true;dots.uncertaintyRevision=nextIdentity();scene.polylines.push_back(dots);
         scene.rectangles.push_back({QRectF(QPointF(x(.1),1),QPointF(x(.25),2)),Qt::blue,true});
+        scene.markers.push_back({{x(.7),5},Qt::cyan,4});
         const auto native=QApplication::platformName()!="offscreen"&&QApplication::platformName()!="minimal";
         {
             RenderHost host(scene,manager,native?BackendChoice::OpenGL:BackendChoice::Software);host.resize(500,300);host.show();host.requestFrame();
@@ -223,6 +224,9 @@ private slots:
                 QVERIFY(hasColor(im,{x(.5),6},Qt::yellow));QVERIFY(hasColor(im,{x(.15),1.5},Qt::blue));
             };
             verify(host.capture());
+            QVERIFY(hasColor(host.capture(),{x(.7),5},Qt::cyan));
+            scene.markers[0].center.setX(x(.8));host.requestFrame();
+            auto movedMarker=host.capture();QVERIFY(hasColor(movedMarker,{x(.8),5},Qt::cyan));QVERIFY(!hasColor(movedMarker,{x(.7),5},Qt::cyan));
             if(native){
                 const auto previous=accessed;
                 for(int i=0;i<6&&host.diagnostics().gpuTiming.ms<0;++i){host.requestFrame();QTest::qWait(30);}
@@ -748,6 +752,103 @@ private slots:
         QCOMPARE(series->data()->at(1).value,7.);
         raw[1].value=8.;QCOMPARE(series->data()->at(1).value,8.); // authoritative external source, no copy
         chart.replot();QVERIFY(!chart.renderImage({400,300}).isNull());
+    }
+
+    void integrationCacheLifecycle()
+    {
+        auto data=gpu_test::synthetic(128,128,false,98765,16);
+        const auto check=[&](const auto& result){
+            QCOMPARE(result->revision.dataset,data.dataRevision().dataset);
+            for(std::size_t i=0;i<data.size();++i)for(std::size_t p=0;p<polarizationCount;++p){
+                const auto& o=data.observation(i);
+                QCOMPARE((*result->flux)[p][i],spectral_analysis::integrate(o.velocityKmPerSecond,o.flux[p],result->first,result->last));
+                QCOMPARE((*result->errors)[p][i],spectral_analysis::integrationNoise(o.velocityKmPerSecond,o.rms[p],result->first,result->last));
+            }
+        };
+        auto first=data.integrationResult(2,60);check(first);
+        auto metrics=data.integrationMetrics();QCOMPARE(metrics.fluxComputations,std::uint64_t(1));
+        auto hit=data.integrationResult(2,60);QCOMPARE(hit->flux.get(),first->flux.get());QCOMPARE(hit->errors.get(),first->errors.get());
+        data.setNormalizationCoeffs(3,8);data.clearNormalization();
+        QCOMPARE(data.integrationResult(2,60)->flux.get(),first->flux.get());
+        QCOMPARE(data.integrationMetrics().completed,metrics.completed);
+        data.setRmsWindows({2,5,99,105});
+        auto noise=data.integrationResult(2,60);check(noise);
+        QCOMPARE(noise->flux.get(),first->flux.get());QVERIFY(noise->errors!=first->errors);
+        QCOMPARE(data.integrationMetrics().fluxComputations,metrics.fluxComputations);
+        metrics=data.integrationMetrics();
+        data.rotate(4,2,true);
+        QVERIFY(!data.cachedIntegration(2,60));
+        auto edited=data.integrationResult(2,60);check(edited);
+        QCOMPARE(data.integrationMetrics().fluxEpochs-metrics.fluxEpochs,std::uint64_t(1));
+        QCOMPARE(data.integrationMetrics().noiseEpochs-metrics.noiseEpochs,std::uint64_t(1));
+        QCOMPARE((*edited->flux)[0][2],(*noise->flux)[0][2]);
+        auto other=data.integrationResult(3,61);check(other);
+        metrics=data.integrationMetrics();
+        QCOMPARE(data.integrationResult(2,60)->flux.get(),edited->flux.get());
+        QTemporaryDir out;QVERIFY(out.isValid());
+        data.setExportFormat(spectral_container::ExportFormat::Csv,',');
+        data.integrate4Pols(2,60,true,out.filePath("integrated.csv").toStdString());
+        QVERIFY(QFileInfo::exists(out.filePath("integrated.csv")));
+        QCOMPARE(data.integrationMetrics().completed,metrics.completed);
+        data.requestIntegration(4,62);
+        const auto oldRevision=data.dataRevision();
+        data=gpu_test::synthetic(17,128,false,1234,1); // cancels/joins borrowed worker before moving storage
+        QVERIFY(data.dataRevision().dataset!=oldRevision.dataset);
+        QVERIFY(!data.cachedIntegration(4,62));
+        auto replacement=data.integrationResult(4,62);check(replacement);
+        QCOMPARE((*replacement->flux)[0].size(),std::size_t(17));
+        data.requestIntegration(5,63);data.cancelIntegration();
+        QVERIFY(!data.cachedIntegration(5,63));
+        data.requestIntegration(5,63);QTRY_VERIFY(data.pollIntegration(5,63)!=nullptr);
+        check(data.pollIntegration(5,63));
+    }
+
+    void lazyDiagnosticActivation()
+    {
+        body window;window.resize(1300,850);window.show();
+        auto* view=window.dynspecWidget;auto* rms=window.rms_sec_w;
+        *view->dataTable=gpu_test::synthetic(1800,128,false,12345,16);
+        window.display_dynamic_spectrum();QCoreApplication::processEvents();
+        QCOMPARE(view->dataTable->integrationMetrics().started,std::uint64_t(0));
+        window.open_rms_section_slot();
+        QTRY_VERIFY(!rms->integrationBusy()&&rms->displayedIntegration());
+        QTRY_VERIFY(rms->intVsTime->host()->lastFrame().complete);
+        const auto result=rms->displayedIntegration();const auto metrics=view->dataTable->integrationMetrics();
+        auto* graph=rms->intVsTime->graph(0);const auto revision=graph->data()->revision();
+        std::array<rt4plot::Chart*,3> charts{rms->RmsVsTime,rms->tsysVsTime,rms->intVsTime};
+        std::array<rt4plot::Id,3> previous{};
+        for(int i=0;i<3;++i)previous[i]=charts[i]->host()->lastFrame().frame;
+        graph->setSelection({3});rms->intVsTime->xAxis->scaleRange(.8);rms->intVsTime->replot();
+        const auto camera=rms->intVsTime->xAxis->range();
+        auto allReady=[&]{for(int i=0;i<3;++i){auto*h=charts[i]->host();if(h->lastFrame().frame==previous[i]||!h->lastFrame().complete||h->hasPendingFrame())return false;}return true;};
+        QTRY_VERIFY(allReady());QTest::qWait(50);
+        std::array<QRect,3> savedViewport{};
+        for(int i=0;i<3;++i)savedViewport[i]=charts[i]->host()->viewport().physicalPlot;
+        window.display_dynamic_spectrum();QTest::qWait(650);
+        const auto before=view->heatMapPlot->resources().counters();
+        for(int i=0;i<3;++i)previous[i]=charts[i]->host()->lastFrame().frame;
+        window.open_rms_section_slot();
+        QTRY_VERIFY(allReady());
+        for(int i=0;i<3;++i)QCOMPARE(charts[i]->host()->viewport().physicalPlot,savedViewport[i]);
+        QCOMPARE(rms->displayedIntegration()->flux.get(),result->flux.get());
+        QCOMPARE(graph->data()->revision(),revision);QCOMPARE(graph->selection().index,3);
+        QCOMPARE(rms->intVsTime->xAxis->range(),camera);
+        QCOMPARE(view->dataTable->integrationMetrics().completed,metrics.completed);
+        QCOMPARE(view->heatMapPlot->resources().counters().sampleBytes,before.sampleBytes);
+        if(rms->intVsTime->host()->lastFrame().gpu)QCOMPARE(view->heatMapPlot->resources().counters().otherBytes,before.otherBytes);
+        window.display_dynamic_spectrum();
+        rms->RmsIntStart->setValue(2);rms->RmsIntEnd->setValue(70);
+        QTest::qWait(30);QCOMPARE(view->dataTable->integrationMetrics().completed,metrics.completed);
+        window.open_rms_section_slot();window.display_dynamic_spectrum();
+        QVERIFY(!rms->integrationBusy());
+        rms->RmsIntEnd->setValue(71);window.open_rms_section_slot();
+        QTRY_VERIFY(!rms->integrationBusy()&&rms->displayedIntegration()&&rms->displayedIntegration()->last==71);
+        QCOMPARE(rms->displayedIntegration()->first,2);
+        QCOMPARE(graph->data()->at(3).value,(*rms->displayedIntegration()->flux)[0][3]);
+        const auto count=view->dataTable->integrationMetrics().completed;
+        window.display_dynamic_spectrum();window.open_rms_section_slot();
+        QCOMPARE(view->dataTable->integrationMetrics().completed,count);
+        QVERIFY(view->heatMapPlot->resources().counters().peakOwnedBytes<=view->heatMapPlot->resources().budgets().overall);
     }
 
     void nativeRmsDiagnostics()
@@ -2034,7 +2135,7 @@ private slots:
         }
         window.set_dark_mode(true);window.set_dark_mode(false);
         window.open_rms_section_slot();
-        QVERIFY(window.rms_sec_w->intVsTime->yAxis->label().contains("unavailable"));
+        QTRY_VERIFY(window.rms_sec_w->intVsTime->yAxis->label().contains("unavailable"));
         window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
         QVERIFY(view->dataTable->empty());QCOMPARE(window.lightCurveWidget->curveCount(),std::size_t(0));
         QVERIFY(MapProbe{*view}.timeCenters().empty());
@@ -2292,7 +2393,7 @@ private slots:
         QCOMPARE(collection->curveCount(), std::size_t(1));
         window.open_rms_section_slot();
         QVERIFY(window.rms_sec_w->RmsVsTime->yAxis->label().contains("(K)"));
-        QVERIFY(window.rms_sec_w->intVsTime->yAxis->label().contains("K km/s"));
+        QTRY_VERIFY(window.rms_sec_w->intVsTime->yAxis->label().contains("K km/s"));
         QVERIFY(window.rms_sec_w->tsysVsTime->yAxis->label().contains("(K)"));
         for(auto* diagnostic:{window.rms_sec_w->RmsVsTime,window.rms_sec_w->tsysVsTime,window.rms_sec_w->intVsTime}) {
             QCOMPARE(diagnostic->xAxis->label(),QString("MJD"));

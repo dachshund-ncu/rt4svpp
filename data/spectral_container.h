@@ -8,6 +8,8 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <memory>
+#include <cstdint>
 
 class spectral_container
 {
@@ -32,6 +34,57 @@ public:
     using PolarizationSeries = spectral_analysis::PolarizationSeries;
 
     spectral_container() = default;
+    ~spectral_container();
+    spectral_container(const spectral_container&) = default;
+    spectral_container& operator=(const spectral_container&) = default;
+    spectral_container(spectral_container&&) = default;
+    spectral_container& operator=(spectral_container&&) = default;
+    struct DataRevision {
+        std::uint64_t dataset=0,flux=0,rms=0;
+        bool operator==(const DataRevision& b) const {return dataset==b.dataset&&flux==b.flux&&rms==b.rms;}
+        bool operator!=(const DataRevision& b) const {return !(*this==b);}
+    };
+    struct IntegrationSelection {
+        enum class Mode { LegacyChannels, FullNative, VelocityInterval };
+        Mode mode=Mode::FullNative;
+        int first=0,last=0;
+        double lower=0,upper=0;
+        static IntegrationSelection channels(int first,int last) { return {Mode::LegacyChannels,first,last,0,0}; }
+        static IntegrationSelection full() { return {}; }
+        static IntegrationSelection velocity(double lower,double upper) { return {Mode::VelocityInterval,0,0,lower,upper}; }
+        bool operator==(const IntegrationSelection& b) const {
+            return mode==b.mode&&(mode==Mode::FullNative ||
+                (mode==Mode::LegacyChannels ? first==b.first&&last==b.last : lower==b.lower&&upper==b.upper));
+        }
+        bool operator!=(const IntegrationSelection& b) const { return !(*this==b); }
+    };
+    struct IntegrationResult {
+        DataRevision revision;
+        IntegrationSelection selection;
+        std::shared_ptr<const PolarizationSeries> flux,errors;
+    };
+    struct IntegrationMetrics {
+        std::uint64_t started=0,completed=0,cancelled=0,hits=0,fluxComputations=0,noiseComputations=0,fluxEpochs=0,noiseEpochs=0;
+        double lastMs=0,gridMs=0,fluxMs=0,noiseMs=0;
+        std::size_t workers=0;
+    };
+    // Controller-thread API. The single bounded read-only worker borrows
+    // rows; every model mutation/move/destruction cancels and joins it first.
+    DataRevision dataRevision() const;
+    IntegrationMetrics integrationMetrics() const;
+    std::shared_ptr<const IntegrationResult> cachedIntegration(IntegrationSelection selection) const;
+    std::shared_ptr<const IntegrationResult> cachedIntegration(int first,int last) const { return cachedIntegration(IntegrationSelection::channels(first,last)); }
+    void requestIntegration(IntegrationSelection selection) const;
+    void requestIntegration(int first,int last) const { return requestIntegration(IntegrationSelection::channels(first,last)); }
+    std::shared_ptr<const IntegrationResult> pollIntegration(IntegrationSelection selection) const;
+    std::shared_ptr<const IntegrationResult> pollIntegration(int first,int last) const { return pollIntegration(IntegrationSelection::channels(first,last)); }
+    std::shared_ptr<const IntegrationResult> integrationResult(IntegrationSelection selection) const;
+    std::shared_ptr<const IntegrationResult> integrationResult(int first,int last) const { return integrationResult(IntegrationSelection::channels(first,last)); }
+    void cancelIntegration() const;
+    bool integrationPending(IntegrationSelection selection) const;
+    bool integrationPending(int first,int last) const { return integrationPending(IntegrationSelection::channels(first,last)); }
+    void exportIntegration(const IntegrationResult&,bool includeIsoTime,const std::string& path={}) const;
+
     // In-memory ingestion for already decoded observations, including non-file sources.
     explicit spectral_container(std::vector<Observation> observations,
                                 std::filesystem::path exportDirectory = std::filesystem::current_path());
@@ -81,6 +134,8 @@ public:
     void integrate4Pols(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
     PolarizationSeries getIntegrate(int first, int last) const;
     std::string getIntegrationFileName(int first, int last) const;
+    std::string getIntegrationFileName(IntegrationSelection) const;
+    void validateIntegrationSelection(IntegrationSelection) const;
     struct NativeSelection {
         int first = 0, last = 0, count = 0; // one-based; zero means no coverage
         double minimum = 0, maximum = 0, mean = 0;
@@ -184,7 +239,7 @@ private:
         return legacy;
     }
 
-    void saveIntegrationToFile(int first, int last, const PolarizationSeries& results,
+    void saveIntegrationToFile(IntegrationSelection selection, const PolarizationSeries& results,
                                const PolarizationSeries& errors, bool includeIsoTime, const std::string& path) const;
     void saveAverOverTime(int first, int last, const PolarizationSeries& results,
                           const std::array<double, polarizationCount>& errors, const std::string& path) const;
@@ -193,6 +248,22 @@ private:
     void saveExtractingToFile(int first, int last, const PolarizationSeries& results,
                              const std::vector<double>& velocities, bool includeIsoTime, const std::string& path) const;
 
+    // Must be the first member: assignment cancels readers before replacing
+    // observation storage. Destructor explicitly joins before member teardown.
+    struct IntegrationCache {
+        struct State;
+        mutable std::unique_ptr<State> state;
+        IntegrationCache();
+        ~IntegrationCache();
+        IntegrationCache(const IntegrationCache&);
+        IntegrationCache& operator=(const IntegrationCache&);
+        IntegrationCache(IntegrationCache&&);
+        IntegrationCache& operator=(IntegrationCache&&);
+        State& get() const;
+        void cancel() const;
+    };
+    mutable IntegrationCache integration_;
+    void invalidateIntegration(bool flux,bool rms,bool replacement=false,std::optional<std::size_t> epoch={});
     LoadConfiguration loadConfiguration_;
     LoadMetrics lastLoadMetrics_;
     std::vector<Observation> observations_;

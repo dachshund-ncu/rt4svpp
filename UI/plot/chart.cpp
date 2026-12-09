@@ -42,7 +42,7 @@ ErrorSeries::ErrorSeries(Chart* chart):QObject(chart){chart->addErrorSeries(this
 void ErrorSeries::setData(QVector<double> errors){auto p=std::make_shared<QVector<double>>(std::move(errors));setStableSource(p->size(),[p](std::size_t i){return ErrorPoint{(*p)[i],(*p)[i]};});}
 
 ChartAxis::ChartAxis(Chart* chart,Side side):QObject(chart),chart_(chart),side_(side){}
-void ChartAxis::setRange(const Range& range){if(!Range::validRange(range)||(log_&&range.lower<=0)||range_==range)return;range_=range;emit rangeChanged(range_);chart_->dirty_=true;}
+void ChartAxis::setRange(const Range& range){if(!Range::validRange(range)||(log_&&range.lower<=0)||range_==range)return;range_=range;chart_->dirty_=true;emit rangeChanged(range_);}
 void ChartAxis::setScaleType(ScaleType type){log_=type==Logarithmic;if(log_&&range_.lower<=0)setRange({range_.upper>0?range_.upper*.001:.1,range_.upper>0?range_.upper:1});chart_->dirty_=true;}
 double ChartAxis::pixelToCoord(double p)const{auto r=chart_->axisRect()->rect();const bool h=side_==Top||side_==Bottom;double f=h?(p-r.left())/std::max(1,r.width()):(r.bottom()-p)/std::max(1,r.height());return Axis{range_,log_}.coord(f);}
 double ChartAxis::coordToPixel(double c)const{auto r=chart_->axisRect()->rect();auto f=Axis{range_,log_}.fraction(c);return side_==Top||side_==Bottom?r.left()+r.width()*f:r.bottom()-r.height()*f;}
@@ -138,7 +138,7 @@ QList<Series*> Chart::selectedGraphs()const{QList<Series*> result;for(auto* g:gr
 void Chart::addErrorSeries(ErrorSeries* e){errors_.append(e);}
 void Chart::removePlottable(ErrorSeries* e){errors_.removeAll(e);delete e;}
 void Chart::addAnnotation(Annotation* a){annotations_.append(a);}
-void Chart::setBackground(QColor color){background_=color.alpha()?color:QColor("#252525");}
+void Chart::setBackground(QColor color){background_=color.alpha()?color:QColor("#252525");dirty_=true;}
 void Chart::rescaleAxes(){
     double lo=INFINITY,hi=-INFINITY,bot=INFINITY,top=-INFINITY;
     for(auto* g:graphs_)if(g->visible())for(int i=0;i<g->data()->size();++i){auto q=g->data()->at(i);if(!std::isfinite(q.key)||!std::isfinite(q.value))continue;lo=std::min(lo,q.key);hi=std::max(hi,q.key);bot=std::min(bot,q.value);top=std::max(top,q.value);}
@@ -196,14 +196,30 @@ void Chart::rebuildScene(){
     }
     dirty_=false;
 }
-void Chart::replot(RefreshPriority priority){host_->beginPreparation();emit beforeReplot();rebuildScene();layout(size(),devicePixelRatioF());host_->endPreparation();host_->requestFrame();if(priority==Immediate&&isVisible())host_->canvas()->update();}
-void Chart::showEvent(QShowEvent* e){QWidget::showEvent(e);replot();}
+void Chart::replot(RefreshPriority priority){
+    // The map's application callback maintains its exact camera/color
+    // state. Other hidden charts need only mark a deferred publication.
+    if(!isVisible()&&!scene_.map){dirty_=true;host_->requestFrame();return;}
+    host_->beginPreparation();emit beforeReplot();rebuildScene();layout(size(),devicePixelRatioF());host_->endPreparation();host_->requestFrame();if(priority==Immediate&&isVisible())host_->canvas()->update();
+}
+void Chart::showEvent(QShowEvent* e){
+    QWidget::showEvent(e);
+    if(dirty_||scene_.map)replot();else host_->requestFrame();
+}
 void Chart::hideEvent(QHideEvent* e){
     QWidget::hideEvent(e);
-    // Keep rapid tab round-trips resident, but do not retain a full GL
-    // framebuffer for each inactive analysis chart indefinitely.
-    if(!scene_.map)QTimer::singleShot(500,this,[this]{if(!isVisible()&&host_)host_->releaseHiddenSurface();});
+    // Primary workspace views retain resident resources subject to the
+    // manager's activation pressure trim. Independent analysis tabs retain
+    // their established delayed release policy.
+    if(!scene_.map&&!retainHiddenSurface_)QTimer::singleShot(500,this,[this]{if(!isVisible()&&host_&&!retainHiddenSurface_)host_->releaseHiddenSurface();});
 }
+void Chart::collectObsolete(){
+    // Release old provider captures on dataset/curve removal even if the
+    // chart is hidden; no sample scan or native geometry preparation.
+    if(!scene_.map)rebuildScene();
+    host_->collectObsolete();dirty_=true;
+}
+QImage Chart::capture(){replot();if(dirty_&&!scene_.map)rebuildScene();return host_->capture();}
 void Chart::resizeEvent(QResizeEvent* e){QWidget::resizeEvent(e);replot();}
 void Chart::wheelEvent(QWheelEvent* e){
     if(!interactions_.testFlag(Zoom)){e->ignore();return;}auto r=area_.rect();auto pos=e->position();double factor=std::pow(.85,e->angleDelta().y()/120.);
@@ -254,6 +270,7 @@ void Chart::selectAt(QPointF pixel){
 }
 void Chart::renderToPainter(QPainter& painter,QSize size,double dpr){
     if(size.isEmpty()||dpr<=0)return;
+    if(dirty_&&!scene_.map)rebuildScene();
     const auto oldRect=area_.rect_;const auto oldMargins=area_.margins_;
     const auto restore=qScopeGuard([&]{area_.rect_=oldRect;area_.margins_=oldMargins;});
     const auto v=layout(size,dpr,false);

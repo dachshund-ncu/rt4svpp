@@ -14,7 +14,7 @@ std::vector<std::filesystem::path> resolveInputs(
 // Parallel reads are permitted only with a reentrant CFITSIO runtime.
 bool supportsParallelReads();
 Observation read(const std::filesystem::path& path);
-void write(Observation& observation);
+bool write(Observation& observation); // true when verified stored sample values differ
 
 } // namespace observation_io
 

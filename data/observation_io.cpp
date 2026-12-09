@@ -744,7 +744,7 @@ Observation read(const std::filesystem::path& path)
     }
 }
 
-void write(Observation& observation)
+bool write(Observation& observation)
 {
     try {
         spectral_analysis::validateObservation(observation);
@@ -781,10 +781,12 @@ void write(Observation& observation)
 #else
         fs::rename(copy, path);
 #endif
+        const bool changed=observation.flux!=saved.flux;
         observation.flux = std::move(saved.flux);
         observation.fileTime = saved.fileTime;
         observation.fileSize = saved.fileSize;
         observation.samplesEdited = false;
+        return changed;
     } catch (const CCfits::FitsException& error) {
         throw std::runtime_error(observation.absolutePath + ": " + error.message());
     } catch (const std::exception& error) {

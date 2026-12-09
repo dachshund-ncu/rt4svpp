@@ -76,6 +76,7 @@ public:
     // GUI thread: sets a shared preference for existing and future hosts.
     // Reapplying the same mode explicitly retries failed backends.
     void setBackendChoice(BackendChoice);
+    void trimInactiveSurfaces(const QWidget* incoming); // GUI thread, outside paint
     void setDetailedProfiling(bool);
     bool detailedProfiling() const;
     std::vector<PlotDiagnostics> plotDiagnostics() const;

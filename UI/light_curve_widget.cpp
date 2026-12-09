@@ -24,6 +24,7 @@ light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::Reso
       connected(new QCheckBox(tr("Connected points"), this)),
       markers(new QCheckBox(tr("Show markers"), this)), dataset(dataset)
 {
+    plot->setRetainHiddenSurface(true);
     plot->host()->setDiagnosticName(tr("Collected light curves"));
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
@@ -257,7 +258,7 @@ void light_curve_widget::clear()
 {
     QSignalBlocker block(curveList);
     for(auto& curve:curves){plot->removePlottable(curve.errors);plot->removeGraph(curve.graph);}
-    curves.clear();curveList->clear();
+    curves.clear();curveList->clear();plot->collectObsolete();
     block.unblock();emit curveList->currentRowChanged(-1);style();
 }
 

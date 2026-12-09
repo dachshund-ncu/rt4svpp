@@ -21,6 +21,7 @@ void spectral_container::rotate(int epoch, int channels, bool direction,
     const std::array<bool, polarizationCount> selected{rotateI, rotateV, rotateLhc, rotateRhc};
     if (spectral_analysis::hasMissingSamples(observation))
         throw std::invalid_argument("Rotation is unavailable for spectra containing missing samples.");
+    invalidateIntegration(true,true,false,static_cast<std::size_t>(epoch-1));
     const auto offset = direction ? shift : channelCount - shift;
     for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
         if (!selected[pol])
@@ -46,12 +47,14 @@ void spectral_container::rotate(int epoch, int channels, bool direction,
 
 void spectral_container::recalculateIfromPols(bool modifiedOnly)
 {
+    bool invalidated=false;
     for (auto& observation : observations_) {
         if (modifiedOnly && !observation.dirty())
             continue;
         if (observation.format == ObservationFormat::Fits && !observation.fitsStokesEdited)
             continue;
 
+        if(!invalidated){invalidateIntegration(true,true);invalidated=true;}
         spectral_analysis::deriveStokes(observation);
         if (observation.format == ObservationFormat::Avr)
             observation.samplesEdited = true;
@@ -90,21 +93,26 @@ std::vector<std::string> spectral_container::saveModifiedEpochs()
         }
     }
 
+    cancelIntegration(); // write-back replaces row storage even if values match
     saved.reserve(size());
     for (auto& observation : observations_) {
         if (!observation.dirty())
             continue;
 
         auto path = observation.absolutePath;
+        const auto index=std::size_t(&observation-observations_.data());
+        const auto previousRms=observation.rms;
+        bool changed=false;
         try {
-            observation_io::write(observation);
+            changed=observation_io::write(observation);
         } catch (const std::exception& error) {
             if (saved.empty())
                 throw;
             throw std::runtime_error(std::to_string(saved.size()) + " observation(s) saved before failure. " +
                                      error.what());
         }
-        refreshDerived(observation);
+        try{refreshDerived(observation);}catch(...){invalidateIntegration(changed,true,false,index);throw;}
+        if(changed||previousRms!=observation.rms)invalidateIntegration(changed,previousRms!=observation.rms,false,index);
         saved.push_back(std::move(path));
     }
     return saved;

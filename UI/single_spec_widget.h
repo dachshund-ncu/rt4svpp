@@ -61,7 +61,7 @@ private:
     std::vector<int> epochsPlotted;
     std::vector<AmplitudeUnitSummary> plottedUnits;
     bool darkMode = true;
-    bool refreshPending = true;
+    bool refreshPending = true,listPending_=true;
     bool fitPending = false;
     void colorSpines(rt4plot::Chart * plot, QPen pendulum);
 public:

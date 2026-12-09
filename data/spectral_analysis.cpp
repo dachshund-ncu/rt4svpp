@@ -216,12 +216,14 @@ double integrate(const std::vector<double>& axis, const SampleRow& flux, int fir
     if (axis.size() != flux.size())
         throw std::invalid_argument("Spectrum and velocity axis have different channel counts.");
     validateChannels(first, last, axis.size());
-    double result = 0.;
-    for (int channel = first; channel < last; ++channel) {
-        const double width = std::abs(axis[channel] - axis[channel - 1]);
-        result += width * (flux[channel - 1] + flux[channel]) / 2.;
-    }
-    return result;
+    return flux.visit([&](const auto& row){
+        double result = 0.;
+        for (int channel = first; channel < last; ++channel) {
+            const double width = std::abs(axis[channel] - axis[channel - 1]);
+            result += width * (static_cast<double>(row[channel - 1]) + static_cast<double>(row[channel])) / 2.;
+        }
+        return result;
+    });
 }
 
 double integrationNoise(const std::vector<double>& axis, double rms, int first, int last)
@@ -261,6 +263,8 @@ bool compatibleVelocityGrids(const Observation& first, const Observation& second
     const auto& candidate = second.velocityKmPerSecond;
     if (reference.size() < 2 || reference.size() != candidate.size() || first.channels != second.channels)
         return false;
+
+    if(reference==candidate)return true; // identical shared immutable axis: no per-channel scan
 
     // Allow floating-point roundoff, bounded by a small fraction of local channel spacing.
     constexpr double absoluteToleranceKmPerSecond = 1e-6;

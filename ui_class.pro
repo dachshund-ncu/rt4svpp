@@ -167,3 +167,9 @@ contains(CONFIG, g2_workspace_benchmark) {
     SOURCES -= main.cpp
     SOURCES += tests/g2_workspace_benchmark.cpp
 }
+
+contains(CONFIG, activation_benchmark) {
+    TARGET = activation-benchmark
+    SOURCES -= main.cpp
+    SOURCES += tests/activation_benchmark.cpp
+}

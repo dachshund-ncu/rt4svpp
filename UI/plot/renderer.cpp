@@ -624,7 +624,7 @@ class GLCanvas final:public QOpenGLWidget{
             if(attached_)cache().detach(*gl_,group_);
             doneCurrent();
         }else{if(attached_)cache().abandon(group_);map_.reset();line_.reset();}
-        primitiveBuffers_.clear();primitiveBytes_=0;primitive_.reset();cache().releaseSurface(state().id);surface_={};pendingRaster_={};queries_.clear();vao_=instance_=mapping_=palette_=dashPhase_=0;dashKey_.reset();dashTextureRows_=0;mappingSize_={};mapGeometry_={};geometryKey_={};geometryRangeBytes_=0;mappingTextureValid_=false;paletteIndex_=-1;group_=nullptr;attached_=ready_=false;gl_=nullptr;
+        primitiveBuffers_.clear();overlayKey_.reset();primitiveBytes_=0;primitive_.reset();cache().releaseSurface(state().id);surface_={};pendingRaster_={};queries_.clear();vao_=instance_=mapping_=palette_=dashPhase_=0;dashKey_.reset();dashTextureRows_=0;mappingSize_={};mapGeometry_={};geometryKey_={};geometryRangeBytes_=0;mappingTextureValid_=false;paletteIndex_=-1;group_=nullptr;attached_=ready_=false;gl_=nullptr;
     }
     void fail(QString reason){state().caps.reason=reason;if(!state().caps.version.isEmpty())cache().lastGpu=state().caps;ready_=false;QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self,reason]{if(self&&self->h_.canvas()==self)self->h_.forceSoftware(reason);});}
     bool program(std::unique_ptr<QOpenGLShaderProgram>&p,const char*v,const char*f){
@@ -714,6 +714,26 @@ class GLCanvas final:public QOpenGLWidget{
         std::optional<PrimitiveKey> key;
     };
     std::vector<PrimitiveBuffer> primitiveBuffers_;
+    struct OverlayKey {
+        RasterKey camera;
+        std::vector<Segment> segments;
+        std::vector<Marker> markers;
+        std::vector<ErrorBar> errors;
+        std::vector<Rectangle> rectangles;
+    };
+    std::optional<OverlayKey> overlayKey_;
+    bool sameOverlay(const Scene& s,const RasterKey& camera){
+        if(!overlayKey_||!matches(overlayKey_->camera,camera))return false;
+        const auto& o=*overlayKey_;
+        auto equal=[](const auto& a,const auto& b,auto predicate){return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),predicate);};
+        // Qt point/rectangle comparisons may be fuzzy; cache identities
+        // must remain exact even for narrowly zoomed physical MJD values.
+        auto point=[](QPointF a,QPointF b){return a.x()==b.x()&&a.y()==b.y();};
+        return equal(o.segments,s.segments,[&](const Segment&a,const Segment&b){return point(a.a,b.a)&&point(a.b,b.b)&&a.color==b.color&&a.style==b.style&&a.width==b.width;})&&
+               equal(o.markers,s.markers,[&](const Marker&a,const Marker&b){return point(a.center,b.center)&&a.color==b.color&&a.radius==b.radius;})&&
+               equal(o.errors,s.errors,[&](const ErrorBar&a,const ErrorBar&b){return point(a.center,b.center)&&a.minus==b.minus&&a.plus==b.plus&&a.color==b.color;})&&
+               equal(o.rectangles,s.rectangles,[](const Rectangle&a,const Rectangle&b){return a.coords.x()==b.coords.x()&&a.coords.y()==b.coords.y()&&a.coords.width()==b.coords.width()&&a.coords.height()==b.coords.height()&&a.color==b.color&&a.filled==b.filled;});
+    }
     std::unique_ptr<QOpenGLShaderProgram> primitive_;
     std::size_t primitiveBytes_=0;
     void releasePrimitive(PrimitiveBuffer& b){
@@ -731,6 +751,7 @@ class GLCanvas final:public QOpenGLWidget{
         const double w=v.physicalPlot.width(),h=v.physicalPlot.height(),dpr=v.dpr;
         if(w<=0||h<=0)return;
         const std::size_t buffers=s.polylines.size()+1;
+        if(buffers!=primitiveBuffers_.size())overlayKey_.reset();
         while(primitiveBuffers_.size()>buffers){releasePrimitive(primitiveBuffers_.back());primitiveBuffers_.pop_back();}
         primitiveBuffers_.resize(buffers);
         const double xOrigin=rect.left()*dpr-v.physicalPlot.x(),yOrigin=(rect.bottom()-(v.logicalWidgetRect?1:0))*dpr-v.physicalPlot.y();
@@ -893,12 +914,19 @@ class GLCanvas final:public QOpenGLWidget{
         // Small dynamic data annotations/grid/cursor markers use the same
         // native batches, independently of persistent series geometry.
         auto& overlay=primitiveBuffers_.back();
+        const auto overlayCount=s.segments.size()+s.errors.size()+s.markers.size()+s.rectangles.size();
+        if(!sameOverlay(s,camera)){
+        overlayKey_.reset();
         prepare(overlay,s.segments.size()+s.errors.size()*3+s.markers.size()+s.rectangles.size()*4,[&](auto stroke,auto marker,auto fill,auto){
             for(const auto& l:s.segments)stroke(project(l.a),project(l.b),l.width,l.style,l.color);
             for(const auto& e:s.errors){auto a=project({e.center.x(),e.center.y()-e.minus}),z=project({e.center.x(),e.center.y()+e.plus});const QPointF half(3*dpr,0);stroke(a,z,1,Qt::SolidLine,e.color);stroke(a-half,a+half,1,Qt::SolidLine,e.color);stroke(z-half,z+half,1,Qt::SolidLine,e.color);}
             for(const auto&m:s.markers)marker(project(m.center),m.radius,m.color);
             for(const auto&r:s.rectangles){auto a=project(r.coords.topLeft()),z=project(r.coords.bottomRight());if(r.filled)fill(a,z,r.color);else{QPointF b(a.x(),z.y()),c(z.x(),a.y());for(auto edge:{std::make_pair(a,b),std::make_pair(b,z),std::make_pair(z,c),std::make_pair(c,a)})stroke(edge.first,edge.second,1,Qt::SolidLine,r.color);}}
         });
+        // Only small decorations are copied as a comparison key. Large
+        // consumer-provided overlay arrays remain streaming and bounded.
+        if(overlayCount<=512)overlayKey_=OverlayKey{camera,s.segments,s.markers,s.errors,s.rectangles};
+        }
         // CPU projection and buffer uploads are complete before timing the
         // generic GL draw pass. Native and generic queries are summed only
         // when all results for the same frame are available.
@@ -1130,7 +1158,7 @@ public:
         }
         if(!ready_||!context()||!isValid())return;
         makeCurrent();
-        if(QOpenGLContext::currentContext()==context()){for(auto& b:primitiveBuffers_)releasePrimitive(b);primitiveBuffers_.clear();if(obsoleteGeometry&&mapping_){gl_->glDeleteTextures(1,&mapping_);gl_->glGenTextures(1,&mapping_);gl_->glDeleteTextures(1,&dashPhase_);gl_->glGenTextures(1,&dashPhase_);dashTextureRows_=0;mappingSize_={};surface_.geometry=0;cache().surface(state().id,surface_);}auto&g=cache().groups.at(group_);cache().synchronize(*gl_,g);cache().sweep(*gl_,g);cache().finish(*gl_,g);doneCurrent();}
+        if(QOpenGLContext::currentContext()==context()){for(auto& b:primitiveBuffers_)releasePrimitive(b);primitiveBuffers_.clear();overlayKey_.reset();if(obsoleteGeometry&&mapping_){gl_->glDeleteTextures(1,&mapping_);gl_->glGenTextures(1,&mapping_);gl_->glDeleteTextures(1,&dashPhase_);gl_->glGenTextures(1,&dashPhase_);dashTextureRows_=0;mappingSize_={};surface_.geometry=0;cache().surface(state().id,surface_);}auto&g=cache().groups.at(group_);cache().synchronize(*gl_,g);cache().sweep(*gl_,g);cache().finish(*gl_,g);doneCurrent();}
     }
 protected:
     void initializeGL()override{
@@ -1281,6 +1309,17 @@ void ResourceManager::setBackendChoice(BackendChoice b){
     std::vector<QPointer<RenderHost>> targets;targets.reserve(impl_->hosts.size());
     for(auto* h:impl_->hosts)targets.emplace_back(h);
     for(auto& h:targets)if(h&&(!initial||h->impl_->choice!=b))h->recreate(b);
+}
+void ResourceManager::trimInactiveSurfaces(const QWidget* incoming){
+    auto& m=*impl_;m.requireThread();
+    const auto occupied=[&]{return m.stats.cacheBytes+m.stats.surfaceBytes+m.stats.stagingBytes;};
+    const auto threshold=m.budget.overall-m.budget.overall/4;
+    if(occupied()<=threshold)return;
+    // Never change GL context ownership inside a paint. Activation is the
+    // safe point to reclaim hidden primary surfaces under pressure.
+    std::vector<QPointer<RenderHost>> candidates;
+    for(auto* h:m.hosts)if(!h->isVisible()&&(!incoming||(incoming!=h&&!incoming->isAncestorOf(h))))candidates.emplace_back(h);
+    for(auto& h:candidates){if(occupied()<=threshold)break;if(h)h->releaseHiddenSurface();}
 }
 bool ResourceManager::detailedProfiling()const{return impl_->profiling;}
 void ResourceManager::setDetailedProfiling(bool enabled){

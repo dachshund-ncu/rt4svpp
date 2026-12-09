@@ -354,6 +354,7 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
     checkCancelled(cancelled);
     metrics.finalizeMs = elapsedMs(finalizeStart);
     metrics.totalMs = elapsedMs(start);
+    invalidateIntegration(true,true,true);
     observations_ = std::move(loaded);
     lastLoadMetrics_ = metrics;
     commonChannelCount_ = width;
@@ -442,9 +443,12 @@ void spectral_container::setRmsWindows(const RmsWindows& windows)
                 throw std::invalid_argument("Missing sample in RMS windows or RMS overflow for " + observation(index).filename);
         }
     }
+    bool changed=false;
+    for(std::size_t i=0;i<size();++i)changed|=(observations_[i].rms!=errors[i]);
+    if(changed)invalidateIntegration(false,true);
     rmsWindows_ = windows;
     customRmsWindows_ = windows;
-    for (std::size_t index = 0; index < size(); ++index)
+    if(changed)for (std::size_t index = 0; index < size(); ++index)
         observations_[index].rms = errors[index];
 }
 

@@ -18,6 +18,7 @@ QString observationLabel(int epoch, const Observation& observation)
 single_spec_widget::single_spec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,const rt4plot::DatasetView* native)
     : dataTable(dataTable), SingleSpectrumWidget(new rt4plot::Chart(this,resources,nullptr,applicationPlotBackend())),native_(native?native:&localView_)
 {
+    SingleSpectrumWidget->setRetainHiddenSurface(true);
     SingleSpectrumWidget->host()->setDiagnosticName(tr("Single Spectrum"));
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
@@ -119,12 +120,12 @@ void single_spec_widget::queuePlotRefresh()
 void single_spec_widget::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    if(listPending_){fillListWithObservations();listPending_=false;for(int epoch:epochsPlotted)updateObservationHighlight(epoch);updateLegendVisibility();}
     if (fitPending) {
         rescaleGraph(SingleSpectrumWidget);
         fitPending = false;
     }
-    refreshPending = false;
-    SingleSpectrumWidget->replot();
+    if(refreshPending){refreshPending=false;SingleSpectrumWidget->replot();}
 }
 
 void single_spec_widget::styleSpectrum(rt4plot::Series* graph, std::size_t index) const
@@ -213,8 +214,9 @@ void single_spec_widget::addSpectrumToPlot(int epochNo, Polarization polarizatio
     plottedUnits.push_back(observation.unitDiagnostic(polarization));
     styleSpectrum(graph, epochsPlotted.size());
     epochsPlotted.push_back(epochNo);
-    if (epochsPlotted.size() == 1)
-        rescaleGraph(SingleSpectrumWidget);
+    if (epochsPlotted.size() == 1){
+        if(isVisible())rescaleGraph(SingleSpectrumWidget);else fitPending=true;
+    }
     updateObservationHighlight(epochNo);
     updateLegendVisibility();
 }
@@ -338,15 +340,15 @@ void single_spec_widget::colorSpines(rt4plot::Chart *plot, QPen pendulum)
 
 void single_spec_widget::reset()
 {
-    const auto unit = dataTable->intensityUnit();
-    SingleSpectrumWidget->yAxis->setLabel(unit.empty() ? tr("Amplitude (undeclared)") :
-        tr("Amplitude (%1)").arg(QString::fromStdString(unit)));
+    const auto unit=dataTable->intensityUnit();
+    SingleSpectrumWidget->yAxis->setLabel(unit.empty()?tr("Amplitude (undeclared)"):tr("Amplitude (%1)").arg(QString::fromStdString(unit)));
     SingleSpectrumWidget->clearGraphs();
     if(native_==&localView_)localView_.publish(*dataTable);
     SingleSpectrumWidget->collectObsolete();
     epochsPlotted.clear();
     plottedUnits.clear();
     fitPending = false;
-    fillListWithObservations();
-    updateLegendVisibility();
+    listOfObservations->clear();listPending_=!dataTable->empty();
+    if(isVisible()){fillListWithObservations();listPending_=false;updateLegendVisibility();}
+    else{showLegend->setEnabled(false);SingleSpectrumWidget->legend->setVisible(false);refreshPending=true;}
 }

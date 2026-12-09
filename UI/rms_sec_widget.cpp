@@ -1,3 +1,7 @@
+#include <QElapsedTimer>
+#include <QScopeGuard>
+#include <QShowEvent>
+#include <QHideEvent>
 #include "UI/plot_backend_choice.h"
 #include "decimal_year_axis.h"
 #include "export_destination.h"
@@ -8,6 +12,7 @@ Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceM
 {
     RmsVsTime=new rt4plot::Chart(RmsVsTime_w,resources,nullptr,applicationPlotBackend());tsysVsTime=new rt4plot::Chart(tsysVsTime_w,resources,nullptr,applicationPlotBackend());intVsTime=new rt4plot::Chart(intVsTime_w,resources,nullptr,applicationPlotBackend());
     spectrumOnPopupWindow=new rt4plot::Chart(spectrumOnPopupWindow_w,resources,nullptr,applicationPlotBackend());
+    for(auto* chart:{RmsVsTime,tsysVsTime,intVsTime})chart->setRetainHiddenSurface(true);
     RmsVsTime->host()->setDiagnosticName(tr("RMS"));tsysVsTime->host()->setDiagnosticName(tr("Tsys"));intVsTime->host()->setDiagnosticName(tr("Integrated flux"));spectrumOnPopupWindow->host()->setDiagnosticName(tr("Diagnostic spectrum"));
     RmsXAxisLine=new rt4plot::LineAnnotation(RmsVsTime);RmsYAxisLine=new rt4plot::LineAnnotation(RmsVsTime);rmsCshLabel=new rt4plot::TextAnnotationItem(RmsVsTime);
     tsysXAxisLine=new rt4plot::LineAnnotation(tsysVsTime);tsysYAxisLine=new rt4plot::LineAnnotation(tsysVsTime);tsysCshLabel=new rt4plot::TextAnnotationItem(tsysVsTime);
@@ -22,10 +27,17 @@ setUpPlottables();
 placeOnGrid();
 connectElementsToSlots();
 setUpPopupWindow();
+    integrationTimer_.setInterval(5);
+    connect(&integrationTimer_,&QTimer::timeout,this,&Rms_sec_widget::pollIntegration);
+    for(auto* spin:{RmsIntStart,RmsIntEnd})connect(spin,qOverload<int>(&QSpinBox::valueChanged),this,[this]{
+        if(integrationBusy())stopIntegration();
+        requestedRevision_.reset();integrationFailed_=false;
+    });
 }
 
-Rms_sec_widget::~Rms_sec_widget(){delete RmsVsTime;delete tsysVsTime;delete intVsTime;delete spectrumOnPopupWindow;}
+Rms_sec_widget::~Rms_sec_widget(){stopIntegration();delete RmsVsTime;delete tsysVsTime;delete intVsTime;delete spectrumOnPopupWindow;}
 void Rms_sec_widget::clearData(){
+    stopIntegration();preparedRevision_.reset();requestedRevision_.reset();displayedIntegration_.reset();integrationFailed_=false;
     for(auto* plot:{RmsVsTime,tsysVsTime,intVsTime,spectrumOnPopupWindow}){
         for(auto* graph:plot->graphs())graph->data()->clear();
         plot->collectObsolete();plot->replot();
@@ -188,9 +200,12 @@ void Rms_sec_widget::setUpPlottables()
     connect(intVsTime->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), tsysVsTime->xAxis, SLOT(setRange(rt4plot::Range)) );
 
     const auto syncReplot = [this](const rt4plot::Range&) {
-        RmsVsTime->replot(rt4plot::Chart::Queued);
-        tsysVsTime->replot(rt4plot::Chart::Queued);
-        intVsTime->replot(rt4plot::Chart::Queued);
+        if(syncReplotPending_)return;
+        syncReplotPending_=true;
+        QTimer::singleShot(0,this,[this]{
+            syncReplotPending_=false;
+            for(auto* plot:{RmsVsTime,tsysVsTime,intVsTime})plot->replot(rt4plot::Chart::Queued);
+        });
     };
 
     const auto rangeChangedSignal =
@@ -477,41 +492,150 @@ void Rms_sec_widget::showIVLR()
 replotGraphs();
 }
 
+void Rms_sec_widget::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    fillWithData();
+}
+void Rms_sec_widget::hideEvent(QHideEvent* event)
+{
+    stopIntegration();
+    if(popupWindowOpened)closePopupWindowSlot();
+    QWidget::hideEvent(event);
+}
 void Rms_sec_widget::fillWithData()
 {
-    // -- gdy nie załadowano danych --
-    if (dataTable->empty())
-        return;
-    const auto unit = QString::fromStdString(dataTable->intensityUnit());
-    RmsVsTime->yAxis->setLabel(unit.isEmpty() ? tr("RMS (undeclared)") : tr("RMS (%1)").arg(unit));
-    intVsTime->yAxis->setLabel(unit.isEmpty() ? tr("Integral (undeclared × km/s)") :
-        tr("Integral (%1 km/s)").arg(unit));
-    spectrumOnPopupWindow->yAxis->setLabel(unit.isEmpty() ? tr("Amplitude (undeclared)") :
-        tr("Amplitude (%1)").arg(unit));
-    /* BUGFIX */
-    // -- czyścimy zaznaczenia --
-    clearGraphSelections();
-    indexOfTheSpectrum = 0;
-    if (popupWindow->isVisible())
-        popupWindow->setVisible(false);
-    if(native_==&localView_) localView_.publish(*dataTable);
-    const auto size=dataTable->size();
-    const int channels=static_cast<int>(dataTable->commonChannelCount());
-    RmsIntStart->setMaximum(channels);
-    RmsIntEnd->setMaximum(channels);
-    recalculateIntegrationSlot();
-    for(int pol=0;pol<4;++pol)
-        RmsVsTime->graph(pol)->setStableSource(size,[this,pol](std::size_t i){
+    QElapsedTimer prep;prep.start();
+    const auto finished=qScopeGuard([&]{setProperty("dashboardPreparationMs",prep.nsecsElapsed()/1e6);});
+    if(dataTable->empty()||!isVisible())return;
+    const auto revision=dataTable->dataRevision();
+    const bool fresh=!preparedRevision_||preparedRevision_->dataset!=revision.dataset;
+    const bool rmsChanged=fresh||preparedRevision_->rms!=revision.rms;
+    if(fresh){
+        clearGraphSelections();indexOfTheSpectrum=0;
+        if(popupWindowOpened)closePopupWindowSlot();
+        if(native_==&localView_)localView_.publish(*dataTable);
+        const auto unit=QString::fromStdString(dataTable->intensityUnit());
+        RmsVsTime->yAxis->setLabel(unit.isEmpty()?tr("RMS (undeclared)"):tr("RMS (%1)").arg(unit));
+        integralLabel_=unit.isEmpty()?tr("Integral (undeclared × km/s)"):tr("Integral (%1 km/s)").arg(unit);
+        spectrumOnPopupWindow->yAxis->setLabel(unit.isEmpty()?tr("Amplitude (undeclared)"):tr("Amplitude (%1)").arg(unit));
+        const auto channels=static_cast<int>(dataTable->commonChannelCount());
+        RmsIntStart->setMaximum(channels);RmsIntEnd->setMaximum(channels);
+        RmsIntStart->setMinimum(1);RmsIntEnd->setMinimum(1);
+        tsysVsTime->graph(0)->setStableSource(dataTable->size(),[this](std::size_t i){
+            if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
+            const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.systemTemperature};});
+        fitY(tsysVsTime);tsysVsTime->replot();
+    }
+    if(rmsChanged){
+        for(int pol=0;pol<4;++pol)RmsVsTime->graph(pol)->setStableSource(dataTable->size(),[this,pol](std::size_t i){
             if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
             const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.rms[pol]};});
-    tsysVsTime->graph(0)->setStableSource(size,[this](std::size_t i){
-        if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
-        const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.systemTemperature};});
-    // - skalowanie wykresów -
-    autoscaleGraph(RmsVsTime);
-    autoscaleGraph(tsysVsTime);
-    autoscaleTimeAxes();
-    replotGraphs();
+        fitY(RmsVsTime);RmsVsTime->replot();
+    }
+    if(fresh)autoscaleTimeAxes();
+    preparedRevision_=revision;
+    startIntegration();
+}
+void Rms_sec_widget::fitY(rt4plot::Chart* plot)
+{
+    // Same finite/constant-range and 5% margin rules as autoscaleGraph,
+    // without resetting the synchronized X camera on data publication.
+    double lo=INFINITY,hi=-INFINITY;
+    for(auto* graph:plot->graphs())if(graph->visible())for(auto pt:*graph->data()){
+        if(std::isfinite(pt.key)&&std::isfinite(pt.value)){lo=std::min(lo,pt.value);hi=std::max(hi,pt.value);}
+    }
+    if(!std::isfinite(lo)||!std::isfinite(hi))return;
+    if(lo==hi){double d=std::max(.5,std::abs(lo)*.05);lo-=d;hi+=d;}
+    const double margin=(hi-lo)*.05;
+    plot->yAxis->setRange(lo-margin,hi+margin);
+}
+void Rms_sec_widget::updateIntegrationMetrics()
+{
+    const auto m=dataTable->integrationMetrics();
+    setProperty("integrationComputations",QVariant::fromValue<qulonglong>(m.completed));
+    setProperty("integrationFluxComputations",QVariant::fromValue<qulonglong>(m.fluxComputations));
+    setProperty("integrationNoiseComputations",QVariant::fromValue<qulonglong>(m.noiseComputations));
+    setProperty("integrationComputeMs",m.lastMs);
+    setProperty("integrationFluxMs",m.fluxMs);
+    setProperty("integrationNoiseMs",m.noiseMs);
+    setProperty("integrationGridMs",m.gridMs);
+    setProperty("integrationBusy",integrationBusy());
+}
+void Rms_sec_widget::stopIntegration()
+{
+    if(integrationTimer_.isActive()){
+        integrationTimer_.stop();
+        // Harvest already-computed results for reuse without displaying a
+        // hidden plot. A still-running job is cancelled and joined.
+        try{dataTable->cachedIntegration(requestedFirst_,requestedLast_);}catch(...){}
+        dataTable->cancelIntegration();
+    }
+    setProperty("integrationBusy",false);
+    exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
+}
+void Rms_sec_widget::integrationError(const QString& reason)
+{
+    integrationTimer_.stop();integrationFailed_=true;displayedIntegration_.reset();
+    for(int pol=0;pol<4;++pol)intVsTime->graph(pol)->data()->clear();
+    intVsTime->yAxis->setLabel(tr("Integral unavailable (grids/bounds)"));
+    intVsTime->setToolTip(reason);intVsTime->replot();
+    exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
+    updateIntegrationMetrics();qWarning()<<reason;
+}
+void Rms_sec_widget::startIntegration(bool retry)
+{
+    setProperty("integrationComputeMs",0.);setProperty("dashboardPublicationMs",0.);
+    setProperty("integrationFluxMs",0.);setProperty("integrationNoiseMs",0.);setProperty("integrationGridMs",0.);
+    if(dataTable->empty()||!isVisible())return;
+    const auto revision=dataTable->dataRevision();
+    const int first=RmsIntStart->value(),last=RmsIntEnd->value();
+    if(displayedIntegration_&&displayedIntegration_->revision==revision&&displayedIntegration_->first==first&&displayedIntegration_->last==last)return;
+    if(requestedRevision_&&*requestedRevision_==revision&&requestedFirst_==first&&requestedLast_==last&&(integrationBusy()||(integrationFailed_&&!retry)))return;
+    stopIntegration();requestedRevision_=revision;requestedFirst_=first;requestedLast_=last;integrationFailed_=false;
+    try{
+        dataTable->requestIntegration(first,last);
+        if(auto result=dataTable->pollIntegration(first,last)){publishIntegration(std::move(result));return;}
+        // Never label stale previously computed values with new bounds.
+        // If only noise changed the old flux is still scientifically valid.
+        if(!displayedIntegration_||displayedIntegration_->revision.dataset!=revision.dataset||displayedIntegration_->revision.flux!=revision.flux||displayedIntegration_->first!=first||displayedIntegration_->last!=last){
+            displayedIntegration_.reset();for(int pol=0;pol<4;++pol)intVsTime->graph(pol)->data()->clear();
+            intVsTime->yAxis->setLabel(tr("Integral (computing…)"));intVsTime->replot();
+        }
+        exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
+        integrationTimer_.start();updateIntegrationMetrics();
+    }catch(const std::exception& e){integrationError(QString::fromUtf8(e.what()));}
+}
+void Rms_sec_widget::pollIntegration()
+{
+    if(!isVisible()||!requestedRevision_||requestedFirst_!=RmsIntStart->value()||requestedLast_!=RmsIntEnd->value()){
+        stopIntegration();return;
+    }
+    if(*requestedRevision_!=dataTable->dataRevision()){stopIntegration();fillWithData();return;}
+    try{
+        if(auto result=dataTable->pollIntegration(requestedFirst_,requestedLast_))publishIntegration(std::move(result));
+        else if(!dataTable->integrationPending(requestedFirst_,requestedLast_)){stopIntegration();startIntegration();}
+    }
+    catch(const std::exception& e){integrationError(QString::fromUtf8(e.what()));}
+}
+void Rms_sec_widget::publishIntegration(std::shared_ptr<const IntegrationResult> result)
+{
+    QElapsedTimer publication;publication.start();const auto done=qScopeGuard([&]{setProperty("dashboardPublicationMs",publication.nsecsElapsed()/1e6);});
+    integrationTimer_.stop();
+    if(!isVisible()||result->revision!=dataTable->dataRevision()||result->first!=RmsIntStart->value()||result->last!=RmsIntEnd->value()){updateIntegrationMetrics();return;}
+    const bool fluxChanged=!displayedIntegration_||displayedIntegration_->flux!=result->flux;
+    displayedIntegration_=std::move(result);
+    if(fluxChanged){
+        intVsTime->yAxis->setLabel(integralLabel_);
+        intVsTime->setToolTip({});
+        const auto values=displayedIntegration_->flux;
+        for(int pol=0;pol<4;++pol)intVsTime->graph(pol)->setStableSource((*values)[pol].size(),[this,values,pol](std::size_t i){
+            if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
+            return rt4plot::Point{dataTable->observation(i).mjd,(*values)[pol][i]};});
+        fitY(intVsTime);intVsTime->replot();
+    }
+    exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
+    updateIntegrationMetrics();
 }
 
 void Rms_sec_widget::replotGraphs()
@@ -534,23 +658,6 @@ plot->rescaleAxes();
     double diffrence_y = max_y - min_y;
 plot->xAxis->setRange(min_x - (0.05 * diffrence_x), max_x + (0.05 * diffrence_x));
 plot->yAxis->setRange(min_y - (0.05 * diffrence_y), max_y + (0.05 * diffrence_y));
-}
-
-spectral_container::PolarizationSeries Rms_sec_widget::getIntegrateFromDataTable()
-{
-    int min = getChannel(RmsIntStart);
-    int max = getChannel(RmsIntEnd);
-    if(min < 1)
-    {
-        min = 1;
-        RmsIntStart->setValue(1);
-    }
-    if (max > (int) dataTable->commonChannelCount())
-    {
-        max = (int) dataTable->commonChannelCount();
-        RmsIntEnd->setValue( (int) dataTable->commonChannelCount());
-    }
-    return dataTable->getIntegrate(min,max);
 }
 
 int Rms_sec_widget::getChannel(QSpinBox * pole)
@@ -824,7 +931,9 @@ void Rms_sec_widget::exportTintVsTimeSlot()
     const auto destination = chooseExportPath(this, dataTable->getIntegrationFileName(min, max));
     if (!destination) return;
     try {
-        dataTable->integrate4Pols(min, max, dataTable->includesIsoTime(), *destination);
+        if(displayedIntegration_&&displayedIntegration_->revision==dataTable->dataRevision()&&displayedIntegration_->first==min&&displayedIntegration_->last==max)
+            dataTable->exportIntegration(*displayedIntegration_,dataTable->includesIsoTime(),*destination);
+        else dataTable->integrate4Pols(min,max,dataTable->includesIsoTime(),*destination);
     } catch (const std::exception& error) {
         CustomMessageBox message("Integration error", QString::fromUtf8(error.what()), this);
         message.exec();
@@ -862,26 +971,7 @@ exportTintVsTimeSlot();
 
 void Rms_sec_widget::recalculateIntegrationSlot()
 {
-    spectral_container::PolarizationSeries calki;
-    try {
-        calki = getIntegrateFromDataTable();
-    } catch (const std::exception& error) {
-        for (int pol = 0; pol < 4; ++pol)
-            intVsTime->graph(pol)->data()->clear();
-        intVsTime->yAxis->setLabel(tr("Integral unavailable (grids/bounds)"));
-        intVsTime->replot();
-        qWarning() << error.what();
-        return;
-    }
-    const auto unit=QString::fromStdString(dataTable->intensityUnit());
-    intVsTime->yAxis->setLabel(unit.isEmpty() ? tr("Integral (undeclared × km/s)") : tr("Integral (%1 km/s)").arg(unit));
-    auto integrals=std::make_shared<const spectral_container::PolarizationSeries>(std::move(calki));
-    for(int pol=0;pol<4;++pol)
-        intVsTime->graph(pol)->setStableSource((*integrals)[pol].size(),[this,integrals,pol](std::size_t i){
-            if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
-            return rt4plot::Point{dataTable->observation(i).mjd,(*integrals)[pol][i]};});
-autoscaleGraph(intVsTime);
-    intVsTime->replot();
+    startIntegration(true);
 }
 
 void Rms_sec_widget::setSelectionOnRms()
