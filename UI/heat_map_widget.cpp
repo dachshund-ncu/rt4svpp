@@ -794,7 +794,8 @@ void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool 
 void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData)
 {
     if (refreshData) {
-        const auto count=dataTable->size(), generation=nativeView_.generation();
+        const auto count=dataTable->size();
+        const auto generation=nativeView_.generation();
         const auto polarization=selectedPolarization();
         const bool normalized=normalizationB;
         // One nearest-native index per shared grid, not a flux/time copy.
