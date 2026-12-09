@@ -33,3 +33,7 @@ mkdir "$results/updates"
     "${RT4SVPP_MAKE:-make}" -j2 check
   fi
 )
+
+# All platform package jobs compile the developer renderer target and run
+# small exact software/selection tests. No sustained or GPU stress workload.
+bash packaging/test-renderer.sh "$results/renderer"

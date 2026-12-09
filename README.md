@@ -338,7 +338,7 @@ rt4sv++ sample_data/lista
 RT4SV++ requires:
 
 - A C++17-compatible compiler (GCC or Clang)
-- Qt 6 Core, GUI, Widgets, Print Support, SVG, and Network with TLS support
+- Qt 6 Core, GUI, Widgets, Print Support, SVG, Network with TLS support, OpenGL and OpenGLWidgets
 - qmake6
 - CCfits
 - CFITSIO
@@ -365,7 +365,7 @@ sudo apt install \
   ca-certificates
 ```
 
-Package availability may vary depending on the distribution version and enabled repositories.
+On Ubuntu 22.04 also install `libqt6opengl6-dev` explicitly (particularly when using `--no-install-recommends`). Ubuntu 24.04 and 26.04 include the Qt OpenGL and OpenGLWidgets development modules in `qt6-base-dev`. Package availability may vary depending on the distribution version and enabled repositories.
 
 ### Fedora
 

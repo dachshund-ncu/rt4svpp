@@ -82,6 +82,33 @@ def main():
             if not resolve(rpath, binary).is_relative_to(contents):
                 subprocess.run(["install_name_tool", "-delete_rpath", rpath, binary], check=True)
 
+    # The recursive closure above checks every bundled Mach-O. Additionally
+    # require both renderer modules as real, resolvable executable imports,
+    # rather than merely checking framework names in the staging directory.
+    executable = executable_dir / "rt4sv++"
+    rpaths = re.findall(r"cmd LC_RPATH\s+cmdsize \d+\s+path (.*?) \(offset",
+                        output("otool", "-l", executable))
+    direct = [line.strip().split(" (compatibility version ", 1)[0]
+              for line in output("otool", "-L", executable).splitlines()[1:]]
+
+    def bundled_target(dependency):
+        if dependency.startswith("@rpath/"):
+            suffix = dependency[len("@rpath/"):]
+            candidates = [(resolve(rpath, executable) / suffix).resolve() for rpath in rpaths]
+        else:
+            candidates = [resolve(dependency, executable)]
+        return next((path for path in candidates if path.is_file() and path.is_relative_to(contents)), None)
+
+    for dependency in direct:
+        if not is_system(dependency) and not bundled_target(dependency):
+            raise RuntimeError(f"Invalid deployed executable load path {dependency}")
+    for module in ("QtOpenGL", "QtOpenGLWidgets"):
+        matching = [dep for dep in direct if f"/{module}.framework/" in dep or
+                    re.search(rf"/libQt6{module}(?:\.\d+)*\.dylib$", dep)]
+        if not matching or not all(bundled_target(dep) for dep in matching):
+            raise RuntimeError(f"Missing deployed renderer module {module}")
+        print(f"Verified {module}: {matching}")
+
     for plugin in ("libqcocoa.dylib", "libqsvgicon.dylib"):
         if not any(path.name == plugin for path in binaries):
             raise RuntimeError(f"The bundle is missing {plugin}")

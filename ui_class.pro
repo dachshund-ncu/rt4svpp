@@ -4,6 +4,9 @@ TARGET = rt4sv++
 
 TEMPLATE = app
 
+# G.1P: compile the new renderer, without constructing it in production.
+include(UI/plot/renderer.pri)
+
 version_file = $$PWD/VERSION.txt
 !exists($$version_file): error(Missing $$version_file)
 raw_version = $$cat($$version_file, blob)
@@ -133,6 +136,9 @@ CONFIG += release
 CONFIG -= debug
 QMAKE_CXXFLAGS_RELEASE += -O3
 unix:!macx {
+    # Until G.2 the renderer is dormant. Keep the Qt module dependencies
+    # through LTO/as-needed so package closure is tested now, not at migration.
+    QMAKE_LFLAGS_RELEASE += -Wl,--no-as-needed
     QMAKE_LFLAGS_RELEASE += -flto
     QMAKE_CXXFLAGS_RELEASE += -flto
 }

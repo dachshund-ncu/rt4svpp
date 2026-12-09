@@ -6,6 +6,14 @@ RT4SVPP_VERSION=$(bash packaging/read-version.sh)
 export RT4SVPP_VERSION
 export CXX=g++
 export PYTHONUTF8=1
+# The two public OpenGL modules are part of the UCRT64 qt6-base package.
+pacman -Q mingw-w64-ucrt-x86_64-qt6-base
+for module in OpenGL OpenGLWidgets; do
+  test -f "$MINGW_PREFIX/bin/Qt6$module.dll"
+  test -f "$MINGW_PREFIX/lib/libQt6$module.dll.a"
+done
+test -f "$MINGW_PREFIX/include/qt6/QtOpenGL/QOpenGLVersionFunctionsFactory"
+test -f "$MINGW_PREFIX/include/qt6/QtOpenGLWidgets/QOpenGLWidget"
 work="$PWD/build/windows"
 mkdir -p "$work"
 archive="$work/CCfits-2.7.tar.gz"

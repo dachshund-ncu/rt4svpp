@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="$ROOT/dist"
+OUT="${RT4SVPP_OUT:-$ROOT/dist}"
 
 usage() {
   cat <<'HELP'
@@ -14,7 +14,7 @@ Usage:
   ./packaging/build.sh fedora 45
   ./packaging/build.sh all
 
-Outputs: dist/*.deb and dist/*.rpm
+Outputs: dist/*.deb and dist/*.rpm (override directory with RT4SVPP_OUT)
 HELP
 }
 
@@ -45,6 +45,7 @@ command -v podman >/dev/null || { echo 'Install Podman first: sudo dnf install p
 [[ -f "$ROOT/packaging/container-build.sh" ]] || { echo 'Missing packaging/container-build.sh' >&2; exit 1; }
 
 mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
 IMAGE="$DISTRO:$RELEASE"
 echo "==> Building RT4SV++ $VERSION on $IMAGE"
 

@@ -7,11 +7,17 @@ RT4SVPP_VERSION=$(bash "$(dirname "$0")/read-version.sh")
 
 if [[ "$RT4SVPP_DISTRO" == ubuntu ]]; then
   export DEBIAN_FRONTEND=noninteractive
+  # Jammy splits the OpenGL development linker files into a Recommended
+  # package; Noble and Resolute include them in qt6-base-dev.
+  qt_gl_dev=()
+  if [[ "$RT4SVPP_RELEASE" == 22.04 ]]; then
+    qt_gl_dev+=(libqt6opengl6-dev)
+  fi
   apt-get update
   apt-get install -y --no-install-recommends \
     build-essential gfortran make tar file pkg-config \
     qt6-base-dev qt6-base-dev-tools qmake6 libqt6svg6-dev \
-    libccfits-dev libcfitsio-dev dpkg-dev libgl-dev
+    libccfits-dev libcfitsio-dev dpkg-dev libgl-dev "${qt_gl_dev[@]}"
 elif [[ "$RT4SVPP_DISTRO" == fedora ]]; then
   dnf install -y \
     gcc-c++ gcc-gfortran make tar gzip file findutils pkgconf-pkg-config \
@@ -42,6 +48,11 @@ RT4SVPP_VERSION=$(RT4SVPP_VERSION="$RT4SVPP_VERSION" bash packaging/read-version
 
 printf '\n==> Qt version: '
 qmake6 -query QT_VERSION
+# qmake below is the authoritative module discovery check. Some older
+# Qt distributions do not ship pkg-config metadata for every module.
+if pkg-config --exists Qt6OpenGL Qt6OpenGLWidgets; then
+  pkg-config --modversion Qt6OpenGL Qt6OpenGLWidgets
+fi
 qmake6 ui_class.pro 'CONFIG+=release'
 make -j"${RT4SVPP_JOBS:-2}"
 reported_version=$(./rt4sv++ --version)
@@ -63,6 +74,11 @@ install -Dm644 LICENSE.md "$STAGE/usr/share/doc/rt4svpp/copyright"
 install -Dm644 packaging/GPL-3.0.txt "$STAGE/usr/share/doc/rt4svpp/GPL-3.0.txt"
 install -Dm644 images/lucide/LICENSE "$STAGE/usr/share/doc/rt4svpp/Lucide.txt"
 test -x "$BIN" || { echo "Not installed: $BIN" >&2; exit 1; }
+# A dormant renderer must still exercise real deployment dependencies.
+needed=$(readelf -d "$BIN")
+for module in OpenGL OpenGLWidgets; do
+  grep -F "Shared library: [libQt6$module.so.6]" <<< "$needed"
+done
 
 APP_NAME='RT4SV++'
 SUMMARY='Inspect and analyze radio telescope spectra'

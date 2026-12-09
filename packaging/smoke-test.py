@@ -19,7 +19,7 @@ def main():
 
     env = os.environ.copy()
     for key in tuple(env):
-        if key.startswith(("QT_", "DYLD_", "LD_")):
+        if key.startswith(("QT_", "DYLD_", "LD_")) or key in ("DISPLAY", "WAYLAND_DISPLAY"):
             env.pop(key)
     if args.clean_runtime:
         env["PATH"] = (
@@ -72,6 +72,11 @@ def main():
             raise RuntimeError("Invalid bounds did not reject the whole batch")
 
         print(f"Checking GUI startup with the {args.gui_platform} platform plugin", flush=True)
+        # Headless commands above deliberately had no display or Qt platform
+        # override. Restore display addresses only for the requested GUI test.
+        for key in ("DISPLAY", "WAYLAND_DISPLAY"):
+            if key in os.environ:
+                env[key] = os.environ[key]
         env["QT_QPA_PLATFORM"] = args.gui_platform
         env["QT_DEBUG_PLUGINS"] = "1"
         with (root / "gui.log").open("w+b") as log:

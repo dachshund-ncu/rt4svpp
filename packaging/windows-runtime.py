@@ -14,11 +14,17 @@ def main():
     pending = [path for path in stage.rglob("*") if path.suffix.lower() in {".exe", ".dll"}]
     packaged = {path.name.lower() for path in pending if path.parent == stage}
     owners = set()
+    required = {"qt6opengl.dll", "qt6openglwidgets.dll"}
     for binary in pending:
         imports = subprocess.check_output(["objdump", "-p", binary], text=True)
         if "file format pei-x86-64" not in imports:
             raise RuntimeError(f"Expected an x86-64 PE binary: {binary}")
-        for name in re.findall(r"DLL Name: (\S+)", imports, re.IGNORECASE):
+        import_names = re.findall(r"DLL Name: (\S+)", imports, re.IGNORECASE)
+        if binary == stage / "rt4sv++.exe":
+            absent = required - {name.lower() for name in import_names}
+            if absent:
+                raise RuntimeError(f"Executable lacks renderer imports: {sorted(absent)}")
+        for name in import_names:
             name = name.lower()
             if name == "msys-2.0.dll":
                 raise RuntimeError(f"MSYS runtime dependency in {binary}")
@@ -38,6 +44,11 @@ def main():
                 ["pacman", "-Qqo", "/ucrt64/" + search.relative_to(prefix).as_posix()],
                 text=True,
             ).strip())
+
+    absent = required - {path.name.lower() for path in stage.glob("*.dll")}
+    if absent:
+        raise RuntimeError(f"Portable package lacks renderer DLLs: {sorted(absent)}")
+    print("Verified Qt OpenGL and OpenGLWidgets PE imports and runtime closure")
 
     manifest = stage / "licenses" / "MSYS2-packages.txt"
     with manifest.open("w", encoding="utf-8") as output:

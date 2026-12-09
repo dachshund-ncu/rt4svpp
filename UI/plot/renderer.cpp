@@ -1,0 +1,603 @@
+#include "renderer.h"
+#include "data/velocity_grid.h"
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QRubberBand>
+#include <QKeyEvent>
+#include <QOpenGLWidget>
+#include <QPointer>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions_3_3_Core>
+#include <QOpenGLVersionFunctionsFactory>
+#include <QOpenGLShaderProgram>
+#include <QSurfaceFormat>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QWheelEvent>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <list>
+#include <set>
+#include <map>
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+#include <cstring>
+
+namespace rt4plot {
+namespace {
+constexpr int chunk=2048,slotWidth=chunk+1,pageRows=128;
+constexpr std::size_t slotBytes=slotWidth*sizeof(float),pageBytes=slotBytes*pageRows;
+using GL=QOpenGLFunctions_3_3_Core;
+double elapsed(const QElapsedTimer&t){return t.nsecsElapsed()/1e6;}
+bool usableFloat(double x){return std::isfinite(x)&&std::abs(x)<=1e30&&(x==0||std::abs(x)>=1e-30);}
+struct Encoding {
+    double origin=0,span=1,maxAbs=0,minAbs=std::numeric_limits<double>::infinity(),error=0;
+    bool valid=true;
+};
+struct Entry {
+    GLuint texture=0;int slot=0;Id used=0;bool pinned=false;
+    Encoding encoding;
+    std::weak_ptr<const RevisionBook> book;
+    std::list<ResourceKey>::iterator lru;
+};
+struct Page {
+    GLuint name=0;std::array<bool,pageRows> used{};int count=0;
+};
+struct BookStamp{std::weak_ptr<const RevisionBook> book;Id payload=0;};
+struct SurfaceAccount {
+    std::size_t framebuffer=0,geometry=0,overlay=0,raster=0;
+    std::size_t total()const{return framebuffer+geometry+overlay+raster;}
+};
+struct Group {
+    unsigned refs=0;
+    std::map<GLuint,Page> pages;
+    std::set<GLuint> freePages;
+    std::vector<Entry*> pins;
+    std::unordered_map<Id,BookStamp> books;
+    std::unordered_map<ResourceKey,Entry,KeyHash> entries;
+    std::list<ResourceKey> lru;
+    GLsync fence=nullptr;bool synchronized=true;
+    QPointer<QOpenGLContext> lastContext;
+};
+struct MapInstance {float x0,x1,y0,y1;float slot,grid,first,divisor;};
+struct MapRun {int x0,x1,e,grid;};
+struct LineInstance {float sampleSlot,axisSlot,count,divisor;float shift,scale,pad1,pad2;float r,g,b,a;};
+struct GridRun {int y0,y1,part;};
+struct Mapping {std::vector<MapRun> runs;std::vector<int> columns;std::vector<std::vector<GridRun>> ranges;int grids=0;};
+struct Pending:std::exception{};
+struct Unavailable:std::runtime_error{using std::runtime_error::runtime_error;};
+const char* mapVert=R"GLSL(#version 330 core
+layout(location=0) in vec4 bounds;
+layout(location=1) in vec4 info;
+uniform vec2 extent;
+flat out ivec3 address;
+flat out float divisor;
+void main() {
+  vec2 uv=vec2(gl_VertexID&1,(gl_VertexID>>1)&1);
+  vec2 p=mix(bounds.xz,bounds.yw,uv);
+  gl_Position=vec4(2.0*p.x/extent.x-1.0,1.0-2.0*p.y/extent.y,0,1);
+  address=ivec3(info.xyz); divisor=info.w;
+})GLSL";
+const char* mapFrag=R"GLSL(#version 330 core
+uniform sampler2D samples;
+uniform isampler2D gridMap;
+uniform sampler2D palette;
+uniform float height, bottom, lo, hi;
+uniform bool logarithmic;
+flat in ivec3 address;
+flat in float divisor;
+out vec4 color;
+void main() {
+    int py=int(height)-1-int(gl_FragCoord.y-bottom);
+    int c=texelFetch(gridMap,ivec2(py,address.y),0).r-address.z;
+    if(c<0||c>=2048)discard;
+    float value=texelFetch(samples,ivec2(c,address.x),0).r/divisor;
+    if(isnan(value)||isinf(value))discard;
+    float ratio=logarithmic ? log(clamp(value,lo,hi)/lo)/log(hi/lo) : (value-lo)/(hi-lo);
+    int i=int(clamp(ratio,0.0,1.0)*349.0);
+    color=texelFetch(palette,ivec2(i,0),0);
+})GLSL";
+const char* lineVert=R"GLSL(#version 330 core
+uniform sampler2D samples, axisData;
+layout(location=0) in vec4 address;
+layout(location=1) in vec4 transform;
+layout(location=2) in vec4 ink;
+uniform float yLower,ySpan;
+flat out vec4 lineColor;
+void main(){
+  int a=gl_VertexID/2, b=a+1, i=a+(gl_VertexID&1);
+  lineColor=ink;
+  if(b>=int(address.z)){gl_Position=vec4(2,2,0,1);return;}
+  float va=texelFetch(samples,ivec2(a,int(address.x)),0).r/address.w;
+  float vb=texelFetch(samples,ivec2(b,int(address.x)),0).r/address.w;
+  if(isnan(va)||isnan(vb)||isinf(va)||isinf(vb)){gl_Position=vec4(2,2,0,1);return;}
+  float x=transform.x+transform.y*texelFetch(axisData,ivec2(i,int(address.y)),0).r;
+  float y=((gl_VertexID&1)==0?va:vb);
+  gl_Position=vec4(2*x-1,2*(y-yLower)/ySpan-1,0,1);
+})GLSL";
+const char* lineFrag=R"GLSL(#version 330 core
+flat in vec4 lineColor;
+out vec4 color;
+void main(){color=lineColor;}
+)GLSL";
+}
+
+void Budgets::validate()const{
+    if(cache<pageBytes||staging<slotBytes||slice<slotBytes||overall<cache||overall-cache<staging||!std::isfinite(sliceMs)||sliceMs<0)
+        throw std::invalid_argument("Invalid renderer budgets: cache + staging must fit overall");
+}
+struct ResourceManager::Impl {
+    explicit Impl(Budgets b):budget(b),thread(QThread::currentThread()){b.validate();}
+    Budgets budget;
+    QThread* thread;
+    ResourceCounters stats;
+    double uploadMs=0;
+    std::unordered_map<QOpenGLContextGroup*,Group> groups;
+    std::unordered_map<Id,SurfaceAccount> surfaces;
+    void requireThread()const{if(QThread::currentThread()!=thread)throw std::logic_error("Renderer manager thread violation");}
+    void peak(){stats.peakOwnedBytes=std::max(stats.peakOwnedBytes,stats.cacheBytes+stats.surfaceBytes+stats.stagingBytes);}
+    bool revisionsChanged(const Group&g)const{
+        for(const auto& item:g.books){auto b=item.second.book.lock();if(!b||b->payload!=item.second.payload)return true;}return false;
+    }
+    void recount(){
+        stats.groups=groups.size();stats.staleEntries=0;
+        for(auto& item:groups)if(revisionsChanged(item.second))for(auto& e:item.second.entries){
+            auto b=e.second.book.lock();if(!b||!current(e.first,*b))++stats.staleEntries;}
+    }
+    void account(const SurfaceAccount&old,const SurfaceAccount&next){
+        stats.surfaceBytes=stats.surfaceBytes-old.total()+next.total();
+        stats.framebufferBytes=stats.framebufferBytes-old.framebuffer+next.framebuffer;
+        stats.geometryBytes=stats.geometryBytes-old.geometry+next.geometry;
+        stats.overlayBytes=stats.overlayBytes-old.overlay+next.overlay;
+        stats.softwareRasterBytes=stats.softwareRasterBytes-old.raster+next.raster;
+    }
+    bool surface(Id id,SurfaceAccount next){
+        auto old=surfaces[id];
+        if(next.total()>budget.overall||stats.cacheBytes+stats.surfaceBytes-old.total()+next.total()+stats.stagingBytes>budget.overall)return false;
+        surfaces[id]=next;account(old,next);peak();return true;
+    }
+    void releaseSurface(Id id){auto it=surfaces.find(id);if(it!=surfaces.end()){account(it->second,{});surfaces.erase(it);}}
+    void stage(std::size_t bytes){
+        if(bytes>budget.staging||stats.cacheBytes+stats.surfaceBytes+bytes>budget.overall)throw Unavailable("CPU staging budget");
+        stats.stagingBytes=bytes;stats.peakStagingBytes=std::max(stats.peakStagingBytes,bytes);peak();
+    }
+    void synchronize(GL&gl,Group&g){
+        // Serialized GUI submission; server-side wait orders the previous
+        // shared-context batch. No client wait/finish in interactive frames.
+        if(g.fence){if(g.lastContext!=QOpenGLContext::currentContext())gl.glWaitSync(g.fence,0,GL_TIMEOUT_IGNORED);gl.glDeleteSync(g.fence);g.fence=nullptr;}
+    }
+    void finish(GL&gl,Group&g){
+        for(auto*e:g.pins)e->pinned=false;
+        stats.pinned-=g.pins.size();g.pins.clear();
+        g.fence=gl.glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);if(!g.fence)g.synchronized=false;g.lastContext=QOpenGLContext::currentContext();
+        gl.glFlush();stats.stagingBytes=0;recount();
+    }
+    void clearGroup(GL&gl,Group&g){
+        synchronize(gl,g);for(auto&item:g.pages)gl.glDeleteTextures(1,&item.second.name);
+        stats.cacheBytes-=g.pages.size()*pageBytes;stats.entries-=g.entries.size();stats.pinned-=g.pins.size();
+        g.pages.clear();g.freePages.clear();g.entries.clear();g.lru.clear();g.pins.clear();g.books.clear();recount();
+    }
+    Group& attach(QOpenGLContextGroup* key){requireThread();auto&g=groups[key];++g.refs;recount();return g;}
+    void detach(GL&gl,QOpenGLContextGroup*key){
+        auto it=groups.find(key);if(it==groups.end())return;
+        if(--it->second.refs==0){clearGroup(gl,it->second);groups.erase(it);}recount();
+    }
+    void abandon(QOpenGLContextGroup*key){
+        auto it=groups.find(key);if(it==groups.end())return;
+        if(--it->second.refs==0){stats.cacheBytes-=it->second.pages.size()*pageBytes;stats.entries-=it->second.entries.size();stats.pinned-=it->second.pins.size();groups.erase(it);}recount();
+    }
+    void releaseSlot(Group&g,GLuint texture,int slot){
+        auto& page=g.pages.at(texture);page.used[slot]=false;--page.count;g.freePages.insert(texture);
+    }
+    void occupySlot(Group&g,GLuint texture,int slot){
+        auto& page=g.pages.at(texture);page.used[slot]=true;++page.count;if(page.count==pageRows)g.freePages.erase(texture);
+    }
+    void erase(Group&g,decltype(g.entries)::iterator it,bool retired){
+        Q_ASSERT(!it->second.pinned);releaseSlot(g,it->second.texture,it->second.slot);
+        if(retired)++stats.retired;else ++stats.evictions;
+        g.lru.erase(it->second.lru);g.entries.erase(it);--stats.entries;
+    }
+    void sweep(GL&gl,Group&g){
+        // Common camera/style updates do not inspect all cached payloads.
+        if(!revisionsChanged(g))return;
+        for(auto it=g.entries.begin();it!=g.entries.end();){auto b=it->second.book.lock();if(!b||!current(it->first,*b)){auto old=it++;erase(g,old,true);}else ++it;}
+        for(auto it=g.pages.begin();it!=g.pages.end();){if(!it->second.count){gl.glDeleteTextures(1,&it->second.name);stats.cacheBytes-=pageBytes;g.freePages.erase(it->first);it=g.pages.erase(it);}else ++it;}
+        for(auto it=g.books.begin();it!=g.books.end();){auto b=it->second.book.lock();if(!b)it=g.books.erase(it);else{it->second.payload=b->payload;++it;}}
+    }
+    std::pair<GLuint,int> slot(GL&gl,Group&g){
+        if(!g.freePages.empty()){
+            auto name=*g.freePages.begin();auto&page=g.pages.at(name);
+            for(int i=0;i<pageRows;++i)if(!page.used[i]){occupySlot(g,name,i);return {name,i};}
+        }
+        if(stats.cacheBytes+pageBytes<=budget.cache&&stats.cacheBytes+pageBytes+stats.surfaceBytes+stats.stagingBytes<=budget.overall){
+            Page p;gl.glGenTextures(1,&p.name);gl.glBindTexture(GL_TEXTURE_2D,p.name);
+            gl.glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);gl.glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            gl.glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,slotWidth,pageRows,0,GL_RED,GL_FLOAT,nullptr);
+            if(!p.name||gl.glGetError()!=GL_NO_ERROR){if(p.name)gl.glDeleteTextures(1,&p.name);throw Unavailable("GPU page allocation failed");}
+            p.used[0]=true;p.count=1;
+            try{g.pages.emplace(p.name,p);g.freePages.insert(p.name);}catch(...){g.pages.erase(p.name);g.freePages.erase(p.name);gl.glDeleteTextures(1,&p.name);throw;}
+            stats.cacheBytes+=pageBytes;peak();return {p.name,0};
+        }
+        auto old=g.entries.end();for(const auto& k:g.lru){auto it=g.entries.find(k);if(!it->second.pinned){old=it;break;}}
+        if(old==g.entries.end())throw Unavailable("Cache budget / pinned working set");
+        auto t=old->second.texture;int i=old->second.slot;erase(g,old,false);occupySlot(g,t,i);return {t,i};
+    }
+    void pin(Group&g,Entry&e,Id frame){
+        if(!e.pinned){g.pins.push_back(&e);e.pinned=true;++stats.pinned;}
+        if(e.used!=frame){e.used=frame;g.lru.splice(g.lru.end(),g.lru,e.lru);}
+    }
+    const Entry& get(GL&gl,Group&g,const DatasetView&d,std::size_t e,Polarization pol,std::size_t part,ResourceKind kind,std::size_t&uploaded,Id frame){
+        ResourceKey key=kind==ResourceKind::Sample?d.sampleKey(e,pol,part):d.axisKey(e,part);
+        if(auto it=g.entries.find(key);it!=g.entries.end()){++stats.hits;pin(g,it->second,frame);return it->second;}
+        ++stats.misses;
+        if(uploaded+slotBytes>budget.slice||(uploaded&&budget.sliceMs>0&&uploadMs>=budget.sliceMs))throw Pending{};
+        QElapsedTimer upload;upload.start();
+        const auto&o=d.record(e);auto first=part*chunk;auto n=std::min<std::size_t>(slotWidth,o.channels.size()-first);
+        std::array<float,slotWidth> values{};Encoding encoding;
+        if(kind==ResourceKind::Axis){
+            encoding.origin=o.velocityKmPerSecond[first];encoding.span=o.velocityKmPerSecond[first+n-1]-encoding.origin;if(encoding.span==0)encoding.span=1;if(!std::isfinite(encoding.span))throw Unavailable("Axis span requires exact software");
+            for(std::size_t i=0;i<n;++i){double x=(o.velocityKmPerSecond[first+i]-encoding.origin)/encoding.span;values[i]=float(x);encoding.error=std::max(encoding.error,std::abs(x-double(values[i])));}
+        } else {
+            o.flux[pol].visit([&](const auto&row){for(std::size_t i=0;i<n;++i){double x=row[first+i];if(!std::isfinite(x)){values[i]=std::numeric_limits<float>::quiet_NaN();continue;}
+                if(!usableFloat(x))encoding.valid=false;
+                values[i]=float(x);encoding.maxAbs=std::max(encoding.maxAbs,std::abs(x));if(x!=0)encoding.minAbs=std::min(encoding.minAbs,std::abs(x));
+                encoding.error=std::max(encoding.error,std::abs(x-double(values[i])));}});
+            if(!encoding.valid)throw Unavailable("Sample precision requires exact software");
+        }
+        auto [tex,index]=slot(gl,g);
+        gl.glBindTexture(GL_TEXTURE_2D,tex);
+        gl.glTexSubImage2D(GL_TEXTURE_2D,0,0,index,int(n),1,GL_RED,GL_FLOAT,values.data());
+        if(gl.glGetError()!=GL_NO_ERROR){releaseSlot(g,tex,index);throw Unavailable("GPU upload failed");}
+        auto book=d.revisions();decltype(g.entries)::iterator storedIt;
+        try{
+            g.books[book->owner]={book,book->payload};
+            g.lru.push_back(key);
+            try{Entry entry{tex,index,0,false,encoding,book,std::prev(g.lru.end())};storedIt=g.entries.emplace(key,entry).first;}
+            catch(...){g.lru.pop_back();throw;}
+        }catch(...){releaseSlot(g,tex,index);throw;}
+        auto& stored=storedIt->second;++stats.entries;pin(g,stored,frame);
+        uploaded+=slotBytes;uploadMs+=elapsed(upload);
+        if(kind==ResourceKind::Sample){++stats.sampleUploads;stats.sampleBytes+=n*sizeof(float);}else{++stats.axisUploads;stats.axisBytes+=n*sizeof(float);}
+        return stored;
+    }
+};
+ResourceManager::ResourceManager(Budgets b):impl_(std::make_unique<Impl>(b)){}
+ResourceManager::~ResourceManager(){Q_ASSERT(impl_->groups.empty()&&impl_->surfaces.empty());}
+const Budgets& ResourceManager::budgets()const{impl_->requireThread();return impl_->budget;}
+ResourceCounters ResourceManager::counters()const{impl_->requireThread();impl_->recount();return impl_->stats;}
+void ResourceManager::setBudgets(Budgets b){b.validate();if(!impl_->groups.empty()||!impl_->surfaces.empty())throw std::logic_error("Change renderer budget before creating surfaces");impl_->budget=b;}
+void configureGraphics(bool vsync,bool share){QSurfaceFormat f;f.setRenderableType(QSurfaceFormat::OpenGL);f.setVersion(3,3);f.setProfile(QSurfaceFormat::CoreProfile);f.setSamples(0);f.setDepthBufferSize(0);f.setStencilBufferSize(0);f.setSwapInterval(vsync?1:0);QSurfaceFormat::setDefaultFormat(f);if(share)QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);}
+
+struct RenderHost::Impl {
+    RenderHost& host;Scene& scene;ResourceManager& manager;BackendChoice choice;Id id=nextIdentity();
+    QWidget* child=nullptr;QVBoxLayout* layout=nullptr;StatisticsCache statistics;
+    FrameMetrics last;Capabilities caps;Viewport vp;AxisLayout axes;std::function<Viewport(QSize,double)> viewportLayout;
+    QElapsedTimer request;double initMs=0,swapMs=-1;std::uint64_t swaps=0;
+    std::vector<GpuTiming> timings;bool scheduled=false,drag=false;
+    QPointF previous,boxStart;bool selecting=false;QRubberBand* rubber=nullptr;
+    Impl(RenderHost&h,Scene&s,ResourceManager&m,BackendChoice b):host(h),scene(s),manager(m),choice(b){}
+    void start(){scheduled=false;if(scene.source){
+        scene.interaction.refresh(*scene.source,scene.pol,scene.normalized);
+        for(auto& trace:scene.traces)if(!trace.generation){trace.generation=scene.source->generation();trace.owner=scene.source->revisions()->owner;}
+        }else scene.interaction.reset();last={};last.frame=nextIdentity();QElapsedTimer t;t.start();vp=viewportLayout?viewportLayout(child->size(),child->devicePixelRatioF()):Viewport::layout(child->size(),child->devicePixelRatioF(),scene.axes);axes=prepareAxes(scene,vp,child->font());last.layoutMs=elapsed(t);}
+    void finish(){last.changedMs=request.isValid()?elapsed(request):last.cpuMs;last.complete=!last.pending;if(host.frameCompleted)host.frameCompleted(last);}
+};
+class SoftwareCanvas final:public QWidget{
+    RenderHost& h_;
+public:
+    explicit SoftwareCanvas(RenderHost&h):QWidget(&h),h_(h){setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);}
+    ~SoftwareCanvas()override{h_.impl_->manager.impl_->releaseSurface(h_.impl_->id);}
+protected:
+    void paintEvent(QPaintEvent*)override{
+        auto&i=*h_.impl_;i.start();QElapsedTimer t;t.start();
+        auto range=i.statistics.get(i.scene,i.last);QPainter p(this);auto&cache=*i.manager.impl_;
+        const auto fb=std::size_t(i.vp.framebuffer().width())*i.vp.framebuffer().height()*4;
+        const auto raster=i.scene.map?std::size_t(i.vp.physicalPlot.width())*i.vp.physicalPlot.height()*4:0;
+        const auto staging=std::min<std::size_t>(cache.budget.staging,8*MiB)+std::size_t(i.vp.physicalPlot.width())*32+std::size_t(i.vp.physicalPlot.height())*8;
+        if(cache.surface(i.id,{fb,0,0,raster})){
+            try{cache.stage(std::min(staging,cache.budget.staging));paintSoftware(p,i.scene,i.vp,range,cache.budget.staging/2,&i.axes);cache.stats.stagingBytes=0;}
+            catch(const std::exception&e){p.fillRect(rect(),i.scene.background);p.setPen(i.scene.foreground);p.drawText(rect(),Qt::AlignCenter,QString::fromLatin1(e.what()));i.last.reason=e.what();i.last.usable=false;cache.stats.stagingBytes=0;}
+        }else{p.fillRect(rect(),i.scene.background);p.setPen(i.scene.foreground);p.drawText(rect(),Qt::AlignCenter,"Software surface budget exceeded");i.last.reason="software surface budget exceeded";i.last.usable=false;}
+        p.end();
+        i.last.cpuMs=elapsed(t)-i.last.statsMs;if(i.last.reason.isEmpty())i.last.reason=i.caps.reason.isEmpty()?"software":i.caps.reason;i.finish();
+    }
+};
+
+class GLCanvas final:public QOpenGLWidget{
+    RenderHost& h_;
+    GL* gl_=nullptr;QOpenGLContextGroup* group_=nullptr;
+    GLuint vao_=0,instance_=0,mapping_=0,palette_=0,activeQuery_=0;
+    std::unique_ptr<QOpenGLShaderProgram> map_,line_;
+    bool attached_=false,ready_=false;
+    struct Query {GLuint name;Id frame;};
+    std::vector<Query> queries_;
+    QMetaObject::Connection destroyConnection_;
+    SurfaceAccount surface_;
+    QImage pendingRaster_;
+    struct RasterKey{Id generation=0,display=0,owner=0;Camera camera;Range color;QSize size;double dpr=1;std::optional<QRectF> legacyRect;Polarization pol=StokesI;Palette palette=Palette::Jet;bool normalized=false,log=false;};
+    RasterKey pendingKey_;
+    QSize mappingSize_;
+    int paletteIndex_=-1;
+    auto& state(){return *h_.impl_;}
+    auto& cache(){return *state().manager.impl_;}
+    void cleanup(){
+        if(!attached_&&!gl_)return;
+        disconnect(destroyConnection_);makeCurrent();
+        if(gl_&&context()&&QOpenGLContext::currentContext()==context()&&context()->isValid()){
+            for(auto q:queries_)gl_->glDeleteQueries(1,&q.name);
+            map_.reset();line_.reset();
+            if(vao_)gl_->glDeleteVertexArrays(1,&vao_);
+            if(instance_)gl_->glDeleteBuffers(1,&instance_);
+            GLuint t[]={mapping_,palette_};gl_->glDeleteTextures(2,t);
+            if(attached_)cache().detach(*gl_,group_);
+            doneCurrent();
+        }else{if(attached_)cache().abandon(group_);map_.reset();line_.reset();}
+        cache().releaseSurface(state().id);surface_={};pendingRaster_={};queries_.clear();vao_=instance_=mapping_=palette_=0;mappingSize_={};paletteIndex_=-1;group_=nullptr;attached_=ready_=false;gl_=nullptr;
+    }
+    void fail(QString reason){state().caps.reason=reason;ready_=false;QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self,reason]{if(self&&self->h_.canvas()==self)self->h_.forceSoftware(reason);});}
+    bool program(std::unique_ptr<QOpenGLShaderProgram>&p,const char*v,const char*f){
+        p=std::make_unique<QOpenGLShaderProgram>();
+        return p->addShaderFromSourceCode(QOpenGLShader::Vertex,h_.forceShaderFailure?"invalid shader":v)&&p->addShaderFromSourceCode(QOpenGLShader::Fragment,f)&&p->link();
+    }
+    void bindTexture(GLenum unit,GLuint name){gl_->glActiveTexture(unit);gl_->glBindTexture(GL_TEXTURE_2D,name);}
+    void checkError(const char* label){if(gl_->glGetError()!=GL_NO_ERROR)throw Unavailable(label);}
+    bool safeColor(const Encoding&e,double divisor,Range r,bool log){
+        if(!usableFloat(divisor)||divisor==0||!usableFloat(r.lower)||!usableFloat(r.upper)||!usableFloat(r.span()))return false;
+        const double a=e.maxAbs/std::abs(divisor);
+        if(a>1e30)return false;
+        if(e.minAbs<std::numeric_limits<double>::infinity()&&e.minAbs/std::abs(divisor)<1e-30)return false;
+        // Conservative float error bound in lookup bins. A narrow range on
+        // a large offset or huge log ratio goes through the exact CPU path.
+        if(log){if(r.lower<=0||r.upper/r.lower>1e30)return false;return 349.*4e-6/std::log(r.upper/r.lower)<.4;}
+        return 349.*(e.error/std::abs(divisor)+4e-6*(a+std::abs(r.lower)+std::abs(r.upper)))/r.span()<.4;
+    }
+    std::size_t framebufferBytes(const Viewport&v){return std::size_t(v.framebuffer().width())*v.framebuffer().height()*4*2;} // Qt FBO + backing/composition allowance
+    void reserveSurface(std::size_t framebuffer,std::size_t geometry=0,std::size_t overlay=0){
+        auto account=surface_;
+        account.framebuffer=std::max(framebuffer,account.framebuffer);account.geometry=std::max(geometry,account.geometry);account.overlay=std::max(overlay,account.overlay);
+        if(!cache().surface(state().id,account))throw Unavailable("Overall framebuffer/geometry budget");
+        surface_=account;
+    }
+    void clearPending(){pendingRaster_={};surface_.raster=0;cache().surface(state().id,surface_);}
+    bool matches(const RasterKey&a,const RasterKey&b){return a.generation==b.generation&&a.display==b.display&&a.owner==b.owner&&a.camera.x.range==b.camera.x.range&&a.camera.y.range==b.camera.y.range&&a.camera.x.logarithmic==b.camera.x.logarithmic&&a.camera.y.logarithmic==b.camera.y.logarithmic&&a.color==b.color&&a.size==b.size&&a.dpr==b.dpr&&a.legacyRect==b.legacyRect&&a.pol==b.pol&&a.palette==b.palette&&a.normalized==b.normalized&&a.log==b.log;}
+    void paintFallback(QPainter&p,const Scene&s,const Viewport&v,Range range){
+        if(!s.map){clearPending();cache().stage(std::min(cache().budget.staging,MiB));paintSoftware(p,s,v,range,cache().budget.staging/4,&state().axes);cache().stats.stagingBytes=0;return;}
+        if(!s.source){clearPending();paintSoftware(p,s,v,range,cache().budget.staging/4,&state().axes);return;}
+        RasterKey key{s.source->generation(),s.source->displayRevision(),s.source->revisions()->owner,s.camera,range,v.physicalPlot.size(),v.dpr,v.legacyQcpRect,s.pol,s.palette,s.normalized,s.logColor};
+        if(!matches(key,pendingKey_)||pendingRaster_.isNull()){
+            clearPending();auto account=surface_;account.raster=std::size_t(v.physicalPlot.width())*v.physicalPlot.height()*4;
+            if(!cache().surface(state().id,account))throw Unavailable("Software fallback requires independent surface");
+            surface_=account;cache().stage(cache().budget.staging/2);
+            pendingRaster_=softwareMap(s,v,range,cache().budget.staging/4);cache().stats.stagingBytes=0;
+            if(!v.physicalPlot.isEmpty()&&pendingRaster_.isNull())throw std::bad_alloc();
+            pendingKey_=key;
+        }
+        p.fillRect(QRectF(QPointF(),QSizeF(v.logical)),s.background);p.drawImage(v.logicalPlot(),pendingRaster_);paintAxesAndOverlay(p,s,v,range,&state().axes);
+        if(!state().last.pending)clearPending();
+    }
+    void pollQueries(){
+        for(auto it=queries_.begin();it!=queries_.end();){GLint available=0;gl_->glGetQueryObjectiv(it->name,GL_QUERY_RESULT_AVAILABLE,&available);if(!available){++it;continue;}
+            GLuint64 ns=0;gl_->glGetQueryObjectui64v(it->name,GL_QUERY_RESULT,&ns);
+            if(state().timings.size()<4096)state().timings.push_back({it->frame,ns/1e6});
+            gl_->glDeleteQueries(1,&it->name);it=queries_.erase(it);}
+    }
+    void beginTimer(){if(queries_.size()<16){gl_->glGenQueries(1,&activeQuery_);if(activeQuery_)gl_->glBeginQuery(GL_TIME_ELAPSED,activeQuery_);}}
+    void drawMap(const Scene&s,const Viewport&v,Range range,Group&g,std::size_t&uploaded){
+        auto&d=*s.source;const int w=v.physicalPlot.width(),height=v.physicalPlot.height();if(!w||!height)return;
+        if(height>state().caps.maxTexture)throw Unavailable("Viewport lookup exceeds GL texture limit");
+        Mapping m;std::unordered_map<std::size_t,int> ids;std::vector<int> gridEpochs;
+        const auto baseBytes=std::size_t(w)*(sizeof(MapRun)+sizeof(int)+64)+slotBytes;
+        cache().stage(baseBytes);m.runs.reserve(w);gridEpochs.reserve(w);
+        for(int x=0;x<w;){
+            int e=d.epochAt(v.physicalCenter(s.camera,x,0).x()),end=x+1;
+            while(end<w&&d.epochAt(v.physicalCenter(s.camera,end,0).x())==e)++end;
+            if(e>=0){auto[it,added]=ids.emplace(d.axisId(e),m.grids);
+                if(added){++m.grids;gridEpochs.push_back(e);}
+                m.runs.push_back({x,end,e,it->second});}
+            x=end;
+        }
+        if(m.grids>state().caps.maxTexture)throw Unavailable("Too many distinct viewport grids");
+        const std::size_t columnCount=std::size_t(m.grids)*height;
+        const std::size_t mapBytes=columnCount*sizeof(int);
+        std::size_t rangeBytes=std::size_t(m.grids)*sizeof(std::vector<GridRun>);
+        cache().stage(baseBytes+mapBytes+rangeBytes);m.columns.resize(columnCount);m.ranges.resize(m.grids);
+        for(int index=0;index<m.grids;++index){
+            const auto&axis=d.record(gridEpochs[index]).velocityKmPerSecond;VelocityGrid grid(axis);
+            auto start=std::size_t(index)*height;
+            for(int y=0;y<height;++y)m.columns[start+y]=grid.nearest(v.physicalCenter(s.camera,0,y).y());
+            auto& ranges=m.ranges[index];
+            const auto capacity=std::min<std::size_t>(height,(axis.size()+chunk-1)/chunk);
+            rangeBytes+=capacity*sizeof(GridRun);cache().stage(baseBytes+mapBytes+rangeBytes);ranges.reserve(capacity);
+            for(int y=0;y<height;){int c=m.columns[start+y],part=c<0?-1:c/chunk,end=y+1;
+                while(end<height&&(m.columns[start+end]<0?-1:m.columns[start+end]/chunk)==part)++end;
+                if(part>=0)ranges.push_back({y,end,part});
+                y=end;}
+        }
+        std::map<GLuint,std::vector<MapInstance>> batches;
+        std::size_t instances=0;
+        // Count needed resources before uploading, to avoid pathological
+        // repeated partial preloads of a working set that cannot fit.
+        for(auto r:m.runs){const auto&o=d.record(r.e);double divisor=s.normalized?o.normalization[s.pol]:1.;
+            if(!std::isfinite(divisor)||!divisor)continue;
+            instances+=m.ranges[r.grid].size();}
+        if(instances*slotBytes>cache().budget.cache||((instances+pageRows-1)/pageRows)*pageBytes>cache().budget.cache)throw Unavailable("Visible sample working set exceeds cache");
+        std::size_t scratch=std::size_t(m.columns.size())*sizeof(int)+instances*sizeof(MapInstance)*2+paletteTable(s.palette).size()*4;
+        cache().stage(baseBytes+mapBytes+rangeBytes+instances*sizeof(MapInstance)*2);
+        reserveSurface(framebufferBytes(v),scratch-paletteTable(s.palette).size()*4,paletteTable(s.palette).size()*4);
+        for(auto r:m.runs){const auto&o=d.record(r.e);double divisor=s.normalized?o.normalization[s.pol]:1.;
+            if(!std::isfinite(divisor)||!divisor)continue;
+            for(auto span:m.ranges[r.grid]){
+                const auto& entry=cache().get(*gl_,g,d,r.e,s.pol,span.part,ResourceKind::Sample,uploaded,state().last.frame);
+                if(!safeColor(entry.encoding,divisor,range,s.logColor))throw Unavailable("Color precision requires exact software");
+                batches[entry.texture].push_back({float(r.x0),float(r.x1),float(span.y0),float(span.y1),float(entry.slot),float(r.grid),float(span.part*chunk),float(divisor)});
+            }
+        }
+        if(m.grids==0)return;
+        bindTexture(GL_TEXTURE1,mapping_);gl_->glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);gl_->glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        gl_->glTexImage2D(GL_TEXTURE_2D,0,GL_R32I,height,m.grids,0,GL_RED_INTEGER,GL_INT,m.columns.data());mappingSize_={height,m.grids};
+        cache().stats.otherBytes+=m.columns.size()*sizeof(int);
+        bindTexture(GL_TEXTURE2,palette_);if(paletteIndex_!=int(s.palette)){
+            std::array<unsigned char,350*4> bytes{};auto&table=paletteTable(s.palette);for(int i=0;i<350;++i){bytes[4*i]=qRed(table[i]);bytes[4*i+1]=qGreen(table[i]);bytes[4*i+2]=qBlue(table[i]);bytes[4*i+3]=255;}
+            gl_->glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);gl_->glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            gl_->glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,350,1,0,GL_RGBA,GL_UNSIGNED_BYTE,bytes.data());paletteIndex_=int(s.palette);cache().stats.otherBytes+=bytes.size();
+        }
+        auto bottom=v.framebuffer().height()-v.physicalPlot.y()-height;
+        map_->bind();map_->setUniformValue("extent",QVector2D(w,height));map_->setUniformValue("height",float(height));map_->setUniformValue("bottom",float(bottom));
+        map_->setUniformValue("lo",float(range.lower));map_->setUniformValue("hi",float(range.upper));map_->setUniformValue("logarithmic",s.logColor);
+        map_->setUniformValue("samples",0);map_->setUniformValue("gridMap",1);map_->setUniformValue("palette",2);
+        gl_->glBindVertexArray(vao_);gl_->glBindBuffer(GL_ARRAY_BUFFER,instance_);
+        gl_->glEnableVertexAttribArray(0);gl_->glEnableVertexAttribArray(1);
+        gl_->glVertexAttribPointer(0,4,GL_FLOAT,GL_FALSE,sizeof(MapInstance),nullptr);gl_->glVertexAttribPointer(1,4,GL_FLOAT,GL_FALSE,sizeof(MapInstance),reinterpret_cast<void*>(4*sizeof(float)));
+        gl_->glVertexAttribDivisor(0,1);gl_->glVertexAttribDivisor(1,1);
+        beginTimer();for(auto&[tex,items]:batches){bindTexture(GL_TEXTURE0,tex);auto bytes=items.size()*sizeof(MapInstance);gl_->glBufferData(GL_ARRAY_BUFFER,bytes,items.data(),GL_STREAM_DRAW);cache().stats.otherBytes+=bytes;gl_->glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,int(items.size()));}
+        gl_->glDisableVertexAttribArray(0);gl_->glDisableVertexAttribArray(1);map_->release();checkError("Native map draw failed");
+    }
+    void drawLines(const Scene&s,const Viewport&v,Group&g,std::size_t&uploaded){
+        if(s.camera.x.logarithmic||s.camera.y.logarithmic)throw Unavailable("Log coordinate lines use exact software");
+        const auto&d=*s.source;auto xr=s.camera.x.range,yr=s.camera.y.range;
+        if(!usableFloat(yr.lower)||!usableFloat(yr.span()))throw Unavailable("Line amplitude precision requires software");
+        std::map<std::pair<GLuint,GLuint>,std::vector<LineInstance>> draws;std::size_t count=0;
+        for(auto t:s.traces){if(!t.validFor(d))continue;auto&o=d.record(t.epoch);VelocityGrid grid(o.velocityKmPerSecond);auto bounds=grid.overlap(xr.lower,xr.upper);
+            if(bounds.first==bounds.second)continue;
+            auto c=grid.channel(bounds.first),e=grid.channel(bounds.second-1);auto first=std::min(c,e);auto last=std::max(c,e);if(first) --first;if(last+1<o.channels.size())++last;count+=last/chunk-first/chunk+1;
+        }
+        if(count*slotBytes>cache().budget.cache)throw Unavailable("Line working set exceeds cache");
+        cache().stage(slotBytes+count*sizeof(LineInstance)*2);reserveSurface(framebufferBytes(v),count*sizeof(LineInstance)*2);
+        for(auto t:s.traces){if(!t.validFor(d))continue;auto&o=d.record(t.epoch);double divisor=s.normalized?o.normalization[t.pol]:1.;
+            if(!std::isfinite(divisor)||!divisor)continue;
+            if(!usableFloat(divisor))throw Unavailable("Line normalization precision");
+            VelocityGrid grid(o.velocityKmPerSecond);auto bounds=grid.overlap(xr.lower,xr.upper);if(bounds.first==bounds.second)continue;
+            auto c=grid.channel(bounds.first),e=grid.channel(bounds.second-1);auto first=std::min(c,e),last=std::max(c,e);if(first)--first;if(last+1<o.channels.size())++last;
+            for(auto part=first/chunk;part<=last/chunk;++part){
+                auto n=std::min<std::size_t>(slotWidth,o.channels.size()-part*chunk);if(n<2)continue;
+                const auto& axis=cache().get(*gl_,g,d,t.epoch,t.pol,part,ResourceKind::Axis,uploaded,state().last.frame);
+                const auto& row=cache().get(*gl_,g,d,t.epoch,t.pol,part,ResourceKind::Sample,uploaded,state().last.frame);
+                double shift=(axis.encoding.origin-xr.lower)/xr.span(),scale=axis.encoding.span/xr.span();
+                double xe=(std::abs(shift)+std::abs(scale))*4e-7+axis.encoding.error*std::abs(scale);
+                double ye=(row.encoding.error/std::abs(divisor)+4e-7*(row.encoding.maxAbs/std::abs(divisor)+std::abs(yr.lower)))/yr.span();
+                if(!std::isfinite(xe)||!std::isfinite(ye)||xe*v.physicalPlot.width()>.25||ye*v.physicalPlot.height()>.25||!usableFloat(row.encoding.maxAbs/std::abs(divisor)))throw Unavailable("Line projection requires double software");
+                draws[{row.texture,axis.texture}].push_back({float(row.slot),float(axis.slot),float(n),float(divisor),float(shift),float(scale),0,0,float(t.color.redF()),float(t.color.greenF()),float(t.color.blueF()),float(t.color.alphaF())});
+            }
+        }
+        line_->bind();line_->setUniformValue("samples",0);line_->setUniformValue("axisData",1);line_->setUniformValue("yLower",float(yr.lower));line_->setUniformValue("ySpan",float(yr.span()));gl_->glBindVertexArray(vao_);
+        gl_->glBindBuffer(GL_ARRAY_BUFFER,instance_);
+        for(int attr=0;attr<3;++attr){gl_->glEnableVertexAttribArray(attr);gl_->glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,sizeof(LineInstance),reinterpret_cast<void*>(std::size_t(attr)*4*sizeof(float)));gl_->glVertexAttribDivisor(attr,1);}
+        beginTimer();for(auto&[pair,items]:draws){bindTexture(GL_TEXTURE0,pair.first);bindTexture(GL_TEXTURE1,pair.second);
+            auto bytes=items.size()*sizeof(LineInstance);gl_->glBufferData(GL_ARRAY_BUFFER,bytes,items.data(),GL_STREAM_DRAW);cache().stats.otherBytes+=bytes;
+            gl_->glDrawArraysInstanced(GL_LINES,0,chunk*2,int(items.size()));}
+        for(int attr=0;attr<3;++attr)gl_->glDisableVertexAttribArray(attr);
+        line_->release();checkError("Native line draw failed");
+    }
+public:
+    explicit GLCanvas(RenderHost&h):QOpenGLWidget(&h),h_(h){setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);}
+    ~GLCanvas()override{cleanup();}
+    void collectObsolete(){
+        if(!ready_||!context()||!isValid())return;
+        makeCurrent();
+        if(QOpenGLContext::currentContext()==context()){auto&g=cache().groups.at(group_);cache().synchronize(*gl_,g);cache().sweep(*gl_,g);cache().finish(*gl_,g);doneCurrent();}
+    }
+protected:
+    void initializeGL()override{
+        QElapsedTimer t;t.start();auto&i=state();auto*c=context();i.caps={};
+        gl_=QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(c);
+        if(!gl_||c->isOpenGLES()||!gl_->initializeOpenGLFunctions()){fail("OpenGL 3.3 core unavailable");return;}
+        auto str=[&](GLenum key){return QString::fromLatin1(reinterpret_cast<const char*>(gl_->glGetString(key)));};
+        auto f=c->format();i.caps.major=f.majorVersion();i.caps.minor=f.minorVersion();i.caps.swapInterval=f.swapInterval();i.caps.vendor=str(GL_VENDOR);i.caps.renderer=str(GL_RENDERER);i.caps.version=str(GL_VERSION);i.caps.glsl=str(GL_SHADING_LANGUAGE_VERSION);
+        gl_->glGetIntegerv(GL_MAX_TEXTURE_SIZE,&i.caps.maxTexture);gl_->glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&i.caps.maxArrayLayers);
+        if(i.caps.maxTexture<slotWidth){fail("Texture limit insufficient");return;}
+        i.caps.supported=true;i.caps.timerQueries=true;
+        if(!program(map_,mapVert,mapFrag)||!program(line_,lineVert,lineFrag)){i.initMs=elapsed(t);fail("Shader compilation/link failed");return;}
+        group_=c->shareGroup();cache().attach(group_);attached_=true;
+        gl_->glGenVertexArrays(1,&vao_);gl_->glGenBuffers(1,&instance_);gl_->glGenTextures(1,&mapping_);gl_->glGenTextures(1,&palette_);
+        if(!vao_||!instance_||!mapping_||!palette_){fail("GL object creation failure");return;}
+        destroyConnection_=connect(c,&QOpenGLContext::aboutToBeDestroyed,this,[this]{cleanup();});
+        ready_=true;i.initMs=elapsed(t);
+    }
+    void paintGL()override{
+        auto&i=state();i.start();QElapsedTimer cpu;cpu.start();Range range=i.statistics.get(i.scene,i.last);
+        if(!ready_){QPainter p(this);try{paintSoftware(p,i.scene,i.vp,range,cache().budget.staging/4,&i.axes);}catch(...){i.last.usable=false;}p.end();i.last.pending=true;i.last.reason=i.caps.reason;i.last.cpuMs=elapsed(cpu)-i.last.statsMs;i.finish();return;}
+        auto&g=cache().groups.at(group_);
+        if(!g.synchronized){i.last.pending=true;i.last.usable=false;i.last.reason="GL synchronization failed";fail(i.last.reason);i.finish();return;}
+        cache().synchronize(*gl_,g);cache().sweep(*gl_,g);pollQueries();
+        std::size_t uploaded=0;cache().uploadMs=0;
+        activeQuery_=0;
+        auto&v=i.vp;auto&s=i.scene;
+        gl_->glBindFramebuffer(GL_FRAMEBUFFER,defaultFramebufferObject());gl_->glViewport(0,0,v.framebuffer().width(),v.framebuffer().height());gl_->glDisable(GL_SCISSOR_TEST);gl_->glDisable(GL_BLEND);gl_->glDisable(GL_DEPTH_TEST);gl_->glClearColor(s.background.redF(),s.background.greenF(),s.background.blueF(),1);gl_->glClear(GL_COLOR_BUFFER_BIT);
+        try{
+            if(h_.forceAllocationFailure)throw Unavailable("Forced GPU allocation failure");
+            reserveSurface(framebufferBytes(v));
+            auto r=v.physicalPlot;gl_->glViewport(r.x(),v.framebuffer().height()-r.y()-r.height(),r.width(),r.height());gl_->glEnable(GL_SCISSOR_TEST);gl_->glScissor(r.x(),v.framebuffer().height()-r.y()-r.height(),r.width(),r.height());
+            if(s.source&&s.source->size()&&r.width()>0&&r.height()>0){gl_->glActiveTexture(GL_TEXTURE0);if(s.map)drawMap(s,v,range,g,uploaded);else drawLines(s,v,g,uploaded);}
+            i.last.gpu=true;
+        }catch(const Pending&){i.last.pending=true;i.last.reason="Incremental upload";}catch(const Unavailable&e){i.last.reason=e.what();}catch(const std::bad_alloc&){i.last.reason="CPU staging allocation failed";}
+        i.last.uploadMs=cache().uploadMs;
+        if(activeQuery_){gl_->glEndQuery(GL_TIME_ELAPSED);if(i.last.gpu)queries_.push_back({activeQuery_,i.last.frame});else gl_->glDeleteQueries(1,&activeQuery_);activeQuery_=0;}
+        gl_->glDisable(GL_SCISSOR_TEST);gl_->glBindVertexArray(0);gl_->glBindBuffer(GL_ARRAY_BUFFER,0);gl_->glActiveTexture(GL_TEXTURE0);
+        cache().finish(*gl_,g);
+        QPainter p(this);
+        if(i.last.gpu){clearPending();paintAxesAndOverlay(p,s,v,range,&state().axes);}
+        else{
+            try{paintFallback(p,s,v,range);}
+            catch(const std::exception&e){cache().stats.stagingBytes=0;clearPending();i.last.usable=false;i.last.pending=true;fail(QString::fromLatin1(e.what()));}
+        }
+        p.end();
+        i.last.cpuMs=elapsed(cpu)-i.last.statsMs;i.finish();
+        if(i.last.pending){QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self]{if(self&&self->h_.canvas()==self)self->update();});}
+    }
+};
+
+RenderHost::RenderHost(Scene&s,ResourceManager&m,BackendChoice b,QWidget*parent):QWidget(parent),impl_(std::make_unique<Impl>(*this,s,m,b)){
+    impl_->layout=new QVBoxLayout(this);impl_->layout->setContentsMargins(0,0,0,0);recreate(b);
+}
+RenderHost::~RenderHost(){delete impl_->child;impl_->child=nullptr;}
+void RenderHost::recreate(BackendChoice b){
+    auto&i=*impl_;if(i.child){i.rubber=nullptr;i.child->removeEventFilter(this);delete i.child;i.child=nullptr;}
+    i.choice=b;i.caps={};i.scheduled=false;
+    // Offscreen/minimal are deterministic CPU fallback; no private QPA calls.
+    if(b==BackendChoice::Software||QApplication::platformName()=="offscreen"||QApplication::platformName()=="minimal"){
+        i.child=new SoftwareCanvas(*this);i.caps.reason=b==BackendChoice::Software?"software requested":"No native GL surface on this QPA";
+    }else{
+        auto*gl=new GLCanvas(*this);i.child=gl;
+        connect(gl,&QOpenGLWidget::frameSwapped,this,[this]{auto&i=*impl_;++i.swaps;i.swapMs=i.request.isValid()?elapsed(i.request):-1;i.last.swapMs=i.swapMs;if(swapped)swapped();});
+        // QOpenGLWidget may never initialize if the platform creates no context.
+        QPointer<GLCanvas> ptr(gl);QTimer::singleShot(500,this,[this,ptr]{if(ptr&&impl_->child==ptr&&isVisible()&&!ptr->isValid())forceSoftware("GL context unavailable");});
+    }
+    i.rubber=new QRubberBand(QRubberBand::Rectangle,i.child);i.child->installEventFilter(this);i.layout->addWidget(i.child);i.child->show();requestFrame();
+}
+void RenderHost::forceSoftware(QString reason){auto caps=impl_->caps;recreate(BackendChoice::Software);impl_->caps=caps;impl_->caps.reason=std::move(reason);}
+void RenderHost::setViewportLayout(std::function<Viewport(QSize,double)> policy){impl_->viewportLayout=std::move(policy);requestFrame();}
+void RenderHost::requestFrame(){auto&i=*impl_;if(!i.scheduled){i.request.start();i.scheduled=true;}if(i.child&&isVisible())i.child->update();}
+const FrameMetrics&RenderHost::lastFrame()const{return impl_->last;}
+const Capabilities&RenderHost::capabilities()const{return impl_->caps;}
+const Viewport&RenderHost::viewport()const{return impl_->vp;}
+double RenderHost::initializationMs()const{return impl_->initMs;}
+double RenderHost::latestSwapMs()const{return impl_->swapMs;}
+std::uint64_t RenderHost::swapCount()const{return impl_->swaps;}
+std::vector<GpuTiming>RenderHost::takeGpuTimings(){std::vector<GpuTiming> t;t.swap(impl_->timings);return t;}
+QImage RenderHost::capture(){if(auto*g=qobject_cast<QOpenGLWidget*>(impl_->child))return g->grabFramebuffer();return impl_->child->grab().toImage();}
+QWidget*RenderHost::canvas()const{return impl_->child;}
+void RenderHost::collectObsolete(){impl_->statistics.collectObsolete(impl_->scene.source);if(auto*gl=dynamic_cast<GLCanvas*>(impl_->child))gl->collectObsolete();}
+bool RenderHost::eventFilter(QObject*o,QEvent*e){
+    auto&i=*impl_;if(o!=i.child)return QWidget::eventFilter(o,e);
+    auto&s=i.scene;const bool hasNative=s.source&&s.source->size();
+    if(e->type()==QEvent::Resize||e->type()==QEvent::Show){requestFrame();return false;}
+    if(e->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(e)->key()==Qt::Key_Escape){i.selecting=i.drag=false;i.rubber->hide();return true;}
+    if(e->type()==QEvent::Hide||e->type()==QEvent::UngrabMouse){i.selecting=i.drag=false;i.rubber->hide();}
+    auto clampCamera=[&]{if(!s.map||!hasNative)return;auto bound=[](Axis& a,Range full){if(!full.valid()||a.logarithmic)return;double width=a.range.span();if(width>=full.span()){a.range=full;return;}if(a.range.lower<full.lower)a.range={full.lower,full.lower+width};if(a.range.upper>full.upper)a.range={full.upper-width,full.upper};};bound(s.camera.x,s.source->timeRange());bound(s.camera.y,s.source->velocityRange());};
+    if(e->type()==QEvent::Wheel){auto*w=static_cast<QWheelEvent*>(e);auto p=w->position();auto r=i.vp.logicalPlot();if(r.isEmpty())return false;
+        double f=std::pow(.85,w->angleDelta().y()/120.);if(p.x()>=r.left()&&p.x()<=r.right())s.camera.x.zoom(f,(p.x()-r.left())/r.width());if(p.y()>=r.top()&&p.y()<=r.bottom())s.camera.y.zoom(f,(r.bottom()-p.y())/r.height());clampCamera();++s.cameraRevision;requestFrame();return true;}
+    if(e->type()==QEvent::MouseButtonPress){auto*m=static_cast<QMouseEvent*>(e);if(m->button()==Qt::MiddleButton&&i.vp.logicalPlot().contains(m->position())){i.drag=true;i.previous=m->position();return true;}if(m->button()==Qt::LeftButton&&i.vp.logicalPlot().contains(m->position())){i.selecting=true;i.boxStart=m->position();return true;}}
+    if(e->type()==QEvent::MouseMove){auto*m=static_cast<QMouseEvent*>(e);auto p=m->position();
+        if(i.drag){auto d=p-i.previous;s.camera.x.pan(-d.x()/i.vp.logicalPlot().width());s.camera.y.pan(d.y()/i.vp.logicalPlot().height());i.previous=p;clampCamera();++s.cameraRevision;requestFrame();return true;}
+        if(i.selecting){if((p-i.boxStart).manhattanLength()>=8){i.rubber->setGeometry(QRect(i.boxStart.toPoint(),p.toPoint()).normalized().intersected(i.vp.logicalPlot().toRect()));i.rubber->show();}return true;}
+        if(s.map&&hasNative&&i.vp.logicalPlot().contains(p)){s.interaction.move(*s.source,i.vp.coordinate(s.camera,p),s.pol,s.normalized);++s.overlayRevision;}return false;}
+    if(e->type()==QEvent::MouseButtonRelease){auto*m=static_cast<QMouseEvent*>(e);i.drag=false;if(i.selecting){i.selecting=false;i.rubber->hide();auto p=m->position();auto delta=p-i.boxStart;
+        if(std::abs(delta.x())>=10&&std::abs(delta.y())>=10){auto a=i.vp.coordinate(s.camera,i.boxStart),b=i.vp.coordinate(s.camera,p);Range xr{std::min(a.x(),b.x()),std::max(a.x(),b.x())},yr{std::min(a.y(),b.y()),std::max(a.y(),b.y())};if(xr.valid()&&yr.valid()){s.camera.x.range=xr;s.camera.y.range=yr;clampCamera();++s.cameraRevision;}}
+        else if(s.map&&hasNative&&i.vp.logicalPlot().contains(p)){s.interaction.select(*s.source,i.vp.coordinate(s.camera,p),s.pol,s.normalized);++s.overlayRevision;}
+        requestFrame();return true;}}
+    return false;
+}
+} // namespace rt4plot
