@@ -37,12 +37,15 @@ class body : public QMainWindow
     Q_OBJECT
 
     spectral_container dataTable;
+    rt4plot::ResourceManager plotResources;
 
 public:
     explicit body(
         QWidget* parent = nullptr,
         const CliOptions& options = CliOptions{}
     );
+
+    ~body() override;
 
     // NEW STUFF
     // ------------------------------
@@ -58,7 +61,7 @@ public:
     // -------------------------------
     // -- do przechowywania danych --
     // -- do widma dynamicznego --
-    heat_map_widget * dynspecWidget = new heat_map_widget(&dataTable);
+    heat_map_widget * dynspecWidget = new heat_map_widget(&dataTable, &plotResources);
     // -- do single spectrum --
     single_spec_widget * ssWidget = new single_spec_widget(&dataTable);
     // -- do RMS section --

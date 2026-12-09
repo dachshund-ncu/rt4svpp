@@ -163,7 +163,83 @@ QImage softwareMap(const Scene&s,const Viewport&v,Range color,std::size_t scratc
 AxisLayout prepareAxes(const Scene&s,const Viewport&v,const QFont&font){
     AxisLayout a;if(!s.axes&&!s.grid)return a;auto r=v.logicalPlot();QFontMetrics metrics(font);
     a.x=ticks(s.camera.x);int longest=60;for(auto t:a.x)longest=std::max(longest,metrics.horizontalAdvance(t.label)+12);
-    a.labelWidth=longest;a.x=ticks(s.camera.x,std::max(2,int(r.width()/longest)));a.y=ticks(s.camera.y,std::max(2,int(r.height()/std::max(36,metrics.height()*3))));return a;
+    a.labelWidth=longest;a.x=ticks(s.camera.x,std::max(2,int(r.width()/longest)));a.y=ticks(s.camera.y,std::max(2,int(r.height()/std::max(36,metrics.height()*3))));if(s.upperTicks)a.upper=s.upperTicks(s.camera.x.range,std::max(2,int(r.width()/longest)));return a;
+}
+void paintAxisDecorations(QPainter& p,const std::vector<AxisDecoration>& axes,QSize viewport)
+{
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing,false);
+    for (const auto& a:axes) {
+        const bool horizontal=a.side==AxisSide::Top||a.side==AxisSide::Bottom;
+        const bool start=a.side==AxisSide::Left||a.side==AxisSide::Top;
+        const double direction=start?-1:1;
+        const double origin=(horizontal?(start?a.rect.top():a.rect.bottom()):(start?a.rect.left():a.rect.right()))+direction*a.offset;
+        const double baseline=origin+(a.side==AxisSide::Top?-1:a.side==AxisSide::Right?1:0);
+        auto point=[&](double u,double v){return horizontal?QPointF(u,v):QPointF(v,u);};
+        const double from=horizontal?a.rect.left():a.rect.bottom();
+        const double to=horizontal?a.rect.left()+a.rect.width():a.rect.bottom()-a.rect.height();
+        p.setPen(a.spine);p.drawLine(point(from,baseline),point(to,baseline));
+        auto mark=[&](double pos,int in,int out){p.drawLine(point(pos,baseline+direction*out),point(pos,baseline-direction*in));};
+        p.setPen(a.majorPen);for(const auto& tick:a.major)mark(tick.value,a.majorIn,a.majorOut);
+        p.setPen(a.minorPen);for(double tick:a.minor)mark(tick,a.minorIn,a.minorOut);
+        double margin=std::max({0,a.majorOut,a.minorOut});
+        QFont tickFont=a.tickFont;
+        if(tickFont.pointSizeF()>0)tickFont.setPointSizeF(tickFont.pointSizeF()+.05);
+        p.setFont(tickFont);p.setPen(a.tickColor);QFontMetrics fm(tickFont);
+        int labelExtent=0;
+        for(const auto& tick:a.major) {
+            if(tick.label.isEmpty())continue;
+            QString base=tick.label,exponent;
+            QFont exponentFont=a.tickFont;
+            if(a.scientificPowers){
+                const int e=base.indexOf(QLatin1Char('e'),0,Qt::CaseInsensitive);
+                bool valid=false;
+                if(e>0){
+                    const int power=base.mid(e+1).toInt(&valid);
+                    if(valid){
+                        base=base.left(e);
+                        base=a.abbreviatePowers&&base=="1"?QString("10"):base+QChar(a.multiplyCross?215:183)+"10";
+                        exponent=QString::number(power);
+                    }
+                }
+            }
+            if(exponentFont.pointSize()>0)exponentFont.setPointSize(std::max(1,int(exponentFont.pointSize()*.75)));
+            else if(exponentFont.pixelSize()>0)exponentFont.setPixelSize(std::max(1,int(exponentFont.pixelSize()*.75)));
+            const auto baseBounds=fm.boundingRect(0,0,0,0,Qt::TextDontClip|Qt::AlignHCenter,base);
+            const int expWidth=exponent.isEmpty()?0:QFontMetrics(exponentFont).boundingRect(0,0,0,0,Qt::TextDontClip,exponent).width()+2;
+            const int width=baseBounds.width()+expWidth;
+            const int height=baseBounds.height();
+            const double anchor=origin+direction*(margin+a.tickPadding);
+            QRectF r;
+            if(horizontal)r={tick.value-width/2.,start?anchor-height:anchor,double(width),double(height)};
+            else r={start?anchor-width:anchor,tick.value-height/2.,double(width),double(height)};
+            if(horizontal?(r.left()<0||r.right()>viewport.width()):(r.top()<0||r.bottom()>viewport.height()))continue;
+            if(exponent.isEmpty())p.drawText(r,Qt::TextDontClip|Qt::AlignHCenter,base);
+            else {
+                p.drawText(QRectF(r.topLeft(),QSizeF(baseBounds.size())),Qt::TextDontClip,base);
+                p.setFont(exponentFont);
+                p.drawText(QRectF(r.left()+baseBounds.width()+1,r.top(),expWidth,height),Qt::TextDontClip,exponent);
+                p.setFont(tickFont);
+            }
+            labelExtent=std::max(labelExtent,horizontal?height:width);
+        }
+        if(labelExtent)margin+=a.tickPadding+labelExtent;
+        if(!a.label.isEmpty()){
+            margin+=a.labelPadding;
+            p.setFont(a.labelFont);p.setPen(a.labelColor);
+            const int height=QFontMetrics(a.labelFont).boundingRect(0,0,0,0,Qt::TextDontClip,a.label).height();
+            if(horizontal){
+                p.drawText(QRectF(a.rect.left(),start?origin-margin-height:origin+margin,a.rect.width(),height),Qt::AlignCenter,a.label);
+            }else{
+                p.save();
+                p.translate(start?origin-margin-height:origin+margin+height,start?a.rect.bottom():a.rect.bottom()-a.rect.height());
+                p.rotate(start?-90:90);
+                p.drawText(QRectF(0,0,a.rect.height(),height),Qt::AlignCenter,a.label);
+                p.restore();
+            }
+        }
+    }
+    p.restore();
 }
 void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,const AxisLayout* layout){
     AxisLayout local;if(!layout){local=prepareAxes(s,v,p.font());layout=&local;}
@@ -175,15 +251,32 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
     for(auto b:s.errors){draw({b.center.x(),b.center.y()-b.minus},{b.center.x(),b.center.y()+b.plus},b.color);for(double y:{b.center.y()-b.minus,b.center.y()+b.plus}){auto q=v.pixel(s.camera,{b.center.x(),y});p.drawLine(q-QPointF(3,0),q+QPointF(3,0));}}
     for(auto a:s.markers){auto q=v.pixel(s.camera,a.center);p.setPen(a.color);p.setBrush(a.color);p.drawEllipse(q,a.radius,a.radius);p.setBrush(Qt::NoBrush);}
     for(auto a:s.rectangles){p.setPen(a.color);p.drawRect(QRectF(v.pixel(s.camera,a.coords.topLeft()),v.pixel(s.camera,a.coords.bottomRight())).normalized());}
-    if(s.interaction.selection){auto h=*s.interaction.selection;auto q=v.pixel(s.camera,{h.mjd,h.velocity});p.setPen(QColor(255,255,255,200));p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));
+    if(s.interaction.selection){auto h=*s.interaction.selection;auto q=v.pixel(s.camera,{h.mjd,h.velocity});p.setPen(s.selectionPen);p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));
         if(s.map&&s.source&&h.epoch<s.source->size()&&h.channel<s.source->record(h.epoch).channels.size()){auto tr=s.source->timeCell(h.epoch);VelocityGrid g(s.source->record(h.epoch).velocityKmPerSecond);auto row=g.row(h.channel);p.drawRect(QRectF(v.pixel(s.camera,{tr.lower,g.edge(row)}),v.pixel(s.camera,{tr.upper,g.edge(row+1)})).normalized());}}
     p.restore();if(!s.axes)return;
+    if(layout->decorations){paintAxisDecorations(p,*layout->decorations,v.logical);return;}
     p.save();p.setPen(s.foreground);p.drawRect(rect);
-    int labelWidth=layout->labelWidth;for(const auto&t:layout->x){auto q=v.pixel(s.camera,{t.value,s.camera.y.range.lower});p.drawLine(q,q+QPointF(0,5));p.drawText(QRectF(q.x()-labelWidth/2,q.y()+6,labelWidth,19),Qt::AlignHCenter,t.label);}
+    int labelWidth=layout->labelWidth;
+    auto centeredLabel=[&](double x,double y,int width){return QRectF(std::clamp(x-width/2.,0.,std::max(0.,double(v.logical.width()-width))),y,width,19);};
+    for(const auto&t:layout->x){auto q=v.pixel(s.camera,{t.value,s.camera.y.range.lower});p.drawLine(q,q+QPointF(0,5));p.drawText(centeredLabel(q.x(),q.y()+6,labelWidth),Qt::AlignHCenter,t.label);}
     for(const auto&t:layout->y){auto q=v.pixel(s.camera,{s.camera.x.range.lower,t.value});p.drawLine(q,q-QPointF(5,0));p.drawText(QRectF(0,q.y()-9,rect.left()-7,18),Qt::AlignRight,t.label);}
     p.drawText(QRectF(rect.left(),rect.bottom()+27,rect.width(),20),Qt::AlignCenter,s.xLabel);
     p.save();p.translate(12,rect.center().y());p.rotate(-90);p.drawText(QRectF(-rect.height()/2,-10,rect.height(),20),Qt::AlignCenter,s.yLabel);p.restore();
-    if(s.map){const auto&pal=paletteTable(s.palette);QRectF bar(rect.right()+8,rect.top(),12,rect.height());for(int i=0;i<350;++i){p.fillRect(QRectF(bar.left(),bar.bottom()-(i+1)*bar.height()/350,bar.width(),bar.height()/350+1/v.dpr),QColor::fromRgb(pal[i]));}p.drawRect(bar);p.drawText(QPointF(bar.right()+3,bar.top()+10),QString::number(color.upper,'g',4));p.drawText(QPointF(bar.right()+3,bar.bottom()),QString::number(color.lower,'g',4));}
+    if(s.upperTicks){
+        for(const auto&t:layout->upper){auto q=v.pixel(s.camera,{t.value,s.camera.y.range.upper});q.setY(rect.top());p.drawLine(q,q-QPointF(0,5));p.drawText(centeredLabel(q.x(),q.y()-25,labelWidth),Qt::AlignHCenter,t.label);}
+        p.drawText(QRectF(rect.left(),rect.top()-45,rect.width(),19),Qt::AlignCenter,s.upperLabel);
+    }
+    if(s.map&&s.embeddedColorbar&&s.horizontalColorbar){
+        const auto&pal=paletteTable(s.palette);QRectF bar(rect.left(),42,rect.width(),14);
+        for(int i=0;i<350;++i)p.fillRect(QRectF(bar.left()+i*bar.width()/350,bar.top(),bar.width()/350+1/v.dpr,bar.height()),QColor::fromRgb(pal[i]));
+        p.drawRect(bar);
+        Axis ca{color,s.logColor};
+        auto colorTick=[&](double value,double x){p.drawLine(QPointF(x,bar.top()),QPointF(x,bar.top()-4));p.drawText(centeredLabel(x,bar.top()-23,100),Qt::AlignHCenter,QString::number(value,'g',6));};
+        colorTick(color.lower,bar.left());colorTick(color.upper,bar.right());
+        double previous=bar.left();
+        for(const auto&t:ticks(ca,std::max(2,int(bar.width()/100)))){double x=bar.left()+ca.fraction(t.value)*bar.width();if(x-previous<100||bar.right()-x<100)continue;colorTick(t.value,x);previous=x;}
+        p.drawText(QRectF(bar.left(),0,bar.width(),18),Qt::AlignCenter,s.colorLabel);
+    }else if(s.map&&s.embeddedColorbar){const auto&pal=paletteTable(s.palette);QRectF bar(rect.right()+8,rect.top(),12,rect.height());for(int i=0;i<350;++i){p.fillRect(QRectF(bar.left(),bar.bottom()-(i+1)*bar.height()/350,bar.width(),bar.height()/350+1/v.dpr),QColor::fromRgb(pal[i]));}p.drawRect(bar);p.drawText(QPointF(bar.right()+3,bar.top()+10),QString::number(color.upper,'g',4));p.drawText(QPointF(bar.right()+3,bar.bottom()),QString::number(color.lower,'g',4));}
     p.restore();
 }
 void paintSoftware(QPainter&p,const Scene&s,const Viewport&v,Range color,std::size_t scratch,const AxisLayout* layout){

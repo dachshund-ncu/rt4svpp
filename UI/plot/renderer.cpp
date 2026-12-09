@@ -6,6 +6,7 @@
 #include <QRubberBand>
 #include <QKeyEvent>
 #include <QOpenGLWidget>
+#include <QOpenGLPaintDevice>
 #include <QPointer>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_3_3_Core>
@@ -271,9 +272,104 @@ ResourceCounters ResourceManager::counters()const{impl_->requireThread();impl_->
 void ResourceManager::setBudgets(Budgets b){b.validate();if(!impl_->groups.empty()||!impl_->surfaces.empty())throw std::logic_error("Change renderer budget before creating surfaces");impl_->budget=b;}
 void configureGraphics(bool vsync,bool share){QSurfaceFormat f;f.setRenderableType(QSurfaceFormat::OpenGL);f.setVersion(3,3);f.setProfile(QSurfaceFormat::CoreProfile);f.setSamples(0);f.setDepthBufferSize(0);f.setStencilBufferSize(0);f.setSwapInterval(vsync?1:0);QSurfaceFormat::setDefaultFormat(f);if(share)QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);}
 
+bool ColorMapping::setRange(Range r)
+{
+    if(!r.valid() || (logarithmic_ && r.lower<=0) ||
+       r.lower<=-1e250||r.upper>=1e250||r.span()<=1e-280||r.span()>=1e250||
+       (r.lower>0&&std::isinf(r.upper/r.lower))||(r.upper<0&&std::isinf(r.lower/r.upper)))return false;
+    if(!(r==range_)){range_=r;emit changed();}
+    return true;
+}
+void ColorMapping::setPalette(Palette p){if(p!=palette_){palette_=p;emit changed();}}
+void ColorMapping::setLogarithmic(bool log)
+{
+    if(log==logarithmic_)return;
+    logarithmic_=log;
+    if(log&&range_.lower<=0)range_=range_.upper>0?Range{std::max(range_.upper*.001,1e-280),range_.upper}:Range{.1,1};
+    if(!range_.valid())range_={.1,1};
+    emit changed();
+}
+ColorScaleWidget::ColorScaleWidget(ColorMapping& mapping,QWidget* parent):QWidget(parent),mapping_(&mapping)
+{
+    setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+    connect(&mapping,&ColorMapping::changed,this,qOverload<>(&QWidget::update));
+}
+QSize ColorScaleWidget::sizeHint() const{return preferredHint_;}
+QSize ColorScaleWidget::minimumSizeHint() const{return minimumHint_;}
+void ColorScaleWidget::setLayoutHints(QSize minimum,QSize preferred)
+{
+    if(minimum==minimumHint_&&preferred==preferredHint_)return;
+    minimumHint_=minimum;preferredHint_=preferred;updateGeometry();
+}
+void ColorScaleWidget::setLayoutProvider(std::function<ColorScaleLayout(QSize,double)> p){provider_=std::move(p);update();}
+void ColorScaleWidget::setLabel(QString l){if(l!=label_){label_=std::move(l);update();}}
+void ColorScaleWidget::setColors(QColor bg,QColor fg){background_=bg;foreground_=fg;update();}
+ColorScaleLayout ColorScaleWidget::layoutForSize() const
+{
+    if(provider_)return provider_(size(),devicePixelRatioF());
+    ColorScaleLayout l;l.bar=QRect(12,std::max(0,height()-22),std::max(0,width()-24),20);
+    if(!mapping_)return l;
+    AxisDecoration a;a.side=AxisSide::Top;a.rect=l.bar;a.label=label_;a.tickFont=a.labelFont=font();
+    a.tickColor=a.labelColor=foreground_;a.majorPen=a.minorPen=QPen(foreground_,0);
+    Axis axis{mapping_->range(),mapping_->logarithmic()};
+    const auto major=ticks(axis,std::max(2,width()/90));
+    for(auto t:major)a.major.push_back({l.bar.left()+axis.fraction(t.value)*l.bar.width(),t.label});
+    if(axis.logarithmic){
+        const int lo=int(std::floor(std::log10(axis.range.lower))),hi=int(std::floor(std::log10(axis.range.upper)));
+        // Limit visual subdivisions if a vast log range is displayed.
+        if(hi-lo<=20)for(int decade=lo;decade<=hi;++decade)for(int m=2;m<10;++m){
+            const double value=m*std::pow(10.,decade);
+            if(value>axis.range.lower&&value<axis.range.upper)a.minor.push_back(l.bar.left()+axis.fraction(value)*l.bar.width());
+        }
+    }else if(major.size()>1){
+        for(std::size_t i=1;i<major.size();++i)for(int m=1;m<5;++m){
+            const double value=major[i-1].value+(major[i].value-major[i-1].value)*m/5.;
+            a.minor.push_back(l.bar.left()+axis.fraction(value)*l.bar.width());
+        }
+    }
+    l.axes.push_back(std::move(a));return l;
+}
+QRect ColorScaleWidget::barRect() const{return layoutForSize().bar;}
+void ColorScaleWidget::paintEvent(QPaintEvent*)
+{
+    QPainter p(this);p.fillRect(rect(),background_);if(!mapping_)return;
+    auto l=layoutForSize();
+    QImage palette(350,1,QImage::Format_RGB32);
+    const auto& table=paletteTable(mapping_->palette());
+    std::copy(table.begin(),table.end(),reinterpret_cast<QRgb*>(palette.scanLine(0)));
+    if(!l.bar.isEmpty())p.drawImage(l.gradientRect.value_or(l.bar),palette);
+    paintAxisDecorations(p,l.axes,size());
+}
+void ColorScaleWidget::mousePressEvent(QMouseEvent* e)
+{
+    if(mapping_&&e->button()==Qt::LeftButton){
+        auto b=barRect();if(b.width()>0){drag_=Axis{mapping_->range(),mapping_->logarithmic()};dragX_=e->position().x();dragWidth_=b.width();e->accept();return;}
+    }
+    QWidget::mousePressEvent(e);
+}
+void ColorScaleWidget::mouseMoveEvent(QMouseEvent* e)
+{
+    if(mapping_&&drag_){auto axis=*drag_;axis.pan((dragX_-e->position().x())/dragWidth_);mapping_->setRange(axis.range);e->accept();return;}
+    QWidget::mouseMoveEvent(e);
+}
+void ColorScaleWidget::mouseReleaseEvent(QMouseEvent* e){if(e->button()==Qt::LeftButton&&drag_){drag_.reset();e->accept();return;}QWidget::mouseReleaseEvent(e);}
+void ColorScaleWidget::wheelEvent(QWheelEvent* e)
+{
+    const auto b=barRect();
+    if(!mapping_||b.width()<=0||e->angleDelta().y()==0){e->ignore();return;}
+    Axis axis{mapping_->range(),mapping_->logarithmic()};
+    axis.zoom(std::pow(.85,e->angleDelta().y()/120.),(e->position().x()-b.left())/b.width());
+    mapping_->setRange(axis.range);e->accept();
+}
+
 struct RenderHost::Impl {
     RenderHost& host;Scene& scene;ResourceManager& manager;BackendChoice choice;Id id=nextIdentity();
     QWidget* child=nullptr;QVBoxLayout* layout=nullptr;StatisticsCache statistics;
+    QPointer<ColorMapping> mapping;
+    QMetaObject::Connection mappingConnection;
+    bool automaticPending=true, publishingAutomatic=false;
+    std::function<std::vector<AxisDecoration>(const Viewport&)> axisDecorations;
+    QSize minimumHint,preferredHint;
     FrameMetrics last;Capabilities caps;Viewport vp;AxisLayout axes;std::function<Viewport(QSize,double)> viewportLayout;
     QElapsedTimer request;double initMs=0,swapMs=-1;std::uint64_t swaps=0;
     std::vector<GpuTiming> timings;bool scheduled=false,drag=false;
@@ -282,7 +378,20 @@ struct RenderHost::Impl {
     void start(){scheduled=false;if(scene.source){
         scene.interaction.refresh(*scene.source,scene.pol,scene.normalized);
         for(auto& trace:scene.traces)if(!trace.generation){trace.generation=scene.source->generation();trace.owner=scene.source->revisions()->owner;}
-        }else scene.interaction.reset();last={};last.frame=nextIdentity();QElapsedTimer t;t.start();vp=viewportLayout?viewportLayout(child->size(),child->devicePixelRatioF()):Viewport::layout(child->size(),child->devicePixelRatioF(),scene.axes);axes=prepareAxes(scene,vp,child->font());last.layoutMs=elapsed(t);}
+        }else scene.interaction.reset();last={};last.frame=nextIdentity();
+        if(mapping){
+            scene.palette=mapping->palette();scene.logColor=mapping->logarithmic();
+            if(automaticPending){
+                automaticPending=false;
+                const auto range=statistics.get(scene,last);
+                publishingAutomatic=true;mapping->setRange(range);publishingAutomatic=false;
+            }
+            last.colorRange=mapping->range();
+        }else last.colorRange=statistics.get(scene,last);
+        QElapsedTimer t;t.start();vp=viewportLayout?viewportLayout(child->size(),child->devicePixelRatioF()):Viewport::layout(child->size(),child->devicePixelRatioF(),scene.axes);
+        if(axisDecorations){axes={};axes.decorations=axisDecorations(vp);}
+        else axes=prepareAxes(scene,vp,child->font());
+        last.layoutMs=elapsed(t);}
     void finish(){last.changedMs=request.isValid()?elapsed(request):last.cpuMs;last.complete=!last.pending;if(host.frameCompleted)host.frameCompleted(last);}
 };
 class SoftwareCanvas final:public QWidget{
@@ -293,7 +402,7 @@ public:
 protected:
     void paintEvent(QPaintEvent*)override{
         auto&i=*h_.impl_;i.start();QElapsedTimer t;t.start();
-        auto range=i.statistics.get(i.scene,i.last);QPainter p(this);auto&cache=*i.manager.impl_;
+        auto range=i.last.colorRange;QPainter p(this);auto&cache=*i.manager.impl_;
         const auto fb=std::size_t(i.vp.framebuffer().width())*i.vp.framebuffer().height()*4;
         const auto raster=i.scene.map?std::size_t(i.vp.physicalPlot.width())*i.vp.physicalPlot.height()*4:0;
         const auto staging=std::min<std::size_t>(cache.budget.staging,8*MiB)+std::size_t(i.vp.physicalPlot.width())*32+std::size_t(i.vp.physicalPlot.height())*8;
@@ -302,7 +411,7 @@ protected:
             catch(const std::exception&e){p.fillRect(rect(),i.scene.background);p.setPen(i.scene.foreground);p.drawText(rect(),Qt::AlignCenter,QString::fromLatin1(e.what()));i.last.reason=e.what();i.last.usable=false;cache.stats.stagingBytes=0;}
         }else{p.fillRect(rect(),i.scene.background);p.setPen(i.scene.foreground);p.drawText(rect(),Qt::AlignCenter,"Software surface budget exceeded");i.last.reason="software surface budget exceeded";i.last.usable=false;}
         p.end();
-        i.last.cpuMs=elapsed(t)-i.last.statsMs;if(i.last.reason.isEmpty())i.last.reason=i.caps.reason.isEmpty()?"software":i.caps.reason;i.finish();
+        i.last.cpuMs=elapsed(t);if(i.last.reason.isEmpty())i.last.reason=i.caps.reason.isEmpty()?"software":i.caps.reason;i.finish();
     }
 };
 
@@ -319,6 +428,12 @@ class GLCanvas final:public QOpenGLWidget{
     QImage pendingRaster_;
     struct RasterKey{Id generation=0,display=0,owner=0;Camera camera;Range color;QSize size;double dpr=1;std::optional<QRectF> legacyRect;Polarization pol=StokesI;Palette palette=Palette::Jet;bool normalized=false,log=false;};
     RasterKey pendingKey_;
+    // One viewport-sized exact geometry mapping. Style, selection and row
+    // mutations cannot change native cell ownership.
+    Mapping mapGeometry_;
+    RasterKey geometryKey_;
+    bool mappingTextureValid_=false;
+    std::size_t geometryRangeBytes_=0;
     QSize mappingSize_;
     int paletteIndex_=-1;
     auto& state(){return *h_.impl_;}
@@ -335,7 +450,7 @@ class GLCanvas final:public QOpenGLWidget{
             if(attached_)cache().detach(*gl_,group_);
             doneCurrent();
         }else{if(attached_)cache().abandon(group_);map_.reset();line_.reset();}
-        cache().releaseSurface(state().id);surface_={};pendingRaster_={};queries_.clear();vao_=instance_=mapping_=palette_=0;mappingSize_={};paletteIndex_=-1;group_=nullptr;attached_=ready_=false;gl_=nullptr;
+        cache().releaseSurface(state().id);surface_={};pendingRaster_={};queries_.clear();vao_=instance_=mapping_=palette_=0;mappingSize_={};mapGeometry_={};geometryKey_={};geometryRangeBytes_=0;mappingTextureValid_=false;paletteIndex_=-1;group_=nullptr;attached_=ready_=false;gl_=nullptr;
     }
     void fail(QString reason){state().caps.reason=reason;ready_=false;QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self,reason]{if(self&&self->h_.canvas()==self)self->h_.forceSoftware(reason);});}
     bool program(std::unique_ptr<QOpenGLShaderProgram>&p,const char*v,const char*f){
@@ -388,34 +503,70 @@ class GLCanvas final:public QOpenGLWidget{
     void drawMap(const Scene&s,const Viewport&v,Range range,Group&g,std::size_t&uploaded){
         auto&d=*s.source;const int w=v.physicalPlot.width(),height=v.physicalPlot.height();if(!w||!height)return;
         if(height>state().caps.maxTexture)throw Unavailable("Viewport lookup exceeds GL texture limit");
-        Mapping m;std::unordered_map<std::size_t,int> ids;std::vector<int> gridEpochs;
         const auto baseBytes=std::size_t(w)*(sizeof(MapRun)+sizeof(int)+64)+slotBytes;
-        cache().stage(baseBytes);m.runs.reserve(w);gridEpochs.reserve(w);
-        for(int x=0;x<w;){
-            int e=d.epochAt(v.physicalCenter(s.camera,x,0).x()),end=x+1;
-            while(end<w&&d.epochAt(v.physicalCenter(s.camera,end,0).x())==e)++end;
-            if(e>=0){auto[it,added]=ids.emplace(d.axisId(e),m.grids);
-                if(added){++m.grids;gridEpochs.push_back(e);}
-                m.runs.push_back({x,end,e,it->second});}
-            x=end;
+        RasterKey key;key.generation=d.generation();key.owner=d.revisions()->owner;key.camera=s.camera;
+        key.size=v.physicalPlot.size();key.dpr=v.dpr;key.legacyRect=v.legacyQcpRect;
+        const bool geometryChanged=!matches(key,geometryKey_)||mapGeometry_.columns.empty();
+        if(geometryChanged){
+            mapGeometry_={};mappingTextureValid_=false;geometryKey_={};
+            Mapping m;std::unordered_map<std::size_t,int> ids;std::vector<int> gridEpochs;
+            cache().stage(baseBytes);m.runs.reserve(w);gridEpochs.reserve(w);
+            for(int x=0;x<w;){
+                int e=d.epochAt(v.physicalCenter(s.camera,x,0).x()),end=x+1;
+                while(end<w&&d.epochAt(v.physicalCenter(s.camera,end,0).x())==e)++end;
+                if(e>=0){auto[it,added]=ids.emplace(d.axisId(e),m.grids);
+                    if(added){++m.grids;gridEpochs.push_back(e);}
+                    m.runs.push_back({x,end,e,it->second});}
+                x=end;
+            }
+            if(m.grids>state().caps.maxTexture)throw Unavailable("Too many distinct viewport grids");
+            const std::size_t columnCount=std::size_t(m.grids)*height;
+            const std::size_t mapBytes=columnCount*sizeof(int);
+            std::size_t rangeBytes=std::size_t(m.grids)*sizeof(std::vector<GridRun>);
+            cache().stage(baseBytes+mapBytes+rangeBytes+std::size_t(height)*sizeof(double));m.columns.resize(columnCount);m.ranges.resize(m.grids);
+            std::vector<double> velocities(height);
+            for(int y=0;y<height;++y)velocities[y]=v.physicalCenter(s.camera,0,y).y();
+            for(int index=0;index<m.grids;++index){
+                const auto&axis=d.record(gridEpochs[index]).velocityKmPerSecond;
+                VelocityGrid grid(axis);
+                const auto& values=axis.values();
+                const auto count=values.size();
+                const bool ascending=grid.ascending();
+                auto center=[&](std::size_t row){return values[ascending?row:count-1-row];};
+                const double lower=grid.edge(0),upper=grid.edge(count);
+                // Same double midpoint expression and upper-bin tie rule
+                // as VelocityGrid::nearest. Cache immutable axis geometry
+                // access for this viewport, not a resampled spectrum.
+                auto edge=[&](std::size_t i){const double a=center(i-1);return a+(center(i)-a)/2;};
+                auto start=std::size_t(index)*height;
+                std::size_t high=count;
+                for(int y=0;y<height;++y){
+                    const double velocity=velocities[y];
+                    int native=-1;
+                    if(velocity>=lower&&velocity<=upper){
+                        std::size_t lo=0,hi=high;
+                        while(lo+1<hi){const auto mid=lo+(hi-lo)/2;if(velocity<edge(mid))hi=mid;else lo=mid;}
+                        native=int(ascending?lo:count-1-lo);
+                        // Physical y increases as velocity decreases.
+                        high=lo+1;
+                    }
+                    m.columns[start+y]=native;
+                }
+                auto& ranges=m.ranges[index];
+                const auto capacity=std::min<std::size_t>(height,(axis.size()+chunk-1)/chunk);
+                rangeBytes+=capacity*sizeof(GridRun);cache().stage(baseBytes+mapBytes+rangeBytes+std::size_t(height)*sizeof(double));ranges.reserve(capacity);
+                for(int y=0;y<height;){int c=m.columns[start+y],part=c<0?-1:c/chunk,end=y+1;
+                    while(end<height&&(m.columns[start+end]<0?-1:m.columns[start+end]/chunk)==part)++end;
+                    if(part>=0)ranges.push_back({y,end,part});
+                    y=end;}
+            }
+            // Include the retained CPU lookup, GPU lookup texture and run
+            // metadata in the existing bounded surface accounting.
+            reserveSurface(framebufferBytes(v),mapBytes*2+rangeBytes+m.runs.capacity()*sizeof(MapRun));
+            mapGeometry_=std::move(m);geometryKey_=key;geometryRangeBytes_=rangeBytes;
         }
-        if(m.grids>state().caps.maxTexture)throw Unavailable("Too many distinct viewport grids");
-        const std::size_t columnCount=std::size_t(m.grids)*height;
-        const std::size_t mapBytes=columnCount*sizeof(int);
-        std::size_t rangeBytes=std::size_t(m.grids)*sizeof(std::vector<GridRun>);
-        cache().stage(baseBytes+mapBytes+rangeBytes);m.columns.resize(columnCount);m.ranges.resize(m.grids);
-        for(int index=0;index<m.grids;++index){
-            const auto&axis=d.record(gridEpochs[index]).velocityKmPerSecond;VelocityGrid grid(axis);
-            auto start=std::size_t(index)*height;
-            for(int y=0;y<height;++y)m.columns[start+y]=grid.nearest(v.physicalCenter(s.camera,0,y).y());
-            auto& ranges=m.ranges[index];
-            const auto capacity=std::min<std::size_t>(height,(axis.size()+chunk-1)/chunk);
-            rangeBytes+=capacity*sizeof(GridRun);cache().stage(baseBytes+mapBytes+rangeBytes);ranges.reserve(capacity);
-            for(int y=0;y<height;){int c=m.columns[start+y],part=c<0?-1:c/chunk,end=y+1;
-                while(end<height&&(m.columns[start+end]<0?-1:m.columns[start+end]/chunk)==part)++end;
-                if(part>=0)ranges.push_back({y,end,part});
-                y=end;}
-        }
+        const auto& m=mapGeometry_;
+        const auto mapBytes=m.columns.size()*sizeof(int),rangeBytes=geometryRangeBytes_;
         std::map<GLuint,std::vector<MapInstance>> batches;
         std::size_t instances=0;
         // Count needed resources before uploading, to avoid pathological
@@ -426,7 +577,7 @@ class GLCanvas final:public QOpenGLWidget{
         if(instances*slotBytes>cache().budget.cache||((instances+pageRows-1)/pageRows)*pageBytes>cache().budget.cache)throw Unavailable("Visible sample working set exceeds cache");
         std::size_t scratch=std::size_t(m.columns.size())*sizeof(int)+instances*sizeof(MapInstance)*2+paletteTable(s.palette).size()*4;
         cache().stage(baseBytes+mapBytes+rangeBytes+instances*sizeof(MapInstance)*2);
-        reserveSurface(framebufferBytes(v),scratch-paletteTable(s.palette).size()*4,paletteTable(s.palette).size()*4);
+        reserveSurface(framebufferBytes(v),scratch+mapBytes+rangeBytes+m.runs.capacity()*sizeof(MapRun)-paletteTable(s.palette).size()*4,paletteTable(s.palette).size()*4);
         for(auto r:m.runs){const auto&o=d.record(r.e);double divisor=s.normalized?o.normalization[s.pol]:1.;
             if(!std::isfinite(divisor)||!divisor)continue;
             for(auto span:m.ranges[r.grid]){
@@ -437,8 +588,11 @@ class GLCanvas final:public QOpenGLWidget{
         }
         if(m.grids==0)return;
         bindTexture(GL_TEXTURE1,mapping_);gl_->glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);gl_->glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-        gl_->glTexImage2D(GL_TEXTURE_2D,0,GL_R32I,height,m.grids,0,GL_RED_INTEGER,GL_INT,m.columns.data());mappingSize_={height,m.grids};
-        cache().stats.otherBytes+=m.columns.size()*sizeof(int);
+        if(!mappingTextureValid_){
+            gl_->glTexImage2D(GL_TEXTURE_2D,0,GL_R32I,height,m.grids,0,GL_RED_INTEGER,GL_INT,m.columns.data());mappingSize_={height,m.grids};
+            checkError("Native lookup upload failed");mappingTextureValid_=true;
+            cache().stats.otherBytes+=m.columns.size()*sizeof(int);
+        }
         bindTexture(GL_TEXTURE2,palette_);if(paletteIndex_!=int(s.palette)){
             std::array<unsigned char,350*4> bytes{};auto&table=paletteTable(s.palette);for(int i=0;i<350;++i){bytes[4*i]=qRed(table[i]);bytes[4*i+1]=qGreen(table[i]);bytes[4*i+2]=qBlue(table[i]);bytes[4*i+3]=255;}
             gl_->glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);gl_->glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
@@ -492,12 +646,18 @@ class GLCanvas final:public QOpenGLWidget{
         line_->release();checkError("Native line draw failed");
     }
 public:
-    explicit GLCanvas(RenderHost&h):QOpenGLWidget(&h),h_(h){setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);}
+    explicit GLCanvas(RenderHost&h):QOpenGLWidget(&h),h_(h){setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);QSurfaceFormat f=QSurfaceFormat::defaultFormat();f.setRenderableType(QSurfaceFormat::OpenGL);f.setVersion(3,3);f.setProfile(QSurfaceFormat::CoreProfile);f.setSamples(0);setFormat(f);}
     ~GLCanvas()override{cleanup();}
     void collectObsolete(){
+        auto* source=state().scene.source;
+        if(!pendingRaster_.isNull() && (!source || pendingKey_.generation!=source->generation() || pendingKey_.display!=source->displayRevision()))clearPending();
+        const bool obsoleteGeometry=!source||geometryKey_.generation!=source->generation();
+        if(obsoleteGeometry){
+            mapGeometry_={};geometryKey_={};geometryRangeBytes_=0;mappingTextureValid_=false;
+        }
         if(!ready_||!context()||!isValid())return;
         makeCurrent();
-        if(QOpenGLContext::currentContext()==context()){auto&g=cache().groups.at(group_);cache().synchronize(*gl_,g);cache().sweep(*gl_,g);cache().finish(*gl_,g);doneCurrent();}
+        if(QOpenGLContext::currentContext()==context()){if(obsoleteGeometry&&mapping_){gl_->glDeleteTextures(1,&mapping_);gl_->glGenTextures(1,&mapping_);mappingSize_={};surface_.geometry=0;cache().surface(state().id,surface_);}auto&g=cache().groups.at(group_);cache().synchronize(*gl_,g);cache().sweep(*gl_,g);cache().finish(*gl_,g);doneCurrent();}
     }
 protected:
     void initializeGL()override{
@@ -517,8 +677,8 @@ protected:
         ready_=true;i.initMs=elapsed(t);
     }
     void paintGL()override{
-        auto&i=state();i.start();QElapsedTimer cpu;cpu.start();Range range=i.statistics.get(i.scene,i.last);
-        if(!ready_){QPainter p(this);try{paintSoftware(p,i.scene,i.vp,range,cache().budget.staging/4,&i.axes);}catch(...){i.last.usable=false;}p.end();i.last.pending=true;i.last.reason=i.caps.reason;i.last.cpuMs=elapsed(cpu)-i.last.statsMs;i.finish();return;}
+        auto&i=state();i.start();QElapsedTimer cpu;cpu.start();Range range=i.last.colorRange;
+        if(!ready_){QPainter p(this);try{paintSoftware(p,i.scene,i.vp,range,cache().budget.staging/4,&i.axes);}catch(...){i.last.usable=false;}p.end();i.last.pending=true;i.last.reason=i.caps.reason;i.last.cpuMs=elapsed(cpu);i.finish();return;}
         auto&g=cache().groups.at(group_);
         if(!g.synchronized){i.last.pending=true;i.last.usable=false;i.last.reason="GL synchronization failed";fail(i.last.reason);i.finish();return;}
         cache().synchronize(*gl_,g);cache().sweep(*gl_,g);pollQueries();
@@ -537,22 +697,33 @@ protected:
         if(activeQuery_){gl_->glEndQuery(GL_TIME_ELAPSED);if(i.last.gpu)queries_.push_back({activeQuery_,i.last.frame});else gl_->glDeleteQueries(1,&activeQuery_);activeQuery_=0;}
         gl_->glDisable(GL_SCISSOR_TEST);gl_->glBindVertexArray(0);gl_->glBindBuffer(GL_ARRAY_BUFFER,0);gl_->glActiveTexture(GL_TEXTURE0);
         cache().finish(*gl_,g);
-        QPainter p(this);
+        // The data pass uses a sub-viewport. Qt's GL paint engine must
+        // target the complete physical FBO, including the surrounding axes.
+        gl_->glViewport(0,0,v.framebuffer().width(),v.framebuffer().height());
+        QOpenGLPaintDevice paintDevice(v.framebuffer());
+        paintDevice.setDevicePixelRatio(v.dpr);
+        QPainter p(&paintDevice);
         if(i.last.gpu){clearPending();paintAxesAndOverlay(p,s,v,range,&state().axes);}
         else{
             try{paintFallback(p,s,v,range);}
             catch(const std::exception&e){cache().stats.stagingBytes=0;clearPending();i.last.usable=false;i.last.pending=true;fail(QString::fromLatin1(e.what()));}
         }
         p.end();
-        i.last.cpuMs=elapsed(cpu)-i.last.statsMs;i.finish();
-        if(i.last.pending){QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self]{if(self&&self->h_.canvas()==self)self->update();});}
+        i.last.cpuMs=elapsed(cpu);i.finish();
+        if(i.last.pending){QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self]{if(self&&self->h_.canvas()==self&&self->isVisible())self->update();});}
     }
 };
 
 RenderHost::RenderHost(Scene&s,ResourceManager&m,BackendChoice b,QWidget*parent):QWidget(parent),impl_(std::make_unique<Impl>(*this,s,m,b)){
     impl_->layout=new QVBoxLayout(this);impl_->layout->setContentsMargins(0,0,0,0);recreate(b);
 }
-RenderHost::~RenderHost(){delete impl_->child;impl_->child=nullptr;}
+RenderHost::~RenderHost(){if(impl_->child)impl_->child->removeEventFilter(this);delete impl_->child;impl_->child=nullptr;}
+QSize RenderHost::minimumSizeHint() const{return impl_->minimumHint.isValid()?impl_->minimumHint:QWidget::minimumSizeHint();}
+QSize RenderHost::sizeHint() const{return impl_->preferredHint.isValid()?impl_->preferredHint:QWidget::sizeHint();}
+void RenderHost::setLayoutHints(QSize minimum,QSize preferred){
+    auto&i=*impl_;if(i.minimumHint==minimum&&i.preferredHint==preferred)return;
+    i.minimumHint=minimum;i.preferredHint=preferred;updateGeometry();
+}
 void RenderHost::recreate(BackendChoice b){
     auto&i=*impl_;if(i.child){i.rubber=nullptr;i.child->removeEventFilter(this);delete i.child;i.child=nullptr;}
     i.choice=b;i.caps={};i.scheduled=false;
@@ -569,8 +740,16 @@ void RenderHost::recreate(BackendChoice b){
 }
 void RenderHost::forceSoftware(QString reason){auto caps=impl_->caps;recreate(BackendChoice::Software);impl_->caps=caps;impl_->caps.reason=std::move(reason);}
 void RenderHost::setViewportLayout(std::function<Viewport(QSize,double)> policy){impl_->viewportLayout=std::move(policy);requestFrame();}
+void RenderHost::setAxisDecorations(std::function<std::vector<AxisDecoration>(const Viewport&)> policy){impl_->axisDecorations=std::move(policy);requestFrame();}
+void RenderHost::bindColorMapping(ColorMapping* mapping){
+    auto&i=*impl_;disconnect(i.mappingConnection);i.mapping=mapping;i.automaticPending=false;
+    if(mapping)i.mappingConnection=connect(mapping,&ColorMapping::changed,this,[this]{if(!impl_->publishingAutomatic)requestFrame();});
+    requestFrame();
+}
+void RenderHost::requestAutomaticColorRange(){impl_->automaticPending=true;requestFrame();}
 void RenderHost::requestFrame(){auto&i=*impl_;if(!i.scheduled){i.request.start();i.scheduled=true;}if(i.child&&isVisible())i.child->update();}
 const FrameMetrics&RenderHost::lastFrame()const{return impl_->last;}
+ResourceCounters RenderHost::resourceCounters()const{return impl_->manager.counters();}
 const Capabilities&RenderHost::capabilities()const{return impl_->caps;}
 const Viewport&RenderHost::viewport()const{return impl_->vp;}
 double RenderHost::initializationMs()const{return impl_->initMs;}
@@ -583,7 +762,15 @@ void RenderHost::collectObsolete(){impl_->statistics.collectObsolete(impl_->scen
 bool RenderHost::eventFilter(QObject*o,QEvent*e){
     auto&i=*impl_;if(o!=i.child)return QWidget::eventFilter(o,e);
     auto&s=i.scene;const bool hasNative=s.source&&s.source->size();
-    if(e->type()==QEvent::Resize||e->type()==QEvent::Show){requestFrame();return false;}
+    if(e->type()==QEvent::Resize||e->type()==QEvent::Show){
+        requestFrame();
+        if(e->type()==QEvent::Show){
+            QPointer<QOpenGLWidget> gl=qobject_cast<QOpenGLWidget*>(i.child);
+            if(gl)QTimer::singleShot(500,this,[this,gl]{if(gl&&canvas()==gl&&isVisible()&&!gl->isValid())forceSoftware("GL context unavailable");});
+        }
+        return false;
+    }
+    if(inputHandler)return inputHandler(i.child,e);
     if(e->type()==QEvent::KeyPress&&static_cast<QKeyEvent*>(e)->key()==Qt::Key_Escape){i.selecting=i.drag=false;i.rubber->hide();return true;}
     if(e->type()==QEvent::Hide||e->type()==QEvent::UngrabMouse){i.selecting=i.drag=false;i.rubber->hide();}
     auto clampCamera=[&]{if(!s.map||!hasNative)return;auto bound=[](Axis& a,Range full){if(!full.valid()||a.logarithmic)return;double width=a.range.span();if(width>=full.span()){a.range=full;return;}if(a.range.lower<full.lower)a.range={full.lower,full.lower+width};if(a.range.upper>full.upper)a.range={full.upper-width,full.upper};};bound(s.camera.x,s.source->timeRange());bound(s.camera.y,s.source->velocityRange());};

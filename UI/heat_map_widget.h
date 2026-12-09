@@ -12,6 +12,7 @@
 #include "data/spectral_container.h"
 #include "UI/contentviewer.h"
 #include "UI/scientific_color_map.h"
+#include "UI/plot/renderer.h"
 #include <QRubberBand>
 #include "UI/custom_ui_elements.h"
 // -- definiujemy klasę, która będzie używana późneij --
@@ -24,7 +25,16 @@ public:
     // wskaźnik na kontener z danymi
     spectral_container* dataTable;
     // konstruktor
-    explicit heat_map_widget(spectral_container* dataTable);
+    explicit heat_map_widget(spectral_container* dataTable,
+                             rt4plot::ResourceManager* resources = nullptr);
+    ~heat_map_widget() override;
+    void displayMetadataChanged();
+    void rowsChanged(std::size_t epoch, unsigned mask);
+    void allRowsChanged();
+    rt4plot::RenderHost* renderHost() const { return renderHost_; }
+    rt4plot::ColorScaleWidget* nativeColorScale() const { return nativeColorScale_; }
+    rt4plot::ColorMapping& colorMapping() { return colorMapping_; }
+    const rt4plot::DatasetView& nativeView() const { return nativeView_; }
 
     // główne miejsca
     // grid
@@ -163,6 +173,19 @@ public slots:
 
 
 private:
+    std::unique_ptr<rt4plot::ResourceManager> standaloneResources_;
+    rt4plot::DatasetView nativeView_;
+    rt4plot::Scene scene_;
+    rt4plot::ColorMapping colorMapping_;
+    rt4plot::ColorScaleWidget* nativeColorScale_ = nullptr;
+    void prepareLegacyLayout(QSize mapSize,QSize scaleSize);
+    rt4plot::RenderHost* renderHost_ = nullptr;
+    QPointer<QRubberBand> nativeBand_;
+    void requestMapFrame();
+    void setupRenderer(rt4plot::ResourceManager&);
+    QRect activePlotRect() const;
+    QPointF nativeCoordinate(QPointF pixel) const;
+    QWidget* activeCanvas() const;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void resetZoom();
     QAction* resetZoomAction = new QAction(this);

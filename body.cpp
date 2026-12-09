@@ -366,10 +366,10 @@ void body::closeSession()
     if (dataTable.hasEdits() && QMessageBox::question(this, tr("Unsaved spectrum edits"),
         tr("Discard spectrum edits and close the session?")) != QMessageBox::Yes) return;
     showWelcome();
+    dynspecWidget->clearDataset();
     dataTable = dataTable.emptyWithCurrentSettings(true);
     currentSession.reset();
     resumableView = nullptr;
-    dynspecWidget->clearDataset();
     ssWidget->reset();
     lightCurveWidget->reset();
     for (auto* plot : {rms_sec_w->RmsVsTime, rms_sec_w->tsysVsTime,
@@ -1060,6 +1060,7 @@ void body::setNewRMSChannels()
         return;
     selectorOfRMS->setVisible(false);
     // ----------
+    dynspecWidget->displayMetadataChanged();
     dynspecWidget->updateHeatMap();
     if (displayedView == rms_sec_w)
     {
@@ -1118,6 +1119,7 @@ void body::goWithNormalization()
         return;
     }
     dynspecWidget->normalizationB = true;
+    dynspecWidget->displayMetadataChanged();
     cancelNormalize->setEnabled(true);
     // --
     hideNormalizationWindow();
@@ -1128,6 +1130,7 @@ void body::cancelNormalization()
 {
     dataTable.clearNormalization();
     dynspecWidget->normalizationB = false;
+    dynspecWidget->displayMetadataChanged();
     cancelNormalize->setEnabled(false);
     // --
     dynspecWidget->updateHeatMap();
@@ -2114,6 +2117,7 @@ void body::load_r1_caltab_button()
 void body::calibrate_button()
 {
     if (runDataAction(this, "Calibration error", [&] { dataTable.calibrateAll(true); })) {
+        dynspecWidget->allRowsChanged();
         dynspecWidget->updateHeatMap();
         if (displayedView == rms_sec_w)
             rms_sec_w->fillWithData();
@@ -2310,6 +2314,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     selectorOfRMS->hide();
     if (rms_sec_w->popupWindowOpened)
         rms_sec_w->closePopupWindowSlot();
+    dynspecWidget->clearDataset();
     dataTable = std::move(staged);
     working_directory = session.workingDirectory.toStdString();
     currentSession = session_history::record(std::move(session), inferPattern);
@@ -2351,4 +2356,11 @@ void body::refreshLoadedDataset()
         statusBar()->clearMessage();
     selectorOfRMS->setMaximumValues(static_cast<int>(dataTable.commonChannelCount()));
     selectorOfRMS->setValuesOfBoxes(dataTable.rmsWindows());
+}
+
+body::~body()
+{
+    // Release borrowed renderer resources while the dataset and manager live.
+    dynspecWidget->clearDataset();
+    delete dynspecWidget;
 }

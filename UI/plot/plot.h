@@ -162,6 +162,12 @@ struct Scene {
     std::vector<Rectangle> rectangles;
     Interaction interaction;
     QString xLabel="MJD",yLabel="Velocity (km/s)";
+    // Optional consumer-supplied secondary axis and horizontal color scale.
+    std::function<std::vector<Tick>(Range,int)> upperTicks;
+    QString upperLabel,colorLabel;
+    bool horizontalColorbar=false;
+    bool embeddedColorbar=true;
+    QPen selectionPen{QColor(255,255,255,200)};
     Id dataRevision=0,cameraRevision=0,styleRevision=0,overlayRevision=0;
 };
 struct StatisticsMetrics {
@@ -173,13 +179,34 @@ struct StatisticsMetrics {
 };
 struct FrameMetrics {
     Id frame=0;
+    Range colorRange;
     double statsMs=0,layoutMs=0,uploadMs=0,cpuMs=0,gpuMs=-1,changedMs=0,swapMs=-1;
     bool gpu=false,complete=false,pending=false,usable=true;
     double firstUsableMs=-1;
     QString reason;
     StatisticsMetrics statistics;
 };
-struct AxisLayout {std::vector<Tick> x,y;int labelWidth=100;};
+// Backend-independent decorations in logical widget pixels. Consumers may
+// supply a layout/ticker policy without coupling the renderer to that policy.
+enum class AxisSide { Left, Right, Top, Bottom };
+struct AxisDecoration {
+    AxisSide side=AxisSide::Bottom;
+    QRect rect;
+    QPen spine{Qt::black},majorPen{Qt::black},minorPen{Qt::black};
+    QFont tickFont,labelFont;
+    QColor tickColor{Qt::black},labelColor{Qt::black};
+    QString label;
+    bool scientificPowers=false,abbreviatePowers=false,multiplyCross=false;
+    std::vector<Tick> major; // value is the logical pixel position along the axis
+    std::vector<double> minor;
+    int majorIn=5,majorOut=0,minorIn=2,minorOut=0,tickPadding=3,labelPadding=3,offset=0;
+};
+void paintAxisDecorations(QPainter&,const std::vector<AxisDecoration>&,QSize viewport);
+struct AxisLayout {
+    std::vector<Tick> x,y,upper;
+    int labelWidth=100;
+    std::optional<std::vector<AxisDecoration>> decorations;
+};
 AxisLayout prepareAxes(const Scene&,const Viewport&,const QFont&);
 // Synchronous exact statistics, with bounded per-view summaries. Workers
 // borrow native rows only for the duration of a blocking GUI-thread call.

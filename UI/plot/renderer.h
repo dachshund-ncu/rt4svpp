@@ -2,6 +2,7 @@
 #define RT4SV_PLOT_RENDERER_H
 #include "plot.h"
 #include <QWidget>
+#include <QPointer>
 #include <functional>
 #include <memory>
 
@@ -44,18 +45,79 @@ private:
     friend class SoftwareCanvas;
 };
 
+// One observable mapping shared by independent plot and scale widgets.
+// The consumer chooses when to restore automatic statistics.
+class ColorMapping final : public QObject {
+    Q_OBJECT
+public:
+    explicit ColorMapping(QObject* parent=nullptr):QObject(parent){}
+    Range range() const { return range_; }
+    Palette palette() const { return palette_; }
+    bool logarithmic() const { return logarithmic_; }
+    bool setRange(Range);
+    void setPalette(Palette);
+    void setLogarithmic(bool);
+signals:
+    void changed();
+private:
+    Range range_{0,1};
+    Palette palette_=Palette::Jet;
+    bool logarithmic_=false;
+};
+struct ColorScaleLayout {
+    QRect bar;
+    std::vector<AxisDecoration> axes;
+    std::optional<QRect> gradientRect;
+};
+// Horizontal color scale: normal QWidget, no GL context or application panel
+// ownership. A layout provider is optional for a consumer's tick/layout policy.
+class ColorScaleWidget final : public QWidget {
+public:
+    explicit ColorScaleWidget(ColorMapping&,QWidget* parent=nullptr);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+    void setLayoutHints(QSize minimum,QSize preferred);
+    void setLayoutProvider(std::function<ColorScaleLayout(QSize,double)>);
+    void setLabel(QString);
+    void setColors(QColor background,QColor foreground);
+    QRect barRect() const;
+    bool setRange(Range range) { return mapping_ && mapping_->setRange(range); }
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+private:
+    ColorScaleLayout layoutForSize() const;
+    QPointer<ColorMapping> mapping_;
+    std::function<ColorScaleLayout(QSize,double)> provider_;
+    QString label_;
+    QSize minimumHint_{50,50},preferredHint_{200,60};
+    QColor background_{22,22,25},foreground_{230,230,230};
+    std::optional<Axis> drag_;
+    double dragX_=0,dragWidth_=1;
+};
+
 // QWidget host, not a replacement for any production view. Owns canvas
 // lifetime; Scene must outlive the host. Scene is only mutated on GUI thread.
 class RenderHost final:public QWidget {
 public:
     RenderHost(Scene&,ResourceManager&,BackendChoice=BackendChoice::Auto,QWidget* parent=nullptr);
     ~RenderHost() override;
+    QSize minimumSizeHint() const override;
+    QSize sizeHint() const override;
+    void setLayoutHints(QSize minimum,QSize preferred);
     void requestFrame();
     void setViewportLayout(std::function<Viewport(QSize,double)>);
+    void setAxisDecorations(std::function<std::vector<AxisDecoration>(const Viewport&)>);
+    void bindColorMapping(ColorMapping*);
+    void requestAutomaticColorRange();
     void forceSoftware(QString reason="forced software");
     void recreate(BackendChoice choice);
     void collectObsolete(); // GUI thread, after publication/edit even if hidden
     const FrameMetrics& lastFrame()const;
+    ResourceCounters resourceCounters()const;
     const Capabilities& capabilities()const;
     const Viewport& viewport()const;
     double initializationMs()const;
@@ -67,6 +129,9 @@ public:
     QWidget* canvas()const;
     std::function<void(const FrameMetrics&)> frameCompleted;
     std::function<void()> swapped;
+    // Consumers can supply their own gesture policy; the canvas can be
+    // recreated without invalidating the consumer's event routing.
+    std::function<bool(QWidget*,QEvent*)> inputHandler;
     bool forceShaderFailure=false;
     bool forceAllocationFailure=false;
 protected:

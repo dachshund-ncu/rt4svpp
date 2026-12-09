@@ -162,3 +162,10 @@ contains(CONFIG, modernization_session_benchmark) {
     SOURCES -= main.cpp
     SOURCES += tests/modernization_session_benchmark.cpp
 }
+
+# Integrated developer-only G.2 workspace measurements.
+contains(CONFIG, g2_workspace_benchmark) {
+    TARGET = g2-workspace-benchmark
+    SOURCES -= main.cpp
+    SOURCES += tests/g2_workspace_benchmark.cpp
+}

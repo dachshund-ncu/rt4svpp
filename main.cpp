@@ -100,6 +100,7 @@ int main(int argc, char* argv[])
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
 
+    rt4plot::configureGraphics();
     QApplication app(argc, argv);
     app.setApplicationVersion(QStringLiteral(RT4SV_VERSION));
 
