@@ -354,3 +354,9 @@ QSplitter#analysisSplitter::handle {
 QTableView#periodogramPeaks {
     alternate-background-color: #FBF0F3;
 }
+
+QStatusBar {
+    background-color: #FBF0F3;
+    border-top-color: #D6C4CC;
+    color: #21191D;
+}

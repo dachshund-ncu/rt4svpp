@@ -55,6 +55,7 @@ private:
 
     QCheckBox* showLegend = new QCheckBox(tr("Show legend"), this);
     std::vector<int> epochsPlotted;
+    std::vector<AmplitudeUnitSummary> plottedUnits;
     bool darkMode = true;
     bool refreshPending = true;
     bool fitPending = false;

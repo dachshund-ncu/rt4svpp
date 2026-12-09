@@ -7,6 +7,7 @@
 #include <QThreadPool>
 #include <QLineEdit>
 #include <QCheckBox>
+#include <QSlider>
 #include <QLabel>
 #include <QPushButton>
 #include <QProgressBar>
@@ -36,6 +37,10 @@ public:
     QCustomPlot* phasePlot;
     QLineEdit *epochMin, *epochMax, *periodMin, *periodMax, *samplesPerPeak, *calibrationPercent, *selectedPeriod, *referenceMjd;
     QCheckBox *weighted, *calibration, *weightedWindow, *twoCycles, *markers, *errorBars, *modelOverlay, *logarithmicX;
+    QSlider *phaseOffset;
+    QLabel *phaseOffsetLabel;
+    QLabel *analysisTitle;
+    QPushButton *resetPhaseOffset;
     QLabel *sampleStatistics, *gridInfo, *status, *peakInfo;
     QPushButton *computeButton, *cancelButton;
     QTableView* peakTable;
@@ -68,6 +73,12 @@ private:
     std::optional<time_series::Result> result_;
     bool stale_=true, syncing_=false, dark_=true, foldValid_=false, referenceEdited_=false;
     QTimer poll_;
+    double referenceAnchor_ = 0.;
+    double modelPeriod_ = 0.;
+    time_series::Model foldModel_;
+    double foldSignificance_ = time_series::missing;
+    void syncPhaseReference();
+    void manualPhaseReference();
     // Last automatic phase envelope; distinguish it from manual zoom.
     std::optional<QCPRange> phaseAutoY_;
     int fittedCycles_ = 0;

@@ -515,7 +515,7 @@ bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
                 const auto& record = dataTable->observation(epoch);
                 static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};
                 const auto pol = selectedPolarization();
-                const auto unit = record.intensityUnit.empty() ? tr("unit undeclared") : QString::fromStdString(record.intensityUnit);
+                const auto unit = QString::fromStdString(record.displayUnit(pol));
                 auto text = tr("Observation %1 · MJD %2\nChannel %3 · %4 km/s\n%5: %6 (%7)")
                     .arg(epoch + 1).arg(record.mjd, 0, 'f', 6).arg(channel + 1)
                     .arg(record.velocityKmPerSecond[channel], 0, 'f', 6)
@@ -866,8 +866,8 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
             streamObj3 << std::scientific;
         streamObj3 << value;
         cocochanel_txt.append(streamObj3.str());
-        if (!normalizationB && !dataTable->intensityUnit().empty())
-            cocochanel_txt.append(" " + dataTable->intensityUnit());
+        if (!normalizationB)
+            cocochanel_txt.append(" " + dataTable->observation(x).displayUnit(selectedPolarization()));
     } else {
         cocochanel_txt.append("Unavailable");
     }
@@ -875,6 +875,9 @@ void heat_map_widget::setLabelClicked(unsigned long x, unsigned long y)
     cocochanel_txt.append(std::string("Number: "));
     cocochanel_txt.append(std::to_string(x+1));
 
+    const auto unit = dataTable->observation(x).displayUnit(selectedPolarization());
+    spectrumPlot->yAxis->setLabel(normalizationB ? tr("Normalized amplitude") :
+        tr("Amplitude (%1)").arg(QString::fromStdString(unit)));
     leftLabel->setText(QString::fromStdString(text_mjdlabel));
     rightLabel->setText(QString::fromStdString(cocochanel_txt));
 }
@@ -890,11 +893,10 @@ void heat_map_widget::rebuildHeatMap(bool resetAxes)
     if (!firstPlotDone)
         return;
 
-    const auto unit = dataTable->intensityUnit();
+    const auto unit = dataTable->polarizationUnit(selectedPolarization());
     const auto label = normalizationB ? tr("Normalized amplitude") :
         unit.empty() ? tr("Amplitude (undeclared)") : tr("Amplitude (%1)").arg(QString::fromStdString(unit));
     colorbar->setLabel(label);
-    spectrumPlot->yAxis->setLabel(label);
     lcsPlot->yAxis->setLabel(label);
     heatMap->setSamples(selectedPolarization(), normalizationB);
     if (resetAxes) {

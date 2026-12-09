@@ -42,7 +42,13 @@ public:
     const Observation& observation(std::size_t index) const { return observations_.at(index); }
     const std::vector<Observation>& observations() const { return observations_; }
     const std::string& sourceName() const { return sourceName_; }
-    std::string intensityUnit() const { return empty() ? std::string{} : observation(0).intensityUnit; }
+    std::string intensityUnit() const;
+    std::string polarizationUnit(Polarization pol) const;
+    bool mixedUnits() const;
+    AmplitudeUnitSummary unitDiagnostic(int first, int last, Polarization pol = StokesI) const;
+    AmplitudeUnitSummary unitDiagnostic(Polarization pol = StokesI) const {
+        return empty() ? AmplitudeUnitSummary{} : unitDiagnostic(1, static_cast<int>(size()), pol);
+    }
     const RmsWindows& rmsWindows() const { return rmsWindows_; }
     bool canReload() const { return !inputSelection_.empty(); }
 
@@ -86,6 +92,21 @@ public:
         std::string observationPath;
         std::size_t observationNumber = 0;
         NativeSelection native;
+        // Effective declarations; circular entries retain original metadata.
+        std::optional<std::array<std::string, polarizationCount>> units = {};
+        AmplitudeUnitSummary unitDiagnostic(Polarization pol, const std::string& legacyUnit) const {
+            AmplitudeUnitSummary summary;
+            if (!units) summary.add(legacyUnit);
+            else if (pol >= Lhc) summary.add((*units)[pol]);
+            else { summary.add((*units)[Lhc]); summary.add((*units)[Rhc]); }
+            return summary;
+        }
+        std::array<std::string, polarizationCount> displayUnits(const std::string& legacyUnit) const {
+            std::array<std::string, polarizationCount> result;
+            for (std::size_t pol=0;pol<polarizationCount;++pol)
+                result[pol]=unitDiagnostic(static_cast<Polarization>(pol),legacyUnit).display();
+            return result;
+        }
     };
     struct VelocityAverage {
         int first, last;
@@ -96,6 +117,13 @@ public:
         Mode mode = Mode::LegacyChannels;
         std::string referencePath;
         int referenceEpoch = 0;
+        AmplitudeUnitSummary unitDiagnostic(Polarization pol = StokesI) const {
+            AmplitudeUnitSummary summary;
+            for (const auto& row : epochs) summary.merge(row.unitDiagnostic(pol,intensityUnit));
+            if (epochs.empty()) summary.add(intensityUnit);
+            return summary;
+        }
+        std::string polarizationUnit(Polarization pol) const { return unitDiagnostic(pol).display(); }
     };
     VelocityAverage averageOverVelocity(int first, int last) const;
     VelocityAverage lightCurveAtVelocity(double velocity, int referenceEpoch = 0, int referenceChannel = 0) const;

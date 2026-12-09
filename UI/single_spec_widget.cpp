@@ -147,6 +147,9 @@ void single_spec_widget::updateObservationHighlight(int epoch)
 
 void single_spec_widget::updateLegendVisibility()
 {
+    auto diagnostic = plottedUnits.empty() ? dataTable->unitDiagnostic() : AmplitudeUnitSummary{};
+    for (const auto& unit : plottedUnits) diagnostic.merge(unit);
+    SingleSpectrumWidget->yAxis->setLabel(tr("Amplitude (%1)").arg(QString::fromStdString(diagnostic.display())));
     showLegend->setEnabled(!epochsPlotted.empty());
     SingleSpectrumWidget->legend->setVisible(showLegend->isChecked() && !epochsPlotted.empty());
     queuePlotRefresh();
@@ -260,6 +263,8 @@ void single_spec_widget::addSpectrumToPlot(int epochNo, Polarization polarizatio
     static constexpr std::array polarizationNames = {"I", "V", "LHC", "RHC"};
     graph->setName(QStringLiteral("%1 · %2").arg(observationLabel(epochNo, observation),
                                                 QLatin1String(polarizationNames[polarization])));
+    if(dataTable->mixedUnits()) graph->setName(graph->name()+QStringLiteral(" (%1)").arg(QString::fromStdString(observation.displayUnit(polarization))));
+    plottedUnits.push_back(observation.unitDiagnostic(polarization));
     styleSpectrum(graph, epochsPlotted.size());
     epochsPlotted.push_back(epochNo);
     if (epochsPlotted.size() == 1)
@@ -281,6 +286,7 @@ void single_spec_widget::pop()
         return;
     const int epoch = epochsPlotted.back();
     epochsPlotted.pop_back();
+    plottedUnits.pop_back();
     SingleSpectrumWidget->removeGraph(epochsPlotted.size());
     updateObservationHighlight(epoch);
     updateLegendVisibility();
@@ -392,6 +398,7 @@ void single_spec_widget::reset()
         tr("Amplitude (%1)").arg(QString::fromStdString(unit)));
     SingleSpectrumWidget->clearGraphs();
     epochsPlotted.clear();
+    plottedUnits.clear();
     fitPending = false;
     fillListWithObservations();
     updateLegendVisibility();

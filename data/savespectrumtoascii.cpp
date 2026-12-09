@@ -9,10 +9,15 @@ void spectral_container::saveSpectrum(int epoch, const std::string& path) const
     int columnw = 13;
     // piszemy nagłówek pliku
     ExportTable table(asciiSpec, exportSeparator());
-    table.intensityComment(intensityUnit());
+    const auto unit = observation(epoch-1).unitSummary();
+    const bool mixed = observation(epoch-1).unitDiagnostic().mixed();
+    table.intensityComment(unit);
+    table.unitWarning(observation(epoch-1).unitDiagnostic());
+    if (mixed && !table.isCsv()) table.unitColumns(false);
     if (table.isCsv()) {
         table.columns({"channel", "V_lsr (km/s)"});
-        table.fluxColumns(intensityUnit());
+        table.fluxColumns(mixed ? "" : unit);
+        if (mixed) table.unitColumns(false);
         table.endRow();
     } else {
         asciiSpec << "# ----------------------------------------------" << std::endl;
@@ -41,6 +46,7 @@ void spectral_container::saveSpectrum(int epoch, const std::string& path) const
         table.number(observation(epochIndex).rms[Lhc], 12);
         table.number(observation(epochIndex).flux[Rhc][i], 12);
         table.number(observation(epochIndex).rms[Rhc], 12);
+        if (mixed) table.rowUnits(observation(epoch-1).displayUnits(), false);
         table.endRow();
     }
     asciiSpec.finish();

@@ -7,6 +7,9 @@
 #include <QApplication>
 #include <QPushButton>
 #include <QMainWindow>
+#include <QStatusBar>
+#include <QSizeGrip>
+#include <QStyleFactory>
 #include <QLabel>
 #include <QtGui>
 #include <iostream>
@@ -169,6 +172,17 @@ body::body(
     window.setObjectName("workspace");
     window.setAttribute(Qt::WA_StyledBackground);
     setCentralWidget(&window);
+    statusBar()->setSizeGripEnabled(true);
+    // KDE's native style may leave QSizeGrip's CE_SizeGrip entirely unpainted
+    // even in a resizable normal Wayland window. SSDDR uses Fusion; apply it
+    // to the existing Qt-owned grip only, retaining native resize handling
+    // and the application's own style and status-bar palette/geometry.
+    if (auto* grip = statusBar()->findChild<QSizeGrip*>()) {
+        if (auto* gripStyle = QStyleFactory::create(QStringLiteral("Fusion"))) {
+            gripStyle->setParent(grip);
+            grip->setStyle(gripStyle);
+        }
+    }
     for (auto* view : {static_cast<QWidget*>(dynspecWidget), static_cast<QWidget*>(ssWidget),
                        static_cast<QWidget*>(rms_sec_w), static_cast<QWidget*>(lightCurveWidget)}) {
         view->setParent(&window);
@@ -364,6 +378,7 @@ void body::closeSession()
             plot->graph(graph)->data()->clear();
     }
     setWindowTitle("RT4SV++");
+    statusBar()->clearMessage();
     closeSessionAction->setEnabled(false);
     welcome->refresh(false);
 }
@@ -2328,7 +2343,12 @@ void body::refreshLoadedDataset()
             for (int graph = 0; graph < plot->graphCount(); ++graph)
                 plot->graph(graph)->data()->clear();
     }
-    setWindowTitle(QString::fromStdString("RT4SV++: " + dataTable.sourceName()));
+    setWindowTitle(QString::fromStdString("RT4SV++: " + dataTable.sourceName()) +
+        (dataTable.mixedUnits() ? QStringLiteral(" — ")+QString::fromStdString(dataTable.intensityUnit()) : QString{}));
+    if (dataTable.mixedUnits())
+        statusBar()->showMessage(QString::fromStdString(dataTable.unitDiagnostic().warning()));
+    else
+        statusBar()->clearMessage();
     selectorOfRMS->setMaximumValues(static_cast<int>(dataTable.commonChannelCount()));
     selectorOfRMS->setValuesOfBoxes(dataTable.rmsWindows());
 }

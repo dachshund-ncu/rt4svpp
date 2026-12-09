@@ -474,10 +474,9 @@ void readFits(Observation& observation)
         if (rightUnit.empty()) rightUnit = fallback;
     }
     if (leftUnit != rightUnit)
-        throw std::runtime_error("Incompatible polarization intensity units (Pol 1: " +
-                                 (leftUnit.empty() ? "undeclared" : leftUnit) + ", Pol 2: " +
-                                 (rightUnit.empty() ? "undeclared" : rightUnit) + ")");
-    observation.intensityUnit = leftUnit;
+        observation.circularUnits = std::array<std::string, 2>{leftUnit, rightUnit};
+    else
+        observation.intensityUnit = leftUnit;
     for (std::size_t pol = Lhc; pol <= Rhc; ++pol) {
         const int column = columns[pol - Lhc];
         int typeCode = 0;

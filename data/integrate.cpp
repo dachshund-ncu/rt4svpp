@@ -37,12 +37,17 @@ void spectral_container::saveIntegrationToFile(int min_channel, int max_channel,
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(integ, exportSeparator());
-    table.intensityComment(intensityUnit().empty() ? std::string{} : intensityUnit() + " km/s");
+    const auto unit = intensityUnit();
+    const bool mixed = mixedUnits();
+    table.intensityComment(unit.empty() ? std::string{} : unit + " km/s");
+    table.unitWarning(unitDiagnostic());
+    if (mixed && !table.isCsv()) table.unitColumns(true);
     if (table.isCsv()) {
         if (isotimeInclude)
             table.text("time_in_isoformat");
         table.columns({"MJD", "year"});
-        table.fluxColumns(intensityUnit().empty() ? std::string{} : intensityUnit() + " km/s");
+        table.fluxColumns(mixed || unit.empty() ? std::string{} : unit + " km/s");
+        if (mixed) table.unitColumns(true);
         table.endRow();
     } else {
         integ << "# ----------------------------------------------" << std::endl;
@@ -73,6 +78,7 @@ void spectral_container::saveIntegrationToFile(int min_channel, int max_channel,
             table.number(integrationResults[pol][i], columnw - 1);
             table.number(integrationErrors[pol][i], columnw - 1);
         }
+        if (mixed) table.rowUnits(observation(i).displayUnits(), true);
         table.endRow();
     }
     integ.finish();

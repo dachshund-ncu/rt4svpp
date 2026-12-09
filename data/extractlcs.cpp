@@ -28,12 +28,17 @@ void spectral_container::saveExtractingToFile(int min_channel, int max_channel, 
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(extractVel, exportSeparator());
-    table.intensityComment(intensityUnit());
+    const auto unit = intensityUnit();
+    const bool mixed = mixedUnits();
+    table.intensityComment(unit);
+    table.unitWarning(unitDiagnostic());
+    if (mixed && !table.isCsv()) table.unitColumns(false);
     if (table.isCsv()) {
         if (isotimeInclude)
             table.text("time_in_isoformat");
         table.columns({"MJD", "year", "V_central (km/s)"});
-        table.fluxColumns(intensityUnit());
+        table.fluxColumns(mixed ? "" : unit);
+        if (mixed) table.unitColumns(false);
         table.endRow();
     } else {
         extractVel << "# ----------------------------------------------" << std::endl;
@@ -66,6 +71,7 @@ void spectral_container::saveExtractingToFile(int min_channel, int max_channel, 
             table.number(extractingResults[pol][i], columnw - 1);
             table.number(observation(i).rms[pol], columnw - 1);
         }
+        if (mixed) table.rowUnits(observation(i).displayUnits(), false);
         table.endRow();
     }
     extractVel.finish();

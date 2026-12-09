@@ -348,3 +348,8 @@ QSplitter#analysisSplitter::handle {
 QTableView#periodogramPeaks::item {
     padding: 2px 4px;
 }
+
+/* Native status-bar spacing and resize grip; themes supply panel/divider colors. */
+QStatusBar {
+    border-top: 1px solid transparent;
+}

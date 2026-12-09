@@ -80,6 +80,42 @@ void verify(const fs::path& root)
     ts::exportResult(result,ts::ExportKind::Window,2,8,true,"dedup", (root/"window.csv").string(),',',true);
     auto reject=[](auto fn){bool yes=false;try{fn();}catch(const std::exception&){yes=true;}require(yes,"expected failure");};
     reject([&]{ts::scan(ts::prepare(fixture({{1,1,1},{2,1,1},{3,1,1},{4,1,1}}),StokesI,{1,4}),{.1,.4,.1,4});});
+    const auto uniform=fixture({{1,1,1},{2,2,1},{3,3,1},{4,4,1},{5,7,1},{6,2,1},{7,1,1},{8,3,1}});
+    const auto normal=ts::scan(ts::prepare(uniform,StokesI,{1,8}),{.07,.43,.12,4},1);
+    for (const auto& pair:std::vector<std::pair<std::string,std::string>>{{"Jy","Jy"},{"K","K"},{"",""},{"Jy",""},{"K",""},{"Jy","K"}}) {
+        auto mixed=std::make_shared<ts::Snapshot>(*uniform);
+        for (std::size_t i=0;i<mixed->epochs.size();++i) {
+            std::array<std::string,4> units; units.fill(i%2?pair.first:pair.second);
+            if(i==0) {units[Lhc]=pair.first;units[Rhc]=pair.second;}
+            mixed->epochs[i].units=units;
+        }
+        auto prepared=ts::prepare(mixed,StokesI,{1,8});
+        require(prepared.samples.size()==8 && prepared.statistics.invalid==0,"Units excluded samples");
+        const auto result=ts::scan(prepared,{.07,.43,.12,4},1);
+        require(result.peaks==normal.peaks && result.thresholds==normal.thresholds,"Units changed GLS peaks/FAP thresholds");
+        for(std::size_t i=0;i<normal.trials.size();++i) {
+            const auto a=normal.trials[i],b=result.trials[i];
+            require(a.frequency==b.frequency && a.power==b.power && a.window==b.window &&
+                    a.weightedWindow==b.weightedWindow && a.fap==b.fap,"Units changed GLS/window/FAP");
+        }
+        const auto folded=ts::fold(prepared,2.3,1.2),baseline=ts::fold(normal.input,2.3,1.2);
+        for(std::size_t i=0;i<folded.size();++i)require(folded[i].phase==baseline[i].phase && folded[i].sampleIndex==baseline[i].sampleIndex,"Units changed phases");
+        if(pair.first!=pair.second) {
+            require(prepared.unit==(pair.second.empty()?"uncertain units":"mixed units"),"GLS unit label");
+            ts::exportResult(result,ts::ExportKind::Folded,2.3,1.2,false,"mixed",(root/"mixed-folded.csv").string(),',',true);
+            std::ifstream in(root/"mixed-folded.csv");std::string exported((std::istreambuf_iterator<char>(in)),{});
+            require(exported.find("amplitude_unit_warning")!=std::string::npos && exported.find("I_unit,V_unit,LHC_unit,RHC_unit")!=std::string::npos,"Mixed folded export provenance");
+        }
+    }
+    // Metadata differences must not affect numerical validity or deduplication.
+    auto mixedDuplicates=std::make_shared<ts::Snapshot>(*d);
+    for(std::size_t i=0;i<mixedDuplicates->epochs.size();++i) {
+        std::array<std::string,4> units;units.fill(i%2?"Jy":"");mixedDuplicates->epochs[i].units=units;
+    }
+    auto mixedPrepared=ts::prepare(mixedDuplicates,StokesI,{6,11,true,false,.1});
+    require(mixedPrepared.statistics.invalid==p.statistics.invalid && mixedPrepared.statistics.duplicates==p.statistics.duplicates &&
+            mixedPrepared.samples.size()==p.samples.size(),"Metadata altered validity or deduplication");
+    for(std::size_t i=0;i<p.samples.size();++i)require(mixedPrepared.samples[i].sourceIndex==p.samples[i].sourceIndex,"Metadata changed dedup identity");
     reject([&]{ts::makeGrid(p,0,2,5);});reject([&]{ts::makeGrid(p,.000001,2,100);});
     reject([&]{ts::scan(p,{.1,.4,.1,4},4,[]{return true;});});
     require(std::isnan(ts::fit(p,1).power),"singular integer-time fit");

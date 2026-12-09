@@ -159,13 +159,94 @@ void testUnits(const fs::path& root, const fs::path& original)
     data.saveSpectrum(1);
     require(readFile(data.getFileNameForAsciiSave(1)).find("# Intensity unit: K") != std::string::npos,
             "Spectrum unit missing");
-    expectError([&] { data.load({kelvin, jy}); }, "Incompatible intensity units");
-    expectError([&] { data.load({kelvin, original.u8string()}); }, "Incompatible intensity units");
-    expectError([&] { data.load({conflicting}); }, "Incompatible polarization intensity units");
-    expectError([&] { data.load({partial}); }, "Incompatible polarization intensity units");
-    require(data.intensityUnit() == "K" && data.size() == 2, "Failed load replaced active data");
-    data.load({jy});
-    require(data.intensityUnit() == "Jy" && data.observation(0).flux == reference.flux, "Jy data changed");
+    // All variants differ only in FITS unit metadata, not samples or axes.
+    const auto unknown = fixture("unknown.fits", nullptr, nullptr);
+    const auto unknown2 = fixture("unknown2.fits", nullptr, nullptr);
+    const auto jy2 = fixture("jy2.fits", "Jy", "Jy");
+    const auto load = [&](std::vector<std::string> paths) {
+        data.load(paths, dir, "flagged_obs.dat", observation_io::SelectionKind::Automatic);
+    };
+    load({unknown, unknown2});
+    const auto baseAot=spectral_analysis::averageOverTime(data.observations(),0,2);
+    const auto baseVar=spectral_analysis::variability(data.observations(),0,2,.1);
+    const auto baseIntegral=data.getIntegrate(100,110);
+    const auto baseAov=data.averageOverVelocity(100,110);
+    const auto basePeak=spectral_analysis::peakMean(data.observation(0),100,110);
+    const auto baseNative=data.lightCurveAtVelocity(reference.velocityKmPerSecond[100]);
+
+    struct Case {std::vector<std::string> paths; const char* label; bool ambiguous, conflict;};
+    const std::vector<Case> cases={
+        {{jy,jy2},"Jy",false,false}, {{kelvin,fallback},"K",false,false},
+        {{unknown,unknown2},"",false,false}, {{jy,unknown},"uncertain units",true,false},
+        {{kelvin,unknown},"uncertain units",true,false}, {{kelvin,jy},"mixed units",true,true},
+        {{conflicting,partial},"mixed units",true,true}, {{partial,kelvin},"uncertain units",true,false}
+    };
+    for (const auto& c:cases) {
+        load(c.paths);
+        require(data.size()==2 && data.intensityUnit()==c.label && data.mixedUnits()==c.ambiguous &&
+                data.unitDiagnostic().conflicting==c.conflict,"Unit diagnostic classification");
+        for (const auto& epoch:data.observations())
+            require(epoch.flux==reference.flux && epoch.rms==reference.rms,"Metadata altered native or Stokes samples/RMS");
+        data.setRmsWindows(data.rmsWindows());
+        const auto aot=spectral_analysis::averageOverTime(data.observations(),0,2);
+        const auto variability=spectral_analysis::variability(data.observations(),0,2,.1);
+        require(aot.flux==baseAot.flux && aot.rms==baseAot.rms && variability.vi==baseVar.vi &&
+                variability.fi==baseVar.fi && variability.reducedChiSquared==baseVar.reducedChiSquared &&
+                data.getIntegrate(100,110)==baseIntegral,"Metadata changed cross-epoch/independent science");
+        const auto aov=data.averageOverVelocity(100,110);
+        const auto native=data.lightCurveAtVelocity(reference.velocityKmPerSecond[100]);
+        for (std::size_t i=0;i<data.size();++i) {
+            require(aov.epochs[i].flux==baseAov.epochs[i].flux && aov.epochs[i].rms==baseAov.epochs[i].rms &&
+                    native.epochs[i].flux==baseNative.epochs[i].flux && native.epochs[i].rms==baseNative.epochs[i].rms,
+                    "Metadata changed AOV or native curve");
+            const auto peak=spectral_analysis::peakMean(data.observation(i),100,110);
+            require(peak.flux==basePeak.flux && peak.velocity==basePeak.velocity,"Metadata changed peak extraction");
+        }
+        data.setExportFormat(spectral_container::ExportFormat::Csv,';');
+        data.averageOverVelocity4Pols(100,110,false);
+        data.averOverTime4Pols(1,2);
+        data.spectralIndex4Pol(1,2,.1);
+        data.integrate4Pols(100,110,false);
+        data.extractLCS4Pol(100,110,false);
+        data.exportRmsData();
+        data.saveDynamicSpectrumToFile(1,2,100,110,false);
+        data.saveSpectrum(1);
+        if(c.ambiguous) {
+            for (const auto& path:{data.getAverOverVelFileName(100,110),data.getIntegrationFileName(100,110),
+                                  data.getExtractedFileName(100,110),data.getFileNameForExportedRms(),data.getDynSpecFileName(1,2)})
+                require(readFile(path).find("I_unit;V_unit;LHC_unit;RHC_unit;amplitude_unit_status")!=std::string::npos,"Independent export unit provenance missing");
+            for (const auto& path:{data.getAverOverTimeFileName(1,2),data.getVIFileName(1,2),data.getFIFileName(1,2),data.getChi2RedFileName(1,2)})
+                require(readFile(path).find("# Amplitude unit warning:")!=std::string::npos &&
+                        readFile(path).find("# Input units:")!=std::string::npos,"Aggregate export diagnostic missing");
+        }
+    }
+    load({kelvin,jy});
+    data.setExportFormat(spectral_container::ExportFormat::Text,',');
+    data.averOverTime4Pols(1,1);
+    require(readFile(data.getAverOverTimeFileName(1,1)).find("# Intensity unit: K")!=std::string::npos,"Subset export mislabeled");
+    data.averageOverVelocity4Pols(100,110,false);
+    require(readFile(data.getAverOverVelFileName(100,110)).find("I_unit V_unit LHC_unit RHC_unit")!=std::string::npos,"Mixed fixed-width unit fields absent");
+    load({conflicting});
+    require(data.observation(0).unit(Lhc)=="K" && data.observation(0).unit(Rhc)=="Jy" &&
+            data.observation(0).displayUnit(StokesI)=="mixed units","Circular conflict declarations lost");
+    data.saveSpectrum(1);
+    require(readFile(data.getFileNameForAsciiSave(1)).find("\"mixed units\" \"mixed units\" \"K\" \"Jy\"")!=std::string::npos,"Native spectrum units lost");
+    // Unit declarations do not create missing samples or prevent normal edits.
+    data.rotate(1);
+    const auto calibration=dir/"unit-calibration.dat";
+    writeFile(calibration,"5000 2\n");
+    data.loadLHCCaltab(calibration.u8string());data.loadRHCCaltab(calibration.u8string());
+    data.calibrateAll();
+    require(std::isfinite(data.observation(0).rms[StokesI]) && data.hasEdits(),"Mixed-unit edits rejected");
+    require(data.saveModifiedEpochs().size()==1,"Mixed-unit write-back failed");
+    data.reload();
+    require(data.observation(0).unit(Lhc)=="K" && data.observation(0).unit(Rhc)=="Jy" &&
+            std::isfinite(data.observation(0).flux[StokesI][100]),"Write-back lost declarations or Stokes");
+    load({partial});
+    require(data.observation(0).unit(Rhc).empty() && data.observation(0).displayUnit(StokesI)=="uncertain units","Missing circular unit inferred");
+    expectError([&]{data.load({dir.string()+"/missing.fits"});}, "missing");
+    require(data.size()==1 && data.observation(0).filename=="partial.fits","Failed load replaced data");
+
 }
 
 void testPrecisionStorage(const fs::path& root, const fs::path& original)
@@ -545,7 +626,7 @@ void compareRecords(const Observation& a, const Observation& b)
             a.fileTime == b.fileTime && a.fileSize == b.fileSize && a.format == b.format &&
             a.properties() == b.properties() && a.jd == b.jd && a.mjd == b.mjd &&
             a.decimalYear == b.decimalYear && a.dateTime == b.dateTime &&
-            a.intensityUnit == b.intensityUnit &&
+            a.intensityUnit == b.intensityUnit && a.circularUnits == b.circularUnits &&
             a.systemTemperature == b.systemTemperature && a.azimuth == b.azimuth &&
             a.elevation == b.elevation && a.zenithDistance == b.zenithDistance &&
             a.restFrequencyMHz == b.restFrequencyMHz && a.bandwidthMHz == b.bandwidthMHz &&

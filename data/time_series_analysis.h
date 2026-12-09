@@ -26,6 +26,8 @@ struct Sample {
 struct Prepared {
     std::shared_ptr<const Snapshot> source;
     Polarization polarization = StokesI;
+    std::string unit;
+    AmplitudeUnitSummary unitDiagnostic;
     Selection selection;
     Statistics statistics;
     std::vector<Sample> samples;

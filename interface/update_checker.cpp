@@ -20,7 +20,7 @@ constexpr char retryAfterKey[] = "Updates/retryAfterUtc";
 constexpr char skippedVersionKey[] = "Updates/skippedVersion";
 constexpr qint64 checkIntervalSeconds = 24 * 60 * 60;
 constexpr qint64 maxReplyBytes = 1024 * 1024;
-constexpr char releasePath[] = "https://github.com/dachshund-ncu/rt4svpp/releases/tag/";
+constexpr char releasePath[] = "/dachshund-ncu/rt4svpp/releases/tag/";
 
 QVersionNumber releaseVersion(const QString& tag)
 {
@@ -39,6 +39,15 @@ UpdateResult failure(const QString& message)
 {
     return {UpdateResult::Failed, {}, {}, message};
 }
+}
+
+bool isSupportedReleaseUrl(const QUrl& url)
+{
+    const auto path=url.path();
+    const auto prefix=QString::fromLatin1(releasePath);
+    return url.isValid() && url.scheme()=="https" && url.host()=="github.com" &&
+        url.port()==-1 && url.userInfo().isEmpty() && !url.hasQuery() && !url.hasFragment() &&
+        path.startsWith(prefix) && !releaseVersion(path.mid(prefix.size())).isNull();
 }
 
 UpdateChecker::UpdateChecker(const QString& installedVersion, QNetworkAccessManager& network,
@@ -191,6 +200,8 @@ UpdateResult UpdateChecker::readResult(QNetworkReply& reply, bool timedOut)
     if (version <= installedVersion_)
         return {UpdateResult::UpToDate, {}, {}, {}};
 
-    return {UpdateResult::Available, tag.startsWith('v') ? tag.mid(1) : tag,
-            QUrl(QString::fromLatin1(releasePath) + tag), {}};
+    const QUrl page(response.value("html_url").toString(), QUrl::StrictMode);
+    if (!isSupportedReleaseUrl(page) || page.path() != QString::fromLatin1(releasePath) + tag)
+        return failure(tr("GitHub returned an invalid or unsupported release URL."));
+    return {UpdateResult::Available, tag.startsWith('v') ? tag.mid(1) : tag, page, {}};
 }

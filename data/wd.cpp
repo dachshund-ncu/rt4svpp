@@ -12,19 +12,26 @@ void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch,
         if (observation(epoch).velocityKmPerSecond != reference)
             throw std::invalid_argument("Legacy rectangular dynamic spectrum export requires identical native velocity grids. Export individual native spectra instead.");
 
+    const auto diagnostic = unitDiagnostic(min_epoch,max_epoch);
+
     // otwieramy plik do zapistwania
     ExportFile dynSpecFile(path.empty() ? getDynSpecFileName(min_epoch, max_epoch) : path);
 
     int columnw = 15;
     // nagłówek
     ExportTable table(dynSpecFile, exportSeparator());
-    table.intensityComment(intensityUnit());
+    const auto unit = diagnostic.label();
+    const bool mixed = diagnostic.mixed();
+    table.intensityComment(unit);
+    table.unitWarning(diagnostic);
+    if (mixed && !table.isCsv()) table.unitColumns(false);
     if (table.isCsv()) {
         table.text("nr");
         if (isotimeInclude)
             table.text("time_in_isoformat");
         table.columns({"MJD", "year", "channel", "V_lsr (km/s)"});
-        table.fluxColumns(intensityUnit());
+        table.fluxColumns(mixed ? "" : unit);
+        if (mixed) table.unitColumns(false);
         table.endRow();
     } else {
         dynSpecFile << "# ----------------------------------------------" << std::endl;
@@ -69,6 +76,7 @@ void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch,
             table.number(observation(i).rms[Lhc], rowWidth);
             table.number(observation(i).flux[Rhc][j], rowWidth);
             table.number(observation(i).rms[Rhc], rowWidth);
+            if (mixed) table.rowUnits(observation(i).displayUnits());
             table.endRow();
         }
 

@@ -2,6 +2,8 @@
 #define RT4SVPP_EXPORT_TABLE_H
 
 #include <filesystem>
+#include <array>
+#include "observation.h"
 #include <fstream>
 #include <iomanip>
 #include <stdexcept>
@@ -63,6 +65,52 @@ public:
             text(unit.empty() ? name : std::string(name) + " (" + unit + ")");
     }
 
+    // Mixed tables preserve the native unit of each individual result.
+    void unitColumns(bool integrated = false)
+    {
+        if (isCsv()) {
+            columns({"I_unit", "V_unit", "LHC_unit", "RHC_unit"});
+            if (!csvUnitStatus.empty()) text("amplitude_unit_status");
+        } else output << "# Last four fields: I_unit V_unit LHC_unit RHC_unit"
+                    << (integrated ? " (integrated amplitudes)" : "") << '\n';
+    }
+
+    void rowUnits(const std::array<std::string,4>& units, bool integrated = false)
+    {
+        for (auto unit : units) {
+            if (integrated) unit += " km/s";
+            if (isCsv()) text(unit);
+            else output << std::quoted(unit) << ' ';
+        }
+        if (isCsv() && !csvUnitStatus.empty()) text(csvUnitStatus);
+    }
+
+    void unitWarning(const AmplitudeUnitSummary& summary)
+    {
+        if (!summary.mixed()) return;
+        if (isCsv()) {
+            csvUnitStatus = summary.conflicting
+                ? (summary.undeclared ? "conflicting and missing; no conversion" : "conflicting; no conversion")
+                : "declared and undeclared; no conversion";
+        } else output << "# Amplitude unit warning: " << summary.warning() << '\n';
+    }
+
+    // Aggregate results cannot attach a single input declaration to each
+    // channel. Preserve exact input epoch identity and circular declarations
+    // in a mixed-only metadata preamble (also for CSV).
+    void inputUnitProvenance(const AmplitudeUnitSummary& summary,
+                             const std::vector<Observation>& observations, int first, int last)
+    {
+        if (!summary.mixed()) return;
+        output << "# Amplitude unit warning: " << summary.warning() << '\n';
+        output << "# Input units: epoch observation_path LHC_unit RHC_unit\n";
+        for (int i=first-1; i<last; ++i) {
+            const auto& record=observations.at(i);
+            output << "# " << i+1 << ' ' << std::quoted(record.absolutePath) << ' '
+                   << std::quoted(record.displayUnit(Lhc)) << ' ' << std::quoted(record.displayUnit(Rhc)) << '\n';
+        }
+    }
+
     void intensityComment(const std::string& unit)
     {
         if (!isCsv() && !unit.empty())
@@ -122,6 +170,7 @@ private:
     std::ostream& output;
     char separator;
     bool firstField = true;
+    std::string csvUnitStatus;
 };
 
 #endif

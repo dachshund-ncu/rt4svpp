@@ -27,6 +27,11 @@ std::string Observation::properties() const
            << "AZ = " << azimuth << '\n'
            << "Z = " << zenithDistance << '\n'
            << "TSYS = " << systemTemperature << '\n'
-           << "Intensity unit = " << (intensityUnit.empty() ? "Undeclared" : intensityUnit) << '\n';
+           << "Intensity unit = " << (unitSummary().empty() ? "Undeclared" : unitSummary()) << '\n';
+    if (unitDiagnostic().mixed())
+        output << "LHC unit = " << displayUnit(Lhc) << '\n'
+               << "RHC unit = " << displayUnit(Rhc) << '\n'
+               << "Stokes I/V unit = " << displayUnit(StokesI) << '\n'
+               << "Amplitude unit warning = " << unitDiagnostic().warning() << '\n';
     return output.str();
 }

@@ -24,10 +24,13 @@ void spectral_container::saveAverOverTime(int begin_epoch, int end_epoch, const 
     int columnw = 13;
     // piszemy nagłówek pliku
     ExportTable table(averTime, exportSeparator());
-    table.intensityComment(intensityUnit());
+    const auto diagnostic = unitDiagnostic(begin_epoch,end_epoch);
+    const auto unit = diagnostic.label();
+    table.intensityComment(unit);
+    table.inputUnitProvenance(diagnostic, observations(), begin_epoch, end_epoch);
     if (table.isCsv()) {
         table.columns({"channel", "V_lsr (km/s)"});
-        table.fluxColumns(intensityUnit());
+        table.fluxColumns(unit);
         table.endRow();
     } else {
         averTime << "# ----------------------------------------------" << std::endl;

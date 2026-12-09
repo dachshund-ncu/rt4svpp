@@ -32,19 +32,6 @@ spectral_container::RmsWindows defaultRmsWindows(std::size_t channelCount)
     return {first, last, count + 1 - last, count + 1 - first};
 }
 
-void validateIntensityUnits(const std::vector<Observation>& observations)
-{
-    if (observations.empty())
-        return;
-    const auto& first = observations.front();
-    for (const auto& record : observations) {
-        if (record.intensityUnit != first.intensityUnit)
-            throw std::invalid_argument("Incompatible intensity units: " + first.filename +
-                " (" + (first.intensityUnit.empty() ? "undeclared" : first.intensityUnit) + ") and " +
-                record.filename + " (" + (record.intensityUnit.empty() ? "undeclared" : record.intensityUnit) + ")");
-    }
-}
-
 // Reuse exact immutable coordinates, not merely tolerance-compatible ones.
 class AxisPool {
 public:
@@ -262,7 +249,6 @@ spectral_container::spectral_container(std::vector<Observation> observations, fs
     }
     if (empty())
         return;
-    validateIntensityUnits(observations_);
     sourceName_ = observations_.back().source;
     commonChannelCount_ = sortAndFindCommonWidth(observations_);
     rmsWindows_ = defaultRmsWindows(commonChannelCount_);
@@ -346,7 +332,6 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
     decodeObservations(paths, admitted, loaded, metrics, progress, cancelled);
     checkCancelled(cancelled);
     const auto finalizeStart = Clock::now();
-    validateIntensityUnits(loaded);
     auto source = loaded.back().source;
     const auto width = sortAndFindCommonWidth(loaded);
     const auto windows = customRmsWindows_.value_or(defaultRmsWindows(width));
@@ -356,9 +341,9 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
             spectral_analysis::validateRmsWindows(windows, observation.channels.size());
             for (std::size_t pol = 0; pol < polarizationCount; ++pol)
                 observation.rms[pol] = spectral_analysis::rms(observation.flux[pol], windows);
-            if (std::any_of(observation.rms.begin(), observation.rms.end(),
-                            [](double rms) { return !std::isfinite(rms); }))
-                throw std::invalid_argument("Invalid polarization samples in RMS windows or RMS overflow.");
+            for (std::size_t pol = 0; pol < polarizationCount; ++pol)
+                if (!std::isfinite(observation.rms[pol]))
+                    throw std::invalid_argument("Invalid polarization samples in RMS windows or RMS overflow.");
         } catch (const std::exception& error) {
             throw std::runtime_error(observation.absolutePath + ": " + error.what());
         }
@@ -398,6 +383,18 @@ void spectral_container::flag(int epoch)
         throw std::runtime_error("The dataset has no observation flag file.");
     observation_flags::append(activeFlagFile_, observation(epoch - 1).filename);
 }
+
+AmplitudeUnitSummary spectral_container::unitDiagnostic(int first, int last, Polarization pol) const
+{
+    validateEpochRange(first,last);
+    AmplitudeUnitSummary summary;
+    for (int i=first-1; i<last; ++i) summary.merge(observation(i).unitDiagnostic(pol));
+    return summary;
+}
+
+std::string spectral_container::intensityUnit() const { return unitDiagnostic().label(); }
+bool spectral_container::mixedUnits() const { return unitDiagnostic().mixed(); }
+std::string spectral_container::polarizationUnit(Polarization pol) const { return unitDiagnostic(pol).display(); }
 
 void spectral_container::validateChannelRange(int first, int last) const
 {

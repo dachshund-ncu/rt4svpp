@@ -19,6 +19,9 @@ struct UpdateResult
     QString error;
 };
 
+// Accept only release pages for this project, not arbitrary desktop protocols.
+bool isSupportedReleaseUrl(const QUrl& url);
+
 class UpdateChecker : public QObject
 {
     Q_OBJECT

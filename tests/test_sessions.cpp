@@ -2,6 +2,10 @@
 #include "interface/session.h"
 #include "UI/export_destination.h"
 #include "UI/decimal_year_axis.h"
+#include "UI/update_notifications.h"
+#include <QStatusBar>
+#include <QSizeGrip>
+#include <QClipboard>
 #include <fitsio.h>
 #include <QFileDialog>
 #include <QProgressBar>
@@ -1566,6 +1570,220 @@ private slots:
         QCOMPARE(view->lcsPlot->xAxis2->range(),view->lcsPlot->xAxis->range());
     }
 
+    void statusBarAppearance()
+    {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("epoch.fits"));
+        body window;window.resize(1440,900);window.show();
+        auto* bar=window.statusBar();
+        const QString message="Conflicting amplitude units: raw arithmetic may be physically meaningless; no conversion.";
+        QVERIFY(bar->isVisible());QVERIFY(bar->isSizeGripEnabled());
+        auto* grip=bar->findChild<QSizeGrip*>();QVERIFY(grip);
+        QVERIFY(!(window.windowState() & (Qt::WindowMaximized | Qt::WindowFullScreen)));
+        const auto paintedGrip=[&](const QPixmap& pixmap, const QColor& background) {
+            const auto image=pixmap.toImage();
+            const auto dpr=pixmap.devicePixelRatio();
+            const QRect area=grip->geometry();
+            int painted=0;
+            for(int y=qRound(area.y()*dpr); y<qRound((area.y()+area.height())*dpr); ++y)
+                for(int x=qRound(area.x()*dpr); x<qRound((area.x()+area.width())*dpr); ++x)
+                    if(image.valid(x,y) && image.pixelColor(x,y)!=background) ++painted;
+            return painted;
+        };
+        bar->showMessage(message);
+        int height=0;
+        for(bool dark:{true,false}){
+            window.set_dark_mode(dark);QCoreApplication::processEvents();
+            QCOMPARE(bar->currentMessage(),message);
+            QVERIFY(grip->isVisible());
+            QCOMPARE(grip->geometry().bottomRight(),bar->rect().bottomRight());
+            QCOMPARE(bar->height(),bar->sizeHint().height());
+            if(height) QCOMPARE(bar->height(),height);
+            height=bar->height();
+            const auto pixmap=bar->grab();
+            const auto image=pixmap.toImage();
+            const int x=image.width()/2;
+            QCOMPARE(image.pixelColor(x,0),QColor(dark?"#484848":"#D6C4CC"));
+            QCOMPARE(image.pixelColor(x,image.height()/2),QColor(dark?"#252525":"#FBF0F3"));
+            QCOMPARE(bar->palette().color(QPalette::WindowText),QColor(dark?"#FFFFFF":"#21191D"));
+            QVERIFY2(paintedGrip(pixmap,QColor(dark?"#252525":"#FBF0F3"))>0,
+                     "QSizeGrip is visible to Qt but the style paints no resize glyph");
+            const auto directory=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+            if(!directory.isEmpty()){
+                QVERIFY(QDir().mkpath(directory));
+                QVERIFY(pixmap.save(QDir(directory).filePath(dark?"statusbar-dark.png":"statusbar-light.png")));
+                QVERIFY(window.grab().save(QDir(directory).filePath(dark?"statusbar-window-dark.png":"statusbar-window-light.png")));
+            }
+        }
+        // Let Qt manage visibility on maximization/restoration. Never force a
+        // resize grip onto a maximized or full-screen window.
+        // On Wayland the compositor's configure arrives asynchronously;
+        // let the maximize configure settle before requesting restoration.
+        window.showMaximized();
+        QTRY_VERIFY(window.isMaximized());
+        QTRY_VERIFY(!grip->isVisible());
+        QTest::qWait(200);
+        window.showNormal();
+        QTest::qWait(200);
+        QTRY_VERIFY(!window.isMaximized());
+        QTRY_VERIFY(grip->isVisible());
+        QVERIFY(paintedGrip(bar->grab(),QColor("#FBF0F3"))>0);
+        QCOMPARE(bar->currentMessage(),message);
+        auto* welcome=window.findChild<WelcomeWidget*>();
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"epoch.fits"}));
+        QVERIFY(bar->isVisible());QVERIFY(bar->currentMessage().isEmpty());
+        QTRY_VERIFY(!window.isMaximized() && grip->isVisible());
+        bar->showMessage(message);
+        window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QVERIFY(bar->isVisible());QVERIFY(bar->currentMessage().isEmpty());
+        QTRY_VERIFY(!window.isMaximized() && grip->isVisible());
+    }
+
+    void mixedUnitsMaintenance()
+    {
+        QTemporaryDir root;QVERIFY(root.isValid());
+        const QString names[]={"jy.fits","kelvin.fits","conflict.fits"};
+        const QString fixtures[]={earlyFixture,nextFixture,lateFixture};
+        const char* left[]={"Jy","K","K"};const char* right[]={"Jy","K","Jy"};
+        for(int i=0;i<3;++i) {
+            auto path=root.filePath(names[i]);copyFixture(fixtures[i],path);
+            fitsfile* f=nullptr;int status=0;
+            fits_open_diskfile(&f,path.toUtf8().constData(),READWRITE,&status);
+            fits_movabs_hdu(f,2,nullptr,&status);
+            fits_update_key(f,TSTRING,"TUNIT1",const_cast<char*>(left[i]),nullptr,&status);
+            fits_update_key(f,TSTRING,"TUNIT2",const_cast<char*>(right[i]),nullptr,&status);
+            fits_close_file(f,&status);QCOMPARE(status,0);
+        }
+        copyFixture(lateFixture,root.filePath("unknown.fits"));
+        body window;window.resize(1440,900);window.show();
+        auto* welcome=window.findChild<WelcomeWidget*>();
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"jy.fits","kelvin.fits","conflict.fits"}));
+        auto* view=window.dynspecWidget;auto* data=view->dataTable;
+        QCOMPARE(data->size(),std::size_t(3));QVERIFY(data->mixedUnits());
+        QVERIFY(window.statusBar()->isVisible());QVERIFY(window.statusBar()->currentMessage().contains("physically meaningless"));
+        QVERIFY(view->colorbar->label().contains("mixed units"));
+        const QString screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        auto capture=[&](QWidget* widget,QString name) {
+            if(!screenshots.isEmpty()){QDir().mkpath(screenshots);QCoreApplication::processEvents();QVERIFY(widget->grab().save(QDir(screenshots).filePath(name+".png")));}
+        };
+        for(bool dark:{true,false}){
+            window.set_dark_mode(dark);
+            auto suffix=dark?"-dark":"-light";
+            view->choosePolI();view->setMapPressed(0,1000);
+            QVERIFY(view->spectrumPlot->yAxis->label().contains("(Jy)"));
+            capture(&window,QString("mixed-unit-jy")+suffix);
+            view->setMapPressed(1,1000);
+            QVERIFY(view->spectrumPlot->yAxis->label().contains("(K)"));
+            capture(&window,QString("mixed-unit-k")+suffix);
+            view->setMapPressed(2,1000);
+            QVERIFY(view->spectrumPlot->yAxis->label().contains("mixed units"));
+            QCOMPARE(view->heatMap->sample(2,1000),data->observation(2).flux[StokesI][1000]);
+            QVERIFY(std::isfinite(view->heatMap->sample(2,1000)));
+            capture(&window,QString("mixed-unit-stokes")+suffix);
+            view->choosePolLHC();QVERIFY(view->spectrumPlot->yAxis->label().contains("(K)"));
+            view->choosePolRHC();QVERIFY(view->spectrumPlot->yAxis->label().contains("(Jy)"));
+            capture(&window,QString("mixed-unit-native-rhc")+suffix);
+        }
+        auto* single=window.ssWidget;
+        window.openSingleSpectrumA->trigger();
+        single->addSpectrumToPlot(0,StokesI);QVERIFY(single->SingleSpectrumWidget->yAxis->label().contains("(Jy)"));
+        for(bool dark:{true,false}){window.set_dark_mode(dark);capture(&window,dark?"single-jy-dark":"single-jy-light");}
+        single->pop();single->addSpectrumToPlot(1,StokesI);QVERIFY(single->SingleSpectrumWidget->yAxis->label().contains("(K)"));
+        for(bool dark:{true,false}){window.set_dark_mode(dark);capture(&window,dark?"single-k-dark":"single-k-light");}
+        single->addSpectrumToPlot(2,Rhc);QVERIFY(single->SingleSpectrumWidget->yAxis->label().contains("mixed units"));
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        bool completed=false;
+        QTimer::singleShot(0,&window,[&]{
+            if(auto* dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                completed=dlg->windowTitle()=="Message to you";dlg->accept();
+            }
+        });
+        window.averOverTimeWidget->startingChannelInt->setRange(1,3);
+        window.averOverTimeWidget->endingChannelInt->setRange(1,3);
+        window.averOverTimeWidget->startingChannelInt->setValue(1);
+        window.averOverTimeWidget->endingChannelInt->setValue(2);
+        window.averOverTimeWidget->make->click();
+        QVERIFY(completed);
+        QVERIFY(QFileInfo::exists(QString::fromStdString(data->getAverOverTimeFileName(1,2))));
+        QVERIFY(contents(QString::fromStdString(data->getAverOverTimeFileName(1,2))).contains("Amplitude unit warning"));
+        // Mixed snapshots use every numerically valid epoch.
+        spectral_container::VelocityAverage source{};
+        source.intensityUnit="mixed units";source.lowerVelocity=source.upperVelocity=source.centralVelocity=1;
+        for(int i=0;i<24;++i){
+            spectral_container::VelocityAverageEpoch epoch{};
+            epoch.mjd=55000+i;epoch.observationNumber=i+1;epoch.flux.fill(3+std::sin(i*.7));epoch.rms.fill(.1);
+            std::array<std::string,4> units;units.fill(i%3==0?"K":i%3==1?"Jy":"");epoch.units=units;source.epochs.push_back(epoch);
+        }
+        auto* collection=window.lightCurveWidget;window.openLightCurveA->trigger();
+        collection->addCurve(source,StokesI,false);collection->curveList->setCurrentRow(0);
+        collection->connected->setChecked(true);
+        QCOMPARE(collection->plot->graph(0)->lineStyle(),QCPGraph::lsLine);
+        collection->connected->setChecked(false);
+        QCOMPARE(collection->plot->graph(0)->lineStyle(),QCPGraph::lsNone);
+        collection->connected->setChecked(true);
+        collection->markers->setChecked(false);
+        QCOMPARE(collection->plot->graph(0)->scatterStyle().shape(),QCPScatterStyle::ssNone);
+        collection->markers->setChecked(true);
+        QCOMPARE(collection->plot->graph(0)->scatterStyle().shape(),QCPScatterStyle::ssDisc);
+        auto* analysis=collection->openAnalysis();QVERIFY(analysis);
+        QVERIFY(analysis->computeButton->isEnabled());
+        analysis->periodMin->setText("4");analysis->periodMax->setText("20");
+        QVERIFY(analysis->computeButton->isEnabled());analysis->computeButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!analysis->busy(),15000);QVERIFY(analysis->currentResult());
+        QCOMPARE(analysis->result()->input.unit,std::string("mixed units"));QCOMPARE(analysis->result()->input.samples.size(),std::size_t(24));
+        QVERIFY(analysis->phasePlot->yAxis->label().contains("(mixed units)"));
+        analysis->phaseOffset->setValue(250);
+        QVERIFY(analysis->currentResult());QCOMPARE(analysis->phasePlot->graph(0)->data()->size(),24);
+        for(bool dark:{true,false}){window.set_dark_mode(dark);capture(&window,dark?"mixed-all-analysis-dark":"mixed-all-analysis-light");}
+        for(const auto& known:std::vector<std::string>{"jy.fits","kelvin.fits"}) {
+            emit welcome->sessionRequested(definition(root.path(),InputType::Files,{known,"unknown.fits"}));
+            QTRY_COMPARE(data->size(),std::size_t(2));
+            QVERIFY(data->mixedUnits());QVERIFY(!data->unitDiagnostic().conflicting);
+            QVERIFY(window.statusBar()->currentMessage().contains("Uncertain amplitude units"));
+            view->choosePolI();view->setMapPressed(1,1000);
+            QVERIFY(view->colorbar->label().contains("uncertain units"));
+            QVERIFY(view->spectrumPlot->yAxis->label().contains("undeclared"));
+            QVERIFY(std::isfinite(view->heatMap->sample(1,1000)));
+            for(bool dark:{true,false}){window.set_dark_mode(dark);capture(&window,QString::fromStdString(known)+(dark?"-unknown-dark":"-unknown-light"));}
+        }
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"jy.fits"}));
+        QVERIFY(window.statusBar()->isVisible());QVERIFY(window.statusBar()->currentMessage().isEmpty());QVERIFY(!data->mixedUnits());
+    }
+
+    void updateReleaseHandoff()
+    {
+        body window;window.resize(1024,650);window.show();QMenu menu;
+        const QUrl url("https://github.com/dachshund-ncu/rt4svpp/releases/tag/v9.1.2");
+        QUrl received;int calls=0;bool succeeds=true;
+        UpdateNotifications notification(window,menu,"2.0.1",[&](const QUrl& page){received=page;++calls;return succeeds;});
+        auto dialogButton=[](QMessageBox* dlg,const QString& text)->QAbstractButton*{
+            for(auto* button:dlg->buttons())if(button->text()==text)return button;
+            return nullptr;
+        };
+        auto launch=[&](){
+            notification.showResult({UpdateResult::Available,"9.1.2",url,{}});
+            auto* dlg=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if(!dlg)dlg=window.findChild<QMessageBox*>();
+            QVERIFY(dlg);auto* release=dialogButton(dlg,"Open release page");QVERIFY(release);release->click();
+        };
+        launch();QTRY_COMPARE(calls,1);QCOMPARE(received,url);
+        QVERIFY(!window.findChild<QMessageBox*>("releaseUrlFallback"));
+        succeeds=false;launch();QTRY_COMPARE(calls,2);
+        auto* fallback=window.findChild<QMessageBox*>("releaseUrlFallback");
+        QVERIFY(fallback);QVERIFY(fallback->text().contains(url.toString()));
+        auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!screenshots.isEmpty()){
+            QDir().mkpath(screenshots);
+            for(bool dark:{true,false}){window.set_dark_mode(dark);QCoreApplication::processEvents();QVERIFY(fallback->grab().save(QDir(screenshots).filePath(dark?"update-fallback-dark.png":"update-fallback-light.png")));}
+        }
+        auto* copy=dialogButton(fallback,"Copy release URL");QVERIFY(copy);copy->click();QCOMPARE(QApplication::clipboard()->text(),url.toString());
+        QCoreApplication::processEvents();
+        notification.showResult({UpdateResult::Available,"9.1.2",QUrl("file:///tmp/release"),{}});
+        auto* invalid=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if(!invalid)invalid=window.findChild<QMessageBox*>();
+        QVERIFY(invalid);QVERIFY(invalid->text().contains("Invalid or unsupported"));QCOMPARE(calls,2);invalid->close();
+    }
+
     void timeSeriesAnalysisWorkflow()
     {
         QTemporaryDir root;QVERIFY(root.isValid());
@@ -1635,6 +1853,41 @@ private slots:
         QCOMPARE(analysis->spectralWindow->graph(0)->data()->at(3)->value,analysis->result()->trials[count-4].weightedWindow);
         analysis->periodogram->xAxis->setRange(10,20);QCOMPARE(analysis->spectralWindow->xAxis->range(),QCPRange(10,20));
         analysis->spectralWindow->xAxis->setRange(12,25);QCOMPARE(analysis->periodogram->xAxis->range(),QCPRange(12,25));
+        const auto phaseAnchor=analysis->referenceMjd->text().toDouble();
+        const auto otherReference=other->referenceMjd->text();
+        analysis->selectedPeriod->setText("20");
+        analysis->phaseOffset->setValue(1000);QCOMPARE(analysis->referenceMjd->text().toDouble(),phaseAnchor+20);
+        analysis->phaseOffset->setValue(250);QCOMPARE(analysis->referenceMjd->text().toDouble(),phaseAnchor+5);
+        QCOMPARE(analysis->phaseOffsetLabel->text(),QString("0.250"));
+        QCOMPARE(other->phaseOffset->value(),0);QCOMPARE(other->referenceMjd->text(),otherReference);
+        analysis->selectedPeriod->setText("40");QCOMPARE(analysis->referenceMjd->text().toDouble(),phaseAnchor+10);
+        analysis->referenceMjd->setText("55020");QCOMPARE(analysis->phaseOffset->value(),0);
+        analysis->selectedPeriod->setText("17.3");
+        const auto* stableResult=&*analysis->result();
+        analysis->phasePlot->xAxis->setRange(.2,.8);
+        for(int i=0;i<40;++i){analysis->phaseOffset->setValue(1000);analysis->phaseOffset->setValue(123);QCOMPARE(analysis->referenceMjd->text().toDouble(),55020+0.123*17.3);}
+        QCOMPARE(analysis->phasePlot->xAxis->range(),QCPRange(.2,.8));QCOMPARE(&*analysis->result(),stableResult);
+        const auto effectiveReference=analysis->referenceMjd->text().toDouble();
+        auto shifted=time_series::fold(analysis->result()->input,17.3,effectiveReference);
+        std::stable_sort(shifted.begin(),shifted.end(),[](auto a,auto b){return a.phase<b.phase;});
+        QCOMPARE(analysis->phasePlot->graph(0)->data()->at(0)->key,shifted.front().phase);
+        const auto fittedModel=time_series::fit(analysis->result()->input,1/17.3);
+        QCOMPARE(analysis->phasePlot->graph(1)->data()->at(0)->value,fittedModel.evaluatePhase(0,effectiveReference));
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        auto* phaseData=window.dynspecWidget->dataTable;
+        phaseData->setExportFormat(spectral_container::ExportFormat::Csv,';');
+        analysis->exportFolded();
+        QFileInfo offsetBase(QString::fromStdString(phaseData->getVelocityAverageFileName(*analysis->source())));
+        auto offsetExport=contents(offsetBase.absolutePath()+"/"+offsetBase.completeBaseName()+"_analysis_1_folded.csv");
+        QVERIFY(offsetExport.contains(("reference_MJD = "+QString::number(effectiveReference,'g',17)).toUtf8()));
+        const auto phaseScreens=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!phaseScreens.isEmpty()){
+            QDir().mkpath(phaseScreens);collection->tabs->setCurrentWidget(analysis);
+            auto* controls=analysis->findChild<QTabWidget*>("analysisControlTabs");controls->setCurrentIndex(1);
+            analysis->phaseOffset->setValue(500);analysis->resetZoom();
+            for(bool dark:{true,false}){window.set_dark_mode(dark);QCoreApplication::processEvents();QVERIFY(window.grab().save(QDir(phaseScreens).filePath(dark?"phase-offset-dark.png":"phase-offset-light.png")));}
+        }
+        analysis->resetPhaseOffset->click();QCOMPARE(analysis->phaseOffset->value(),0);QCOMPARE(analysis->referenceMjd->text().toDouble(),55020.);
         analysis->selectedPeriod->setText("17.3");analysis->referenceMjd->setText("55020");analysis->updateFold();
         QCOMPARE(analysis->phasePlot->graph(0)->data()->size(),220);
         analysis->twoCycles->setChecked(true);QCOMPARE(analysis->phasePlot->graph(0)->data()->size(),440);

@@ -3,6 +3,7 @@
 
 #include "spectral_storage.h"
 #include <array>
+#include <optional>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -13,6 +14,38 @@ enum Polarization : unsigned int { StokesI, StokesV, Lhc, Rhc };
 inline constexpr std::size_t polarizationCount = 4;
 inline constexpr std::size_t maskedEdgeChannels = 24;
 
+// Metadata only: exact effective declarations, without inference or conversion.
+// A missing declaration is uncertainty, not a numerical or physical veto.
+struct AmplitudeUnitSummary
+{
+    std::string declared;
+    bool undeclared = false;
+    bool conflicting = false;
+
+    void add(const std::string& unit) {
+        if (unit.empty()) undeclared = true;
+        else if (declared.empty()) declared = unit;
+        else if (declared != unit) conflicting = true;
+    }
+    void merge(const AmplitudeUnitSummary& other) {
+        if (!other.declared.empty()) add(other.declared);
+        undeclared |= other.undeclared;
+        conflicting |= other.conflicting;
+    }
+    bool mixed() const { return conflicting || (undeclared && !declared.empty()); }
+    std::string label() const {
+        return conflicting ? "mixed units" : mixed() ? "uncertain units" : declared;
+    }
+    std::string display() const { return label().empty() ? "undeclared" : label(); }
+    std::string warning() const {
+        if (conflicting)
+            return undeclared ? "Conflicting and missing amplitude units: raw arithmetic may be physically meaningless; no conversion."
+                              : "Conflicting amplitude units: raw arithmetic may be physically meaningless; no conversion.";
+        if (mixed()) return "Uncertain amplitude units: declared and undeclared values mixed; no conversion.";
+        return {};
+    }
+};
+
 struct Observation
 {
     std::array<SampleRow, polarizationCount> flux;
@@ -20,6 +53,22 @@ struct Observation
     SharedAxis channels;
     // Empty means undeclared; never infer or convert intensity units.
     std::string intensityUnit;
+    // Explicit circular units are stored when they differ. Homogeneous and
+    // legacy in-memory records retain the existing single-unit representation.
+    std::optional<std::array<std::string, 2>> circularUnits;
+    AmplitudeUnitSummary unitDiagnostic(std::size_t pol = StokesI) const {
+        AmplitudeUnitSummary summary;
+        if (!circularUnits) summary.add(intensityUnit);
+        else if (pol >= Lhc) summary.add((*circularUnits)[pol-Lhc]);
+        else { summary.add((*circularUnits)[0]); summary.add((*circularUnits)[1]); }
+        return summary;
+    }
+    std::string unit(std::size_t pol) const { return unitDiagnostic(pol).label(); }
+    std::string displayUnit(std::size_t pol) const { return unitDiagnostic(pol).display(); }
+    std::string unitSummary() const { return unitDiagnostic().label(); }
+    std::array<std::string, polarizationCount> displayUnits() const {
+        return {displayUnit(StokesI), displayUnit(StokesV), displayUnit(Lhc), displayUnit(Rhc)};
+    }
     std::array<double, polarizationCount> rms{};
     std::array<double, polarizationCount> normalization{1., 1., 1., 1.};
 

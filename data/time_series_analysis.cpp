@@ -134,9 +134,11 @@ Prepared prepare(std::shared_ptr<const Snapshot> source,Polarization pol,const S
         // Validity first: a missing first occurrence must not hide a later valid record.
         if(!seen.insert(e.mjd).second) {++p.statistics.duplicates;continue;}
         p.samples.push_back({i,e.mjd,y,r,effective,1});
+        p.unitDiagnostic.merge(e.unitDiagnostic(pol,p.source->intensityUnit));
         minError=std::min(minError,effective);
         low=std::min(low,e.mjd);high=std::max(high,e.mjd);
     }
+    p.unit=p.unitDiagnostic.label();
     p.statistics.unique=p.samples.size();
     if(p.samples.empty()) return p;
     p.origin=p.samples.front().mjd;p.statistics.baseline=high-low;
@@ -306,7 +308,17 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
     const char* pols[]={"I","V","LHC","RHC"};
     auto meta=[&](const char* key,const auto& value){file<<"# "<<key<<" = "<<value<<'\n';};
     meta("source_curve",label);meta("polarization",pols[p.polarization]);
-    meta("unit",source.intensityUnit.empty()?"undeclared":source.intensityUnit);
+    meta("unit",p.unit.empty()?"undeclared":p.unit);
+    if (p.unitDiagnostic.mixed()) {
+        meta("amplitude_unit_warning",p.unitDiagnostic.warning());
+        file << "# Input units: snapshot_index observation_path LHC_unit RHC_unit\n";
+        for (const auto& sample:p.samples) {
+            const auto& e=source.epochs.at(sample.sourceIndex);
+            const auto units=e.displayUnits(source.intensityUnit);
+            file << "# " << sample.sourceIndex+1 << ' ' << std::quoted(e.observationPath) << ' '
+                 << std::quoted(units[Lhc]) << ' ' << std::quoted(units[Rhc]) << '\n';
+        }
+    }
     meta("source_type",source.mode==Snapshot::Mode::NearestVelocity?"nearest velocity":source.mode==Snapshot::Mode::VelocityInterval?"velocity AOV":"legacy channels");
     meta("requested_lower_km_s",source.lowerVelocity);meta("requested_upper_km_s",source.upperVelocity);
     meta("reference_path",source.referencePath);meta("reference_epoch",source.referenceEpoch);
@@ -326,6 +338,7 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
         meta("model_origin_MJD",model.origin);meta("model_offset",model.offset);meta("model_cos",model.cosine);meta("model_sin",model.sine);
         table.columns({"observation_number","source_snapshot_index","observation_path","MJD","phase","amplitude","original_RMS","effective_uncertainty","fit_weight","model_amplitude","sampled_mean_km/s"});
         if(velocityInfo)table.columns({"native_first_channel","native_last_channel","native_channel_count","sampled_min_km/s","sampled_max_km/s"});
+        if(p.unitDiagnostic.mixed()) table.columns({"I_unit","V_unit","LHC_unit","RHC_unit"});
         table.endRow();
         for(const auto& point:points) {
             const auto& sample=p.samples.at(point.sampleIndex);
@@ -339,6 +352,7 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
                 table.number(e.native.first,0);table.number(e.native.last,0);table.number(e.native.count,0);
                 table.number(e.native.minimum,24);table.number(e.native.maximum,24);
             }
+            if(p.unitDiagnostic.mixed()) table.rowUnits(e.displayUnits(source.intensityUnit));
             table.endRow();
         }
     } else {

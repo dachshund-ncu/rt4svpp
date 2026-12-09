@@ -187,7 +187,7 @@ void light_curve_widget::addCurve(spectral_container::VelocityAverage result, Po
     auto snapshot=std::make_shared<const spectral_container::VelocityAverage>(std::move(result));
     const auto id=nextCurve_++;
     curves.push_back({snapshot,polarization,id,graph,errors});
-    auto* item=new QListWidgetItem(QString("[%1] ").arg(id)+graph->name()+QString("\n%1").arg(QString::fromStdString(snapshot->intensityUnit.empty()?"undeclared":snapshot->intensityUnit)),curveList);
+    auto* item=new QListWidgetItem(QString("[%1] ").arg(id)+graph->name()+QString("\n%1").arg(QString::fromStdString(snapshot->polarizationUnit(polarization))),curveList);
     item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(Qt::Checked);item->setToolTip(item->text());
     curveList->setCurrentRow(curveList->count()-1);
     style();
@@ -287,6 +287,10 @@ void light_curve_widget::resetZoom()
 
 void light_curve_widget::style()
 {
+    auto diagnostic = curves.empty() ? dataset->unitDiagnostic() : AmplitudeUnitSummary{};
+    for (const auto& curve : curves) diagnostic.merge(curve.result->unitDiagnostic(curve.polarization));
+    plot->yAxis->setLabel(tr("Amplitude (%1)").arg(QString::fromStdString(diagnostic.display())));
+    plot->setToolTip(QString::fromStdString(diagnostic.warning()));
     static constexpr QRgb light[] = {0xFF1764B7,0xFFBC4B00,0xFF137B65,0xFF9B378B,0xFF967000,0xFF306D86,0xFFB23548,0xFF5849AC};
     static constexpr QRgb night[] = {0xFF68AFFF,0xFFFFAD65,0xFF55D4AE,0xFFE292CF,0xFFE4C453,0xFF72C7E6,0xFFFF8294,0xFFAA9AF8};
     for (std::size_t i = 0; i < curves.size(); ++i) {

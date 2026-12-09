@@ -129,8 +129,12 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
         "--aot"
     );
 
-    for (const auto& [first, last] : aotRanges)
+    for (const auto& [first, last] : aotRanges) {
         data.validateCommonGrid(first, last);
+    }
+
+    const auto warning = data.unitDiagnostic().warning();
+    if (!warning.empty()) output << "Warning: " << warning << '\n';
 
     const BatchExportSettings settings(data, options);
 

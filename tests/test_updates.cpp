@@ -19,7 +19,7 @@ QByteArray release(const QString& tag, bool draft = false, bool prerelease = fal
     return QJsonDocument(QJsonObject{
         {"tag_name", tag}, {"draft", draft}, {"prerelease", prerelease},
         {"published_at", "2026-01-01T10:00:00Z"},
-        {"html_url", "https://example.com/untrusted"}
+        {"html_url", "https://github.com/dachshund-ncu/rt4svpp/releases/tag/" + tag}
     }).toJson();
 }
 
@@ -144,6 +144,14 @@ private slots:
         add("missing fields", "1.9", R"({"tag_name":"v1.10"})", UpdateResult::Failed);
         add("missing publication date", "1.9",
             R"({"tag_name":"v1.10","draft":false,"prerelease":false})", UpdateResult::Failed);
+        auto withUrl=[](const QString& url){
+            auto obj=QJsonDocument::fromJson(release("v1.10")).object();
+            obj["html_url"]=url;return QJsonDocument(obj).toJson();
+        };
+        add("untrusted release URL", "1.9", withUrl("https://example.com/untrusted"), UpdateResult::Failed);
+        add("unsupported protocol", "1.9", withUrl("file:///tmp/release"), UpdateResult::Failed);
+        add("wrong release tag", "1.9", withUrl("https://github.com/dachshund-ncu/rt4svpp/releases/tag/v1.11"), UpdateResult::Failed);
+        add("missing release URL", "1.9", withUrl(""), UpdateResult::Failed);
         add("untrusted redirect", "1.9", {}, UpdateResult::Failed, "", 302);
         add("network failure", "1.9", {}, UpdateResult::Failed, "", 0, QNetworkReply::HostNotFoundError);
         add("server failure", "1.9", {}, UpdateResult::Failed, "", 500);

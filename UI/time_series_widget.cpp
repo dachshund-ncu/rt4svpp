@@ -76,8 +76,9 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
 {
     setObjectName("timeSeriesAnalysis");
     auto* outer=new QVBoxLayout(this);outer->setContentsMargins(4,4,4,4);outer->setSpacing(4);
-    auto* title=new QLabel(label_+tr(" · Unit: ")+QString::fromStdString(source_->intensityUnit.empty()?"undeclared":source_->intensityUnit),this);
-    title->setProperty("textRole","title");title->setWordWrap(true);outer->addWidget(title);
+    analysisTitle=new QLabel(label_+tr(" · Unit: ")+QString::fromStdString(source_->polarizationUnit(pol_)),this);
+    if (source_->unitDiagnostic(pol_).mixed()) analysisTitle->setText(analysisTitle->text()+QStringLiteral(" — ")+QString::fromStdString(source_->unitDiagnostic(pol_).warning()));
+    analysisTitle->setProperty("textRole","title");analysisTitle->setWordWrap(true);outer->addWidget(analysisTitle);
     auto* split=new QSplitter(Qt::Horizontal,this);split->setObjectName("analysisSplitter");outer->addWidget(split,1);
     auto* controlTabs=new QTabWidget(split);controlTabs->setObjectName("analysisControlTabs");
     auto* scroll=new QScrollArea(controlTabs);scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
@@ -125,6 +126,17 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     heading(detailLayout,tr("Phase folding"));
     auto* foldForm=new QFormLayout;foldForm->setSpacing(4);selectedPeriod=numberEdit(details,1,"selectedPeriod");referenceMjd=numberEdit(details,lo,"referenceMjd");
     foldForm->addRow(tr("Selected P (d)"),selectedPeriod);foldForm->addRow(tr("Reference MJD"),referenceMjd);detailLayout->addLayout(foldForm);
+    referenceAnchor_=lo;
+    auto* offsetRow=new QHBoxLayout;
+    phaseOffset=new QSlider(Qt::Horizontal,details);phaseOffset->setObjectName("phaseOffset");
+    phaseOffset->setRange(0,1000);phaseOffset->setSingleStep(1);phaseOffset->setPageStep(50);
+    phaseOffset->setAccessibleName(tr("Phase offset (cycles)"));
+    phaseOffsetLabel=new QLabel(tr("0.000"),details);phaseOffsetLabel->setObjectName("phaseOffsetValue");
+    resetPhaseOffset=new QPushButton(tr("Reset"),details);resetPhaseOffset->setObjectName("resetPhaseOffset");
+    resetPhaseOffset->setToolTip(tr("Restore the reference MJD anchor (zero phase offset)"));
+    offsetRow->addWidget(phaseOffset,1);offsetRow->addWidget(phaseOffsetLabel);offsetRow->addWidget(resetPhaseOffset);
+    foldForm->addRow(tr("Phase offset"),offsetRow);
+    phaseOffset->setToolTip(tr("Shift reference MJD from the anchor by up to one selected period. Editing Reference MJD sets a new anchor."));
     peakInfo=new QLabel(details);peakInfo->setWordWrap(true);detailLayout->addWidget(peakInfo);
     weightedWindow=new QCheckBox(tr("Weighted spectral window"),details);
     twoCycles=new QCheckBox(tr("Two phase cycles"),details);
@@ -152,8 +164,8 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     periodogram->setAccessibleName(tr("Periodogram — standard GLS power"));
     setupPlot(spectralWindow,tr("Period (days)"),tr("Window"));
     spectralWindow->setAccessibleName(tr("Spectral sampling window"));
-    setupPlot(phasePlot,tr("Phase"),source_->intensityUnit.empty()?tr("Amplitude"):tr("Amplitude (%1)").arg(QString::fromStdString(source_->intensityUnit)));
-    phasePlot->setAccessibleName(tr("Phase-folded light curve — %1").arg(QString::fromStdString(source_->intensityUnit.empty()?"undeclared":source_->intensityUnit)));
+    setupPlot(phasePlot,tr("Phase"),tr("Amplitude (%1)").arg(QString::fromStdString(source_->polarizationUnit(pol_))));
+    phasePlot->setAccessibleName(tr("Phase-folded light curve — %1").arg(QString::fromStdString(source_->polarizationUnit(pol_))));
     for(auto* p:{periodogram,spectralWindow,phasePlot}){p->installEventFilter(this);p->setMouseTracking(true);}
     plots->setContentsMargins(4,2,4,2);
     plots->setHandleWidth(6);
@@ -192,8 +204,10 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     connect(computeButton,&QPushButton::clicked,this,&TimeSeriesWidget::compute);connect(cancelButton,&QPushButton::clicked,this,&TimeSeriesWidget::cancelWork);
     connect(&poll_,&QTimer::timeout,this,&TimeSeriesWidget::pollJob);poll_.setInterval(25);
     connect(peakTable->selectionModel(),&QItemSelectionModel::currentRowChanged,this,[this](const QModelIndex& index){if(currentResult()&&index.isValid())selectFrequency(result_->trials[result_->peaks[index.row()]].frequency);});
-    for(auto* edit:{selectedPeriod,referenceMjd})connect(edit,&QLineEdit::textChanged,this,&TimeSeriesWidget::updateFold);
-    connect(referenceMjd,&QLineEdit::textEdited,this,[this]{referenceEdited_=true;});
+    connect(selectedPeriod,&QLineEdit::textChanged,this,[this]{syncPhaseReference();updateFold();});
+    connect(referenceMjd,&QLineEdit::textChanged,this,&TimeSeriesWidget::manualPhaseReference);
+    connect(phaseOffset,&QSlider::valueChanged,this,[this]{syncPhaseReference();updateFold();});
+    connect(resetPhaseOffset,&QPushButton::clicked,this,[this]{if (phaseOffset->value()) phaseOffset->setValue(0); else {syncPhaseReference();updateFold();}});
     for(auto* check:{twoCycles,markers})connect(check,&QCheckBox::toggled,this,&TimeSeriesWidget::updateFold);
     for(auto* check:{errorBars,modelOverlay})connect(check,&QCheckBox::toggled,this,[this]{
         forcePhaseYFit_=true;
@@ -203,7 +217,11 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     darthMode(true);parametersChanged();
 }
 TimeSeriesWidget::~TimeSeriesWidget(){cancelGesture();cancelWork();for(auto* plot:{periodogram,spectralWindow,phasePlot})plot->removeEventFilter(this);}
-ts::Selection TimeSeriesWidget::selection() const {return {read(epochMin),read(epochMax),weighted->isChecked(),calibration->isChecked(),calibration->isChecked()?read(calibrationPercent)/100.:.1};}
+ts::Selection TimeSeriesWidget::selection() const {
+    ts::Selection result{read(epochMin),read(epochMax),weighted->isChecked(),calibration->isChecked(),
+                         calibration->isChecked()?read(calibrationPercent)/100.:.1};
+    return result;
+}
 void TimeSeriesWidget::parametersChanged()
 {
     stale_=true;foldValid_=false;if(job_){job_->superseded=true;job_->cancel=true;}
@@ -225,6 +243,7 @@ void TimeSeriesWidget::updateButtons()
     for(auto* b:exports_)b->setEnabled(currentResult());
     if(exports_.size()==3)exports_[2]->setEnabled(currentResult()&&foldValid_);
     peakTable->setEnabled(currentResult());
+    phaseOffset->setEnabled(currentResult());resetPhaseOffset->setEnabled(currentResult());
     weightedWindow->setEnabled(currentResult()&&result_->input.selection.weighted);
 }
 void TimeSeriesWidget::compute()
@@ -272,7 +291,14 @@ void TimeSeriesWidget::publish()
     periodogram->graph(0)->setData(x,y,true);
     for(std::size_t i=0;i<levels_.size();++i){auto* level=levels_[i];level->setVisible(std::isfinite(r.thresholds[i]));if(level->visible()){level->point1->setCoords(1/r.grid.maximum,r.thresholds[i]);level->point2->setCoords(1/r.grid.minimum,r.thresholds[i]);}}
     peakModel_->publish(&r);
-    QSignalBlocker refBlock(referenceMjd);if(!referenceEdited_)referenceMjd->setText(num(r.input.origin,17));
+    const auto resultUnit=QString::fromStdString(r.input.unit.empty()?"undeclared":r.input.unit);
+    phasePlot->yAxis->setLabel(tr("Amplitude (%1)").arg(resultUnit));
+    analysisTitle->setText(label_+tr(" · Unit: %1").arg(resultUnit));
+    analysisTitle->setToolTip(QString::fromStdString(r.input.unitDiagnostic.warning()));
+    if (r.input.unitDiagnostic.mixed())
+        analysisTitle->setText(analysisTitle->text()+QStringLiteral(" — ")+QString::fromStdString(r.input.unitDiagnostic.warning()));
+    modelPeriod_=0.;
+    if(!referenceEdited_)referenceAnchor_=r.input.origin;
     weightedWindow->setChecked(false);updateWindow();
     selectFrequency(r.trials[r.peaks.front()].frequency);peakTable->selectRow(0);
     resetZoom();
@@ -295,8 +321,34 @@ void TimeSeriesWidget::updateWindow()
 void TimeSeriesWidget::selectFrequency(double frequency)
 {
     if(!(frequency>0)||!currentResult())return;
-    QSignalBlocker block(selectedPeriod);selectedPeriod->setText(num(1/frequency,17));updateFold();
+    QSignalBlocker block(selectedPeriod);selectedPeriod->setText(num(1/frequency,17));syncPhaseReference();updateFold();
 }
+void TimeSeriesWidget::syncPhaseReference()
+{
+    const double offset=phaseOffset->value()/1000.;
+    phaseOffsetLabel->setText(QString::number(offset,'f',3));
+    try {
+        const double period=read(selectedPeriod);
+        if (!(period>0)) return;
+        const double ref=referenceAnchor_+offset*period;
+        if (!std::isfinite(ref)) return;
+        QSignalBlocker block(referenceMjd);
+        referenceMjd->setText(num(ref,17));
+    } catch (const std::exception&) {}
+}
+
+void TimeSeriesWidget::manualPhaseReference()
+{
+    try {
+        referenceAnchor_=read(referenceMjd);
+        referenceEdited_=true;
+        QSignalBlocker block(phaseOffset);
+        phaseOffset->setValue(0);
+        phaseOffsetLabel->setText(QStringLiteral("0.000"));
+    } catch (const std::exception&) {}
+    updateFold();
+}
+
 void TimeSeriesWidget::updateFold()
 {
     if(!currentResult())return;
@@ -308,7 +360,17 @@ void TimeSeriesWidget::updateFold()
     }
     try{
         auto period=read(selectedPeriod),reference=read(referenceMjd);const auto& r=*result_;
-        auto points=ts::fold(r.input,period,reference);auto model=ts::fit(r.input,1/period);
+        auto points=ts::fold(r.input,period,reference);
+        // A phase shift changes only the coordinate transform. Reuse the
+        // selected-period fit and significance until the period/result changes.
+        const double f=1/period;
+        const bool periodChanged=modelPeriod_!=period;
+        if (periodChanged) {
+            foldModel_=ts::fit(r.input,f);
+            foldSignificance_=f>=r.grid.minimum&&f<=r.grid.maximum?ts::fap(r.input,foldModel_.power,r.grid.maximum):ts::missing;
+            modelPeriod_=period;
+        }
+        const auto& model=foldModel_;
         std::stable_sort(points.begin(),points.end(),[](auto a,auto b){return a.phase<b.phase;});
         plotted_=points;phaseKeys_.clear();phaseAmplitudes_.clear();QVector<double> uncertainty;
         for(int cycle=0;cycle<cycles;++cycle)for(const auto& point:points){const auto& s=r.input.samples[point.sampleIndex];phaseKeys_.push_back(point.phase+cycle);phaseAmplitudes_.push_back(s.amplitude);uncertainty.push_back(s.effective);}
@@ -321,10 +383,11 @@ void TimeSeriesWidget::updateFold()
         fitPhaseY(cyclesChanged || forcePhaseYFit_);
         forcePhaseYFit_=false;
         phasePlot->replot(QCustomPlot::rpQueuedReplot);
-        const double f=1/period;
-        for(auto* item:{periodMarker_,windowMarker_}){item->setVisible(true);item->point1->setCoords(period,0);item->point2->setCoords(period,1);}
-        periodogram->replot(QCustomPlot::rpQueuedReplot);spectralWindow->replot(QCustomPlot::rpQueuedReplot);
-        const auto significance=f>=r.grid.minimum&&f<=r.grid.maximum?ts::fap(r.input,model.power,r.grid.maximum):ts::missing;
+        if (periodChanged || !periodMarker_->visible()) {
+            for(auto* item:{periodMarker_,windowMarker_}){item->setVisible(true);item->point1->setCoords(period,0);item->point2->setCoords(period,1);}
+            periodogram->replot(QCustomPlot::rpQueuedReplot);spectralWindow->replot(QCustomPlot::rpQueuedReplot);
+        }
+        const auto significance=foldSignificance_;
         peakInfo->setText(tr("Period: %1 days · Power: %2\nf: %3 day⁻¹ · Baluev FAP: %4\n10/1/0.1% powers: %5 / %6 / %7")
             .arg(num(period),num(model.power),num(f),num(significance),num(r.thresholds[0],5),num(r.thresholds[1],5),num(r.thresholds[2],5)));
         foldValid_=true;

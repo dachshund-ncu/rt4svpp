@@ -10,11 +10,15 @@ void spectral_container::exportRmsData(const std::string& path) const
     // -- piszemy nagłówek pliku --
     ExportTable table(rmsValues, exportSeparator());
     const auto unit = intensityUnit();
+    const bool mixed = mixedUnits();
     table.intensityComment(unit);
+    table.unitWarning(unitDiagnostic());
+    if (mixed && !table.isCsv()) table.unitColumns(false);
     if (table.isCsv()) {
         table.text("MJD");
         for (const auto* column : {"RMS_I", "RMS_V", "RMS_LHC", "RMS_RHC"})
-            table.text(unit.empty() ? column : std::string(column) + " (" + unit + ")");
+            table.text(mixed || unit.empty() ? column : std::string(column) + " (" + unit + ")");
+        if (mixed) table.unitColumns(false);
         table.endRow();
     } else {
         rmsValues << "# ----------------------------------------------" << std::endl;
@@ -35,6 +39,7 @@ void spectral_container::exportRmsData(const std::string& path) const
         table.number(observation(i).rms[StokesV], columnw);
         table.number(observation(i).rms[Lhc], columnw);
         table.number(observation(i).rms[Rhc], columnw);
+        if (mixed) table.rowUnits(observation(i).displayUnits(), false);
         table.endRow();
     }
     rmsValues.finish();

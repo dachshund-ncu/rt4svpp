@@ -9,7 +9,7 @@ namespace {
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 spectral_container::VelocityAverageEpoch nativeRow(const Observation& epoch, std::size_t ordinal, int first, int last)
 {
-    spectral_container::VelocityAverageEpoch row{epoch.mjd, epoch.decimalYear, epoch.isoTime, {}, epoch.rms, epoch.absolutePath, ordinal, {}};
+    spectral_container::VelocityAverageEpoch row{epoch.mjd, epoch.decimalYear, epoch.isoTime, {}, epoch.rms, epoch.absolutePath, ordinal, {}, std::array<std::string,4>{epoch.unit(StokesI),epoch.unit(StokesV),epoch.unit(Lhc),epoch.unit(Rhc)}};
     if (!first) {
         row.flux.fill(missing);
         row.native.minimum = row.native.maximum = row.native.mean = missing;
@@ -141,16 +141,20 @@ void spectral_container::exportVelocityAverage(const VelocityAverage& result, bo
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(averVel, exportSeparator());
+    const bool mixed = result.unitDiagnostic().mixed();
     table.intensityComment(result.intensityUnit);
+    table.unitWarning(result.unitDiagnostic());
+    if (mixed && !table.isCsv()) table.unitColumns();
     if (table.isCsv()) {
         if (isotimeInclude)
             table.text("time_in_isoformat");
         table.columns({"MJD", "year"});
-        table.fluxColumns(result.intensityUnit);
+        table.fluxColumns(mixed ? "" : result.intensityUnit);
         if (provenance)
             table.columns({"observation_number","observation_path","selection_mode","reference_epoch","reference_path","reference_first_channel","reference_last_channel","reference_or_requested_min (km/s)","reference_or_requested_max (km/s)",
                            "native_first_channel","native_last_channel","native_channel_count","sampled_min (km/s)",
                            "sampled_max (km/s)","sampled_mean (km/s)"});
+        if (mixed) table.unitColumns();
         table.endRow();
     } else {
         averVel << "# ----------------------------------------------" << std::endl;
@@ -209,6 +213,7 @@ void spectral_container::exportVelocityAverage(const VelocityAverage& result, bo
             table.number(epoch.native.mean,columnw);
             averVel << std::fixed << std::setprecision(7);
         }
+        if (mixed) table.rowUnits(epoch.displayUnits(result.intensityUnit));
         table.endRow();
     }
     averVel.finish();
