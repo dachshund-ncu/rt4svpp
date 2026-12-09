@@ -761,8 +761,8 @@ private slots:
             QCOMPARE(result->revision.dataset,data.dataRevision().dataset);
             for(std::size_t i=0;i<data.size();++i)for(std::size_t p=0;p<polarizationCount;++p){
                 const auto& o=data.observation(i);
-                QCOMPARE((*result->flux)[p][i],spectral_analysis::integrate(o.velocityKmPerSecond,o.flux[p],result->first,result->last));
-                QCOMPARE((*result->errors)[p][i],spectral_analysis::integrationNoise(o.velocityKmPerSecond,o.rms[p],result->first,result->last));
+                QCOMPARE((*result->flux)[p][i],spectral_analysis::integrate(o.velocityKmPerSecond,o.flux[p],result->selection.first,result->selection.last));
+                QCOMPARE((*result->errors)[p][i],spectral_analysis::integrationNoise(o.velocityKmPerSecond,o.rms[p],result->selection.first,result->selection.last));
             }
         };
         auto first=data.integrationResult(2,60);check(first);
@@ -837,18 +837,233 @@ private slots:
         QCOMPARE(view->heatMapPlot->resources().counters().sampleBytes,before.sampleBytes);
         if(rms->intVsTime->host()->lastFrame().gpu)QCOMPARE(view->heatMapPlot->resources().counters().otherBytes,before.otherBytes);
         window.display_dynamic_spectrum();
-        rms->RmsIntStart->setValue(2);rms->RmsIntEnd->setValue(70);
+        rms->integrationMode->setCurrentIndex(1);rms->integrationLower->setText("-20");rms->integrationUpper->setText("10");
         QTest::qWait(30);QCOMPARE(view->dataTable->integrationMetrics().completed,metrics.completed);
         window.open_rms_section_slot();window.display_dynamic_spectrum();
         QVERIFY(!rms->integrationBusy());
-        rms->RmsIntEnd->setValue(71);window.open_rms_section_slot();
-        QTRY_VERIFY(!rms->integrationBusy()&&rms->displayedIntegration()&&rms->displayedIntegration()->last==71);
-        QCOMPARE(rms->displayedIntegration()->first,2);
+        rms->integrationUpper->setText("11");window.open_rms_section_slot();
+        QTRY_VERIFY(!rms->integrationBusy()&&rms->displayedIntegration()&&rms->displayedIntegration()->selection.upper==11.);
+        QCOMPARE(rms->displayedIntegration()->selection.lower,-20.);
         QCOMPARE(graph->data()->at(3).value,(*rms->displayedIntegration()->flux)[0][3]);
         const auto count=view->dataTable->integrationMetrics().completed;
         window.display_dynamic_spectrum();window.open_rms_section_slot();
         QCOMPARE(view->dataTable->integrationMetrics().completed,count);
         QVERIFY(view->heatMapPlot->resources().counters().peakOwnedBytes<=view->heatMapPlot->resources().budgets().overall);
+    }
+
+    void integrationExportViewportDefaults()
+    {
+        using Selection=spectral_container::IntegrationSelection;
+        body window;window.resize(1400,900);window.show();
+        auto* view=window.dynspecWidget;auto& data=*view->dataTable;
+        data=gpu_test::synthetic(62,128,true,12345,1,true);
+        window.display_dynamic_spectrum();QCoreApplication::processEvents();
+        auto* plot=view->heatMapPlot;
+        const rt4plot::Range initial{-12.345678901234567,8.765432109876543};
+        const rt4plot::Range current{-5.123456789012345,16.987654321098765};
+        plot->yAxis->setRange(initial);
+        plot->xAxis->setRange(data.observation(1).mjd,data.observation(3).mjd);
+        plot->replot();
+        QCOMPARE(plot->yAxis->range(),initial);
+        const auto started=data.integrationMetrics().started;
+        window.openIntegrateSection();
+        QCOMPARE(window.integrationExportMode->currentIndex(),1);
+        auto verifyBounds=[&](rt4plot::Range range){
+            QCOMPARE(window.integrationExportLower->text(),QString::number(range.lower,'g',17));
+            QCOMPARE(window.integrationExportUpper->text(),QString::number(range.upper,'g',17));
+            // Exact equality rather than a fuzzy floating-point comparison.
+            QVERIFY(QLocale::c().toDouble(window.integrationExportLower->text())==range.lower);
+            QVERIFY(QLocale::c().toDouble(window.integrationExportUpper->text())==range.upper);
+        };
+        verifyBounds(initial);
+        plot->yAxis->setRange(current);plot->replot();QCoreApplication::processEvents();
+        verifyBounds(initial);
+        QCOMPARE(data.integrationMetrics().started,started);
+        auto* useViewport=window.intWidget->findChild<QPushButton*>("integrationUseViewport");
+        QVERIFY(useViewport&&useViewport->isVisible());
+        window.integrationExportMode->setCurrentIndex(0); // full native remains available
+        QVERIFY(window.intWidget->make->isEnabled());
+        useViewport->click();
+        QCOMPARE(window.integrationExportMode->currentIndex(),1);
+        verifyBounds(current);
+        plot->yAxis->setRange(initial);plot->replot();
+        verifyBounds(current);
+        QCOMPARE(data.integrationMetrics().started,started);
+
+        // Export the captured velocity interval, including epochs outside the time viewport.
+        QTemporaryDir output;QVERIFY(output.isValid());
+        data.setExportFormat(spectral_container::ExportFormat::Csv,',');
+        data.setIncludeVelocityInfo(true);
+        const auto nativeDialogs=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto restore=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,nativeDialogs);});
+        QTimer::singleShot(0,&window,[&]{
+            if(auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())){
+                dialog->setDirectory(output.path());dialog->selectFile("viewport.csv");
+                QMetaObject::invokeMethod(dialog,"accept");
+            }
+        });
+        window.intWidget->make->click();
+        QVERIFY(QFileInfo::exists(output.filePath("viewport.csv")));
+        const auto result=data.cachedIntegration(Selection::velocity(current.lower,current.upper));
+        QVERIFY(result);
+        QCOMPARE((*result->flux)[StokesI].size(),data.size());
+        const auto exported=contents(output.filePath("viewport.csv"));
+        QCOMPARE(exported.trimmed().split('\n').size(),qsizetype(data.size()+1));
+        data.exportIntegration(*result,false,output.filePath("direct.csv").toStdString());
+        QCOMPARE(exported,contents(output.filePath("direct.csv")));
+        QCOMPARE(data.integrationMetrics().started,started+1);
+        window.openIntegrateSection(); // a new open snapshots the latest camera
+        QCOMPARE(window.integrationExportMode->currentIndex(),1);
+        verifyBounds(initial);
+        QCOMPARE(data.integrationMetrics().started,started+1);
+        window.closeIntegrateSection();
+    }
+
+    void nativeVelocityIntegrationWorkflow()
+    {
+        using Selection=spectral_container::IntegrationSelection;
+        body window;window.resize(1400,900);window.show();
+        auto* view=window.dynspecWidget;auto* rms=window.rms_sec_w;auto& data=*view->dataTable;
+        data=gpu_test::synthetic(62,128,true,12345,1,true);
+        window.display_dynamic_spectrum();QCoreApplication::processEvents();
+        window.open_rms_section_slot();
+        QTRY_VERIFY(!rms->integrationBusy()&&rms->displayedIntegration());
+        QCOMPARE(rms->integrationMode->currentIndex(),0);
+        QVERIFY(rms->tabTools->isVisible());
+        rms->tabTools->setCurrentWidget(rms->otherTools);
+        QVERIFY(rms->integrationMode->isVisible());
+        QVERIFY(rms->displayedIntegration()->selection==Selection::full());
+        auto full=rms->displayedIntegration();
+        const auto metrics=data.integrationMetrics();
+        QCOMPARE(rms->intVsTime->graph(0)->data()->size(),int(data.size()));
+        data.setExportFormat(spectral_container::ExportFormat::Csv,',');data.setIncludeVelocityInfo(true);
+        QTemporaryDir out;QVERIFY(out.isValid());
+        window.openIntegrateSection();QCOMPARE(window.integrationExportMode->currentIndex(),1);
+        window.integrationExportMode->setCurrentIndex(0);
+        QVERIFY(window.intWidget->make->isEnabled());
+        const auto capture=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        if(!capture.isEmpty()){
+            QDir().mkpath(capture);
+            for(bool dark:{false,true}){
+                window.set_dark_mode(dark);QCoreApplication::processEvents();
+                QVERIFY(window.intWidget->grab().save(QDir(capture).filePath(dark?"integrate-full-dark.png":"integrate-full-light.png")));
+            }
+        }
+        // Export exact displayed result through the real form, not a second scan.
+        const auto nativeDialogs=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto restore=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,nativeDialogs);});
+        auto save=[&](const QString& name){
+            QTimer::singleShot(0,&window,[&,name]{
+                if(auto* f=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())){
+                    f->setDirectory(out.path());f->selectFile(name);QMetaObject::invokeMethod(f,"accept");
+                }
+            });
+            window.intWidget->make->click();
+            QVERIFY(QFileInfo::exists(out.filePath(name)));
+        };
+        save("full.csv");
+        QCOMPARE(data.integrationMetrics().completed,metrics.completed);
+        data.exportIntegration(*full,false,out.filePath("direct.csv").toStdString());
+        QCOMPARE(contents(out.filePath("full.csv")),contents(out.filePath("direct.csv")));
+        window.openIntegrateSection();window.integrationExportMode->setCurrentIndex(1);
+        window.integrationExportLower->setText("2");window.integrationExportUpper->setText("1");
+        QVERIFY(!window.intWidget->make->isEnabled());
+        window.integrationExportUpper->setText("2");
+        QVERIFY(window.intWidget->make->isEnabled());
+        window.integrationExportMode->setCurrentIndex(2);
+        window.integrationReference->setValue(6);
+        window.intWidget->startingChannelInt->setValue(2);window.intWidget->endingChannelInt->setValue(10);
+        const auto& axis=data.observation(5).velocityKmPerSecond;
+        const auto range=Selection::velocity(std::min(axis[1],axis[9]),std::max(axis[1],axis[9]));
+        if(!capture.isEmpty()){
+            for(bool dark:{false,true}){
+                window.set_dark_mode(dark);QCoreApplication::processEvents();
+                QVERIFY(window.intWidget->grab().save(QDir(capture).filePath(dark?"integrate-reference-dark.png":"integrate-reference-light.png")));
+            }
+        }
+        save("reference.csv");
+        auto shared=data.integrationResult(range);
+        data.exportIntegration(*shared,false,out.filePath("reference-direct.csv").toStdString());
+        QCOMPARE(contents(out.filePath("reference.csv")),contents(out.filePath("reference-direct.csv")));
+        rms->integrationMode->setCurrentIndex(1);
+        rms->integrationLower->setText(QString::number(range.lower,'g',17));rms->integrationUpper->setText(QString::number(range.upper,'g',17));
+        rms->recalculateIntegration->click();
+        QTRY_VERIFY(!rms->integrationBusy()&&rms->displayedIntegration()&&rms->displayedIntegration()->selection==range);
+        QCOMPARE(rms->displayedIntegration()->flux.get(),shared->flux.get());
+        // Independently stale uncertainty and per-epoch revision updates for native mode.
+        auto before=data.integrationMetrics();
+        data.setRmsWindows({2,4,20,22});
+        auto noise=data.integrationResult(range);
+        QCOMPARE(noise->flux.get(),shared->flux.get());
+        QCOMPARE(data.integrationMetrics().fluxComputations,before.fluxComputations);
+        before=data.integrationMetrics();
+        data.rotate(2,1,true);
+        auto edit=data.integrationResult(range);
+        QCOMPARE(data.integrationMetrics().fluxEpochs-before.fluxEpochs,std::uint64_t(1));
+        QCOMPARE(data.integrationMetrics().noiseEpochs-before.noiseEpochs,std::uint64_t(1));
+        QVERIFY(edit->flux!=noise->flux);
+        QVERIFY_EXCEPTION_THROWN(data.exportIntegration(*shared,false,out.filePath("stale.csv").toStdString()),std::invalid_argument);
+        const auto exact=Selection::velocity(range.lower,std::nextafter(range.upper,INFINITY));
+        QVERIFY(!data.cachedIntegration(exact));
+        data.requestIntegration(exact);data.cancelIntegration();
+        QVERIFY(!data.cachedIntegration(exact));
+        data.requestIntegration(exact);QTRY_VERIFY(data.pollIntegration(exact));
+        if(!capture.isEmpty()){
+            rms->fillWithData();QTRY_VERIFY(!rms->integrationBusy());
+            for(bool dark:{false,true}){
+                window.set_dark_mode(dark);QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(capture).filePath(dark?"diagnostics-native-dark.png":"diagnostics-native-light.png")));
+            }
+        }
+    }
+
+    void liveFpsCounter()
+    {
+        using namespace rt4plot;
+        body window;window.resize(1300,850);window.show();
+        auto* view=window.dynspecWidget;
+        *view->dataTable=gpu_test::synthetic(60,128,false,12345,1);
+        window.display_dynamic_spectrum();
+        auto& manager=view->heatMapPlot->resources();
+        auto* label=window.findChild<QLabel*>("renderingFps");
+        auto* selector=window.findChild<QComboBox*>("renderingBackendSelector");
+        QVERIFY(label&&selector&&label->isVisible());
+        selector->setCurrentIndex(2);
+        QTRY_VERIFY(manager.primaryFrameActivity().name=="Dynamic Spectrum");
+        auto exercise=[&]{
+            const auto start=manager.primaryFrameActivity();
+            for(int i=0;i<24;++i){view->setMapPressed(i%60,30+i%5);QTest::qWait(25);}
+            const auto end=manager.primaryFrameActivity();
+            QVERIFY(end.count>start.count);
+            QTRY_VERIFY(label->text().contains(" FPS"));
+        };
+        QTRY_VERIFY(!manager.primaryFrameActivity().swapEvents);
+        exercise();QVERIFY(label->toolTip().contains("software paint"));
+        QTRY_COMPARE_WITH_TIMEOUT(label->text(),QString("Idle"),3000);
+        const auto quiet=manager.primaryFrameActivity().count;
+        QTest::qWait(400);QCOMPARE(manager.primaryFrameActivity().count,quiet);
+        const auto old=manager.primaryFrameActivity().surface;
+        window.open_rms_section_slot();
+        QTRY_VERIFY(manager.primaryFrameActivity().surface!=old);
+        QTRY_VERIFY(label->toolTip().contains("RMS"));
+        QTRY_COMPARE_WITH_TIMEOUT(label->text(),QString("Idle"),3000);
+        window.display_dynamic_spectrum();
+        selector->setCurrentIndex(1);
+        const bool native=QApplication::platformName()!="offscreen"&&QApplication::platformName()!="minimal";
+        if(native){
+            QTRY_COMPARE_WITH_TIMEOUT(view->renderHost()->diagnostics().actual,ActualBackend::GPU,10000);
+            QTRY_VERIFY(manager.primaryFrameActivity().swapEvents);
+            exercise();QVERIFY(label->toolTip().contains("frameSwapped"));
+            QTRY_COMPARE_WITH_TIMEOUT(label->text(),QString("Idle"),3000);
+        }
+        selector->setCurrentIndex(2);
+        QTRY_VERIFY(!manager.primaryFrameActivity().swapEvents);
+        auto* button=window.findChild<QToolButton*>("renderingDiagnosticsButton");QVERIFY(button);button->click();
+        auto* setting=window.findChild<QCheckBox*>("renderingShowFps");QVERIFY(setting&&setting->isChecked());
+        setting->setChecked(false);QVERIFY(label->isHidden());QCOMPARE(QSettings("NCU","RT4SV++").value("Rendering/showFps").toBool(),false);
+        setting->setChecked(true);QVERIFY(label->isVisible());QCOMPARE(label->text(),QString("Idle"));
     }
 
     void nativeRmsDiagnostics()
@@ -2135,7 +2350,15 @@ private slots:
         }
         window.set_dark_mode(true);window.set_dark_mode(false);
         window.open_rms_section_slot();
-        QTRY_VERIFY(window.rms_sec_w->intVsTime->yAxis->label().contains("unavailable"));
+        QTRY_VERIFY(!window.rms_sec_w->integrationBusy()&&window.rms_sec_w->displayedIntegration());
+        const auto full=window.rms_sec_w->displayedIntegration();
+        QVERIFY(full->selection==spectral_container::IntegrationSelection::full());
+        for(std::size_t i=0;i<view->dataTable->size();++i){
+            const auto& epoch=view->dataTable->observation(i);
+            const auto expected=spectral_analysis::integrate(epoch.velocityKmPerSecond,epoch.flux[StokesI],1,epoch.channels.size());
+            const auto plotted=window.rms_sec_w->intVsTime->graph(0)->data()->at(i).value;
+            if(std::isnan(expected))QVERIFY(std::isnan(plotted));else QCOMPARE(plotted,expected);
+        }
         window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
         QVERIFY(view->dataTable->empty());QCOMPARE(window.lightCurveWidget->curveCount(),std::size_t(0));
         QVERIFY(MapProbe{*view}.timeCenters().empty());

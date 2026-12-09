@@ -1,4 +1,6 @@
 #include <QElapsedTimer>
+#include <QSignalBlocker>
+#include <QLocale>
 #include <QScopeGuard>
 #include <QShowEvent>
 #include <QHideEvent>
@@ -29,10 +31,15 @@ connectElementsToSlots();
 setUpPopupWindow();
     integrationTimer_.setInterval(5);
     connect(&integrationTimer_,&QTimer::timeout,this,&Rms_sec_widget::pollIntegration);
-    for(auto* spin:{RmsIntStart,RmsIntEnd})connect(spin,qOverload<int>(&QSpinBox::valueChanged),this,[this]{
-        if(integrationBusy())stopIntegration();
-        requestedRevision_.reset();integrationFailed_=false;
+    connect(integrationMode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{
+        integrationControlsChanged();
+        if(isVisible())startIntegration(true);
     });
+    for(auto* edit:{integrationLower,integrationUpper}){
+        connect(edit,&QLineEdit::textChanged,this,[this]{integrationControlsChanged();});
+        connect(edit,&QLineEdit::returnPressed,this,[this]{startIntegration(true);});
+    }
+    integrationControlsChanged();
 }
 
 Rms_sec_widget::~Rms_sec_widget(){stopIntegration();delete RmsVsTime;delete tsysVsTime;delete intVsTime;delete spectrumOnPopupWindow;}
@@ -63,20 +70,23 @@ void Rms_sec_widget::setUpButtons()
     // -- teksty --
     recalculateIntegration->setText("Recalculate integration");
     exportRmsVsTme->setText("Export rms vs time");
-    exportTintVsTme->setText("Export Tsys vs time");
-    exportTsysVsTme->setText("Export Integrated flux vs time");
+    exportTintVsTme->setText("Export Integrated flux vs time");
+    exportTsysVsTme->setText("Export Tsys vs time");
     exportAllVSTme->setText("Export all of the above");
     showSelectedSpectrum->setText("Show selected spectrum");
     closePopupWIndow->setText("Close");
     flagOnPopupWindow->setText("Flag");
     autoscaleGraphs->setText("Rescale");
     // -- text edity --
-    RmsIntStart->setMaximumSize(100,40);
-    RmsIntEnd->setMaximumSize(100,40);
-    RmsIntStart->setMaximum(9999999);
-    RmsIntEnd->setMaximum(9999999);
-    RmsIntStart->setValue(500);
-    RmsIntEnd->setValue(1500);
+    integrationMode->addItems({tr("Full native range"),tr("Velocity interval")});
+    integrationMode->setObjectName("diagnosticIntegrationMode");
+    integrationLower->setObjectName("diagnosticIntegrationLower");
+    integrationUpper->setObjectName("diagnosticIntegrationUpper");
+    for(auto* edit:{integrationLower,integrationUpper})edit->setMinimumWidth(95);
+    activeIntegration->setObjectName("activeIntegrationInterval");
+    activeIntegration->setProperty("textRole","secondary");
+    activeIntegration->setAlignment(Qt::AlignCenter);
+    activeIntegration->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     // -- checkboxy --
     IOnRms->setChecked(true);
     VOnRms->setChecked(false);
@@ -96,8 +106,8 @@ QFont f( "Arial", 10, QFont::Bold);
     intParamsLabel->setText("Integration parameters");
     //exportingSecLabel->setText("Exporting");
     graphParamsLabel->setText("Plot properties");
-    startIntegrateLabel->setText("Integration start channel");
-    endIntegrateLabel->setText("Integration end channel");
+    startIntegrateLabel->setText(tr("Lower (km/s)"));
+    endIntegrateLabel->setText(tr("Upper (km/s)"));
     // -- fonty --
     stokesParams->setFont(f);
     intParamsLabel->setFont(f);
@@ -279,7 +289,8 @@ void Rms_sec_widget::placeOnGrid()
 {
     RmsVsTime_layout->addWidget(RmsVsTime);
     tsysVsTime_layout->addWidget(tsysVsTime);
-    intVsTime_layout->addWidget(intVsTime);
+    intVsTime_layout->addWidget(intVsTime,1);
+    intVsTime_layout->addWidget(activeIntegration);
     // -- grid ma szerokość 16x16 --
     // -- dodajemy trzy ploty --
     grid->addWidget(RmsVsTime_w, 0, 0, 8, 8);
@@ -311,50 +322,21 @@ void Rms_sec_widget::placeOnGrid()
     for(int i = 0; i < plotSettingsGrid->columnCount(); i++)
         plotSettingsGrid->setColumnStretch(i,1);
     // -- integration parameters --
-    otherToolsGrid->addWidget(intParamsLabel,         0,0,1,4);
-    otherToolsGrid->addWidget(startIntegrateLabel,    1,0,1,3);
-    otherToolsGrid->addWidget(RmsIntStart,            1,3,1,1);
-    otherToolsGrid->addWidget(endIntegrateLabel,      2,0,1,3);
-    otherToolsGrid->addWidget(RmsIntEnd,              2,3,1,1);
-    otherToolsGrid->addWidget(recalculateIntegration, 3,0,1,4);
-//
-//    grid->addWidget(stokesParams, 8,8, 1,4);
-//    grid->addWidget(IOnRms, 9,8,1,1);
-//    grid->addWidget(VOnRms, 9,9,1,1);
-//    grid->addWidget(LHCOnRms, 9,10,1,1);
-//    grid->addWidget(RHCOnRms, 9,11,1,1);
-//    // -- integration parameters --
-//    grid->addWidget(intParamsLabel, 10,8,1,4);
-//    grid->addWidget(RmsIntStart, 11,11,1,1);
-//    grid->addWidget(RmsIntEnd, 12,11,1,1);
-//    grid->addWidget(startIntegrateLabel, 11,8,1,3);
-//    grid->addWidget(endIntegrateLabel, 12,8,1,3);
-//    grid->addWidget(recalculateIntegration, 13,8,1,4);
-//    // -- exporting --
-//    grid->addWidget(exportingSecLabel,      8,12,1,4);
-//    // ---- export vbox ----
-//    exportVbox->addWidget(exportRmsVsTme);
-//    exportVbox->addWidget(exportTsysVsTme);
-//    exportVbox->addWidget(exportTintVsTme);
-//    exportVbox->addWidget(exportAllVSTme);
-//    grid->addLayout(exportVbox, 9,12,4,4);
-//    // -- plot properties --
-//    grid->addWidget(graphParamsLabel,     13,12,1,4);
-//    grid->addWidget(showPoints,           14,12,1,1);
-//    grid->addWidget(showLines,            14,14,1,1);
-//    grid->addWidget(rectZoom,             15,12,1,1);
-//    grid->addWidget(showSelectedSpectrum, 14,8,2,2);
-//    grid->addWidget(autoscaleGraphs,      14,10,2,2);
+    otherToolsGrid->addWidget(intParamsLabel, 0,0,1,4);
+    otherToolsGrid->addWidget(integrationMode,1,0,1,4);
+    otherToolsGrid->addWidget(startIntegrateLabel,2,0,1,2);
+    otherToolsGrid->addWidget(integrationLower,2,2,1,2);
+    otherToolsGrid->addWidget(endIntegrateLabel,3,0,1,2);
+    otherToolsGrid->addWidget(integrationUpper,3,2,1,2);
+    otherToolsGrid->addWidget(recalculateIntegration,4,0,1,4);
+    otherToolsGrid->setRowStretch(5,1);
     tabTools->setObjectName("rmsTools");
-    tabTools->addTab(plotSettings, "Plot settings");
-    tabTools->addTab(dataExport, "Data export");
-    tabTools->addTab(otherTools, "Others");
-    grid->addWidget(tabTools, 8,8,8,8);
-    // ---- row stretche ---
-    for(int i = 0; i < grid->rowCount(); i++)
-        grid->setRowStretch(i,1);
-    for(int i = 0; i < grid->columnCount(); i++)
-        grid->setColumnStretch(i,1);
+    tabTools->addTab(plotSettings,tr("Plot settings"));
+    tabTools->addTab(dataExport,tr("Data export"));
+    tabTools->addTab(otherTools,tr("Integration"));
+    grid->addWidget(tabTools,8,8,8,8);
+    for(int i=0;i<grid->rowCount();++i)grid->setRowStretch(i,1);
+    for(int i=0;i<grid->columnCount();++i)grid->setColumnStretch(i,1);
 }
 
 void Rms_sec_widget::connectElementsToSlots()
@@ -519,9 +501,18 @@ void Rms_sec_widget::fillWithData()
         RmsVsTime->yAxis->setLabel(unit.isEmpty()?tr("RMS (undeclared)"):tr("RMS (%1)").arg(unit));
         integralLabel_=unit.isEmpty()?tr("Integral (undeclared × km/s)"):tr("Integral (%1 km/s)").arg(unit);
         spectrumOnPopupWindow->yAxis->setLabel(unit.isEmpty()?tr("Amplitude (undeclared)"):tr("Amplitude (%1)").arg(unit));
-        const auto channels=static_cast<int>(dataTable->commonChannelCount());
-        RmsIntStart->setMaximum(channels);RmsIntEnd->setMaximum(channels);
-        RmsIntStart->setMinimum(1);RmsIntEnd->setMinimum(1);
+        // New datasets default to full coverage, not the map camera.
+        const QSignalBlocker m(integrationMode),l(integrationLower),u(integrationUpper);
+        double low=INFINITY,high=-INFINITY;
+        for(const auto& epoch:dataTable->observations()){
+            const auto& axis=epoch.velocityKmPerSecond;
+            low=std::min(low,std::min(axis.front(),axis.back()));
+            high=std::max(high,std::max(axis.front(),axis.back()));
+        }
+        integrationMode->setCurrentIndex(0);
+        integrationLower->setText(QString::number(low,'g',17));
+        integrationUpper->setText(QString::number(high,'g',17));
+        integrationControlsChanged();
         tsysVsTime->graph(0)->setStableSource(dataTable->size(),[this](std::size_t i){
             if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
             const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.systemTemperature};});
@@ -562,13 +553,20 @@ void Rms_sec_widget::updateIntegrationMetrics()
     setProperty("integrationGridMs",m.gridMs);
     setProperty("integrationBusy",integrationBusy());
 }
+void Rms_sec_widget::suspendIntegrationForExport(bool suspended)
+{
+    integrationSuspended_=suspended;
+    if(suspended)integrationTimer_.stop(); // let the shared job be reused
+    else if(isVisible())startIntegration();
+    setProperty("integrationBusy",integrationBusy());
+}
 void Rms_sec_widget::stopIntegration()
 {
     if(integrationTimer_.isActive()){
         integrationTimer_.stop();
         // Harvest already-computed results for reuse without displaying a
         // hidden plot. A still-running job is cancelled and joined.
-        try{dataTable->cachedIntegration(requestedFirst_,requestedLast_);}catch(...){}
+        try{dataTable->cachedIntegration(requestedSelection_);}catch(...){}
         dataTable->cancelIntegration();
     }
     setProperty("integrationBusy",false);
@@ -578,43 +576,55 @@ void Rms_sec_widget::integrationError(const QString& reason)
 {
     integrationTimer_.stop();integrationFailed_=true;displayedIntegration_.reset();
     for(int pol=0;pol<4;++pol)intVsTime->graph(pol)->data()->clear();
-    intVsTime->yAxis->setLabel(tr("Integral unavailable (grids/bounds)"));
+    intVsTime->yAxis->setLabel(tr("Integral unavailable"));
+    activeIntegration->setText(tr("Invalid integration selection"));
+    activeIntegration->setToolTip(reason);
     intVsTime->setToolTip(reason);intVsTime->replot();
-    exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
+    exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
     updateIntegrationMetrics();qWarning()<<reason;
 }
 void Rms_sec_widget::startIntegration(bool retry)
 {
     setProperty("integrationComputeMs",0.);setProperty("dashboardPublicationMs",0.);
     setProperty("integrationFluxMs",0.);setProperty("integrationNoiseMs",0.);setProperty("integrationGridMs",0.);
-    if(dataTable->empty()||!isVisible())return;
+    if(dataTable->empty()||!isVisible()||integrationSuspended_)return;
     const auto revision=dataTable->dataRevision();
-    const int first=RmsIntStart->value(),last=RmsIntEnd->value();
-    if(displayedIntegration_&&displayedIntegration_->revision==revision&&displayedIntegration_->first==first&&displayedIntegration_->last==last)return;
-    if(requestedRevision_&&*requestedRevision_==revision&&requestedFirst_==first&&requestedLast_==last&&(integrationBusy()||(integrationFailed_&&!retry)))return;
-    stopIntegration();requestedRevision_=revision;requestedFirst_=first;requestedLast_=last;integrationFailed_=false;
+    Selection selection;
+    try{selection=selectedIntegration();}catch(const std::exception& e){stopIntegration();integrationError(QString::fromUtf8(e.what()));return;}
+    if(displayedIntegration_&&displayedIntegration_->revision==revision&&displayedIntegration_->selection==selection){
+        const auto description=selection.mode==Selection::Mode::FullNative?tr("Full native velocity range"):
+            tr("%1 to %2 km/s (native centers)").arg(selection.lower,0,'g',12).arg(selection.upper,0,'g',12);
+        if(activeIntegration->text()!=description){activeIntegration->setText(description);activeIntegration->setToolTip(description);}
+        exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);return;
+    }
+    if(requestedRevision_&&*requestedRevision_==revision&&requestedSelection_==selection&&(integrationBusy()||(integrationFailed_&&!retry)))return;
+    stopIntegration();requestedRevision_=revision;requestedSelection_=selection;integrationFailed_=false;
     try{
-        dataTable->requestIntegration(first,last);
-        if(auto result=dataTable->pollIntegration(first,last)){publishIntegration(std::move(result));return;}
+        dataTable->requestIntegration(selection);
+        if(auto result=dataTable->pollIntegration(selection)){publishIntegration(std::move(result));return;}
         // Never label stale previously computed values with new bounds.
         // If only noise changed the old flux is still scientifically valid.
-        if(!displayedIntegration_||displayedIntegration_->revision.dataset!=revision.dataset||displayedIntegration_->revision.flux!=revision.flux||displayedIntegration_->first!=first||displayedIntegration_->last!=last){
+        if(!displayedIntegration_||displayedIntegration_->revision.dataset!=revision.dataset||displayedIntegration_->revision.flux!=revision.flux||displayedIntegration_->selection!=selection){
             displayedIntegration_.reset();for(int pol=0;pol<4;++pol)intVsTime->graph(pol)->data()->clear();
             intVsTime->yAxis->setLabel(tr("Integral (computing…)"));intVsTime->replot();
         }
+        const auto description=selection.mode==Selection::Mode::FullNative?tr("Full native velocity range"):
+            tr("%1 to %2 km/s").arg(selection.lower,0,'g',12).arg(selection.upper,0,'g',12);
+        activeIntegration->setText(tr("Computing: %1").arg(description));
+        activeIntegration->setToolTip(description);
         exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
         integrationTimer_.start();updateIntegrationMetrics();
     }catch(const std::exception& e){integrationError(QString::fromUtf8(e.what()));}
 }
 void Rms_sec_widget::pollIntegration()
 {
-    if(!isVisible()||!requestedRevision_||requestedFirst_!=RmsIntStart->value()||requestedLast_!=RmsIntEnd->value()){
+    if(!isVisible()||!requestedRevision_){
         stopIntegration();return;
     }
     if(*requestedRevision_!=dataTable->dataRevision()){stopIntegration();fillWithData();return;}
     try{
-        if(auto result=dataTable->pollIntegration(requestedFirst_,requestedLast_))publishIntegration(std::move(result));
-        else if(!dataTable->integrationPending(requestedFirst_,requestedLast_)){stopIntegration();startIntegration();}
+        if(auto result=dataTable->pollIntegration(requestedSelection_))publishIntegration(std::move(result));
+        else if(!dataTable->integrationPending(requestedSelection_)){stopIntegration();startIntegration();}
     }
     catch(const std::exception& e){integrationError(QString::fromUtf8(e.what()));}
 }
@@ -622,7 +632,11 @@ void Rms_sec_widget::publishIntegration(std::shared_ptr<const IntegrationResult>
 {
     QElapsedTimer publication;publication.start();const auto done=qScopeGuard([&]{setProperty("dashboardPublicationMs",publication.nsecsElapsed()/1e6);});
     integrationTimer_.stop();
-    if(!isVisible()||result->revision!=dataTable->dataRevision()||result->first!=RmsIntStart->value()||result->last!=RmsIntEnd->value()){updateIntegrationMetrics();return;}
+    if(!isVisible()||result->revision!=dataTable->dataRevision()||result->selection!=requestedSelection_){updateIntegrationMetrics();return;}
+    const auto selection=result->selection;
+    const auto description=selection.mode==Selection::Mode::FullNative?tr("Full native velocity range"):
+        tr("%1 to %2 km/s (native centers)").arg(selection.lower,0,'g',12).arg(selection.upper,0,'g',12);
+    activeIntegration->setText(description);activeIntegration->setToolTip(description);
     const bool fluxChanged=!displayedIntegration_||displayedIntegration_->flux!=result->flux;
     displayedIntegration_=std::move(result);
     if(fluxChanged){
@@ -660,9 +674,31 @@ plot->xAxis->setRange(min_x - (0.05 * diffrence_x), max_x + (0.05 * diffrence_x)
 plot->yAxis->setRange(min_y - (0.05 * diffrence_y), max_y + (0.05 * diffrence_y));
 }
 
-int Rms_sec_widget::getChannel(QSpinBox * pole)
+Rms_sec_widget::Selection Rms_sec_widget::selectedIntegration() const
 {
-    return pole->value();
+    if(integrationMode->currentIndex()==0)return Selection::full();
+    bool a=false,b=false;
+    const auto lo=QLocale::c().toDouble(integrationLower->text(),&a);
+    const auto hi=QLocale::c().toDouble(integrationUpper->text(),&b);
+    if(!a||!b||!std::isfinite(lo)||!std::isfinite(hi)||lo>hi)
+        throw std::invalid_argument("Enter finite, ordered velocity bounds (lower <= upper).");
+    return Selection::velocity(lo,hi);
+}
+void Rms_sec_widget::integrationControlsChanged()
+{
+    const bool explicitRange=integrationMode->currentIndex()==1;
+    for(auto* field:{static_cast<QWidget*>(integrationLower),static_cast<QWidget*>(integrationUpper),static_cast<QWidget*>(startIntegrateLabel),static_cast<QWidget*>(endIntegrateLabel)})field->setVisible(explicitRange);
+    stopIntegration();requestedRevision_.reset();integrationFailed_=false;
+    // The plot continues to identify the last applied interval, not drafts.
+    if(displayedIntegration_){
+        const auto old=displayedIntegration_->selection;
+        const auto description=old.mode==Selection::Mode::FullNative?tr("Full native velocity range"):
+            tr("%1 to %2 km/s (native centers)").arg(old.lower,0,'g',12).arg(old.upper,0,'g',12);
+        activeIntegration->setText(description+tr(" · unapplied changes"));
+        activeIntegration->setToolTip(description+tr("\nApply changed bounds to update."));
+    }
+    else activeIntegration->setText(tr("Full native velocity range"));
+    exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
 }
 
 void Rms_sec_widget::setDarkMode()
@@ -926,22 +962,15 @@ QString::fromStdString(message));
 
 void Rms_sec_widget::exportTintVsTimeSlot()
 {
-    int min = getChannel(RmsIntStart);
-    int max = getChannel(RmsIntEnd);
-    const auto destination = chooseExportPath(this, dataTable->getIntegrationFileName(min, max));
-    if (!destination) return;
-    try {
-        if(displayedIntegration_&&displayedIntegration_->revision==dataTable->dataRevision()&&displayedIntegration_->first==min&&displayedIntegration_->last==max)
-            dataTable->exportIntegration(*displayedIntegration_,dataTable->includesIsoTime(),*destination);
-        else dataTable->integrate4Pols(min,max,dataTable->includesIsoTime(),*destination);
-    } catch (const std::exception& error) {
-        CustomMessageBox message("Integration error", QString::fromUtf8(error.what()), this);
-        message.exec();
-        return;
+    if(!displayedIntegration_||displayedIntegration_->revision!=dataTable->dataRevision())return;
+    const auto result=displayedIntegration_;
+    const auto destination=chooseExportPath(this,dataTable->getIntegrationFileName(result->selection));
+    if(!destination)return;
+    try{dataTable->exportIntegration(*result,dataTable->includesIsoTime(),*destination);}
+    catch(const std::exception& error){
+        CustomMessageBox message("Integration error",QString::fromUtf8(error.what()),this);message.exec();return;
     }
-    // --- wiadomość końcowa ---
-std::string message = "";
-    message = "Integrated over channels " + std::to_string(min) + " -> " + std::to_string(max) + "\n" + "Saved to " + *destination;
+    const std::string message="Saved integrated flux to "+*destination;
 CustomMessageBox ee(
         "Message to you",
 QString::fromStdString(message));

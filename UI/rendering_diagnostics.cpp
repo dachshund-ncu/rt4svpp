@@ -114,7 +114,13 @@ RenderingControls::RenderingControls(QMainWindow& w,QMenu& menu,rt4plot::Resourc
     status_=new QToolButton(bar);status_->setObjectName("renderingStatus");status_->setAccessibleName(tr("Actual rendering backend"));
     auto* button=new QToolButton(bar);button->setObjectName("renderingDiagnosticsButton");button->setText(tr("Diagnostics"));button->setToolTip(tr("Open Rendering Diagnostics"));
     for(auto* b:{status_,button}){b->setProperty("renderStatusControl",true);b->setAutoRaise(true);connect(b,&QToolButton::clicked,this,[this]{open();});}
-    bar->addPermanentWidget(selector_);bar->addPermanentWidget(status_);bar->addPermanentWidget(button);
+    fps_=new QLabel(tr("Idle"),bar);fps_->setObjectName("renderingFps");
+    fps_->setAlignment(Qt::AlignCenter);fps_->setMinimumWidth(fps_->fontMetrics().horizontalAdvance("9999 FPS")+8);
+    fps_->setAccessibleName(tr("Rendering frame activity"));
+    bar->addPermanentWidget(selector_);bar->addPermanentWidget(status_);bar->addPermanentWidget(fps_);bar->addPermanentWidget(button);
+    fpsTimer_=new QTimer(this);fpsTimer_->setInterval(250);
+    connect(fpsTimer_,&QTimer::timeout,this,[this]{refreshFps();});
+    fpsClock_.start();setFpsEnabled(settings.value("Rendering/showFps",true).toBool());
     connect(selector_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){applyMode(i);});
     menu.addAction(tr("Rendering settings…"),this,[this]{open();});
     auto* timer=new QTimer(this);timer->setTimerType(Qt::PreciseTimer);timer->setInterval(1000);connect(timer,&QTimer::timeout,this,[this]{refresh();});timer->start();
@@ -124,7 +130,29 @@ RenderingControls::~RenderingControls(){delete dialog_;}
 void RenderingControls::applyMode(int index){
     requested_=index==1?BackendChoice::OpenGL:index==2?BackendChoice::Software:BackendChoice::Auto;
     QSettings("NCU","RT4SV++").setValue("Rendering/backend",index==1?"gpu":index==2?"cpu":"auto");
-    manager_.setBackendChoice(requested_);refresh();
+    manager_.setBackendChoice(requested_);refreshFps();refresh();
+}
+void RenderingControls::setFpsEnabled(bool enabled){
+    fpsSamples_.clear();fpsSurface_={};fps_->setVisible(enabled);
+    if(enabled){refreshFps();fpsTimer_->start();}
+    else fpsTimer_->stop();
+}
+void RenderingControls::refreshFps(){
+    if(fps_->isHidden())return;
+    const auto current=manager_.primaryFrameActivity();
+    const auto now=fpsClock_.elapsed();
+    if(current.surface!=fpsSurface_.surface||current.generation!=fpsSurface_.generation||
+        current.swapEvents!=fpsSurface_.swapEvents||current.count<fpsSurface_.count)fpsSamples_.clear();
+    fpsSurface_=current;
+    fpsSamples_.emplace_back(now,current.count);
+    // Roughly one-second window, sampled at 4 Hz. No artificial redraws.
+    while(fpsSamples_.size()>1&&now-fpsSamples_[1].first>=1000)fpsSamples_.pop_front();
+    const auto& oldest=fpsSamples_.front();
+    const auto duration=now-oldest.first;
+    const auto frames=current.count-oldest.second;
+    fps_->setText(current.surface&&duration>0&&frames?tr("%1 FPS").arg(qRound(1000.*frames/duration)):tr("Idle"));
+    fps_->setToolTip(tr("Primary surface: %1\n%2 over a rolling ~1-second window. Not physical display presentation FPS. No redraws requested by this counter.")
+        .arg(current.surface?current.name:tr("none"),current.swapEvents?tr("Qt frameSwapped events following new primary-canvas paints"):tr("Completed independent software paint events")));
 }
 QJsonObject RenderingControls::diagnosticReport()const{return report(manager_.diagnostics(),requested_);}
 void RenderingControls::open(){
@@ -135,9 +163,12 @@ void RenderingControls::open(){
         auto* mode=new QComboBox(dialog_);mode->addItems({tr("Automatic"),tr("GPU (OpenGL)"),tr("CPU (Software)")});mode->setCurrentIndex(selector_->currentIndex());row->addWidget(mode);
         connect(mode,qOverload<int>(&QComboBox::currentIndexChanged),selector_,&QComboBox::setCurrentIndex);
         connect(selector_,qOverload<int>(&QComboBox::currentIndexChanged),mode,&QComboBox::setCurrentIndex);
-        auto* retry=new QPushButton(tr("Retry backend"),dialog_);connect(retry,&QPushButton::clicked,this,[this]{manager_.setBackendChoice(requested_);refresh();});row->addWidget(retry);row->addStretch();layout->addLayout(row);
+        auto* retry=new QPushButton(tr("Retry backend"),dialog_);connect(retry,&QPushButton::clicked,this,[this]{manager_.setBackendChoice(requested_);refreshFps();refresh();});row->addWidget(retry);row->addStretch();layout->addLayout(row);
         profiling_=new QCheckBox(tr("Detailed profiling (GPU queries and workspace latency history)"),dialog_);profiling_->setObjectName("renderingProfiling");profiling_->setChecked(manager_.detailedProfiling());layout->addWidget(profiling_);
         connect(profiling_,&QCheckBox::toggled,this,[this](bool enabled){manager_.setDetailedProfiling(enabled);QSettings("NCU","RT4SV++").setValue("Rendering/detailedProfiling",enabled);refresh();});
+        auto* fpsPreference=new QCheckBox(tr("Show FPS counter"),dialog_);
+        fpsPreference->setObjectName("renderingShowFps");fpsPreference->setChecked(!fps_->isHidden());layout->addWidget(fpsPreference);
+        connect(fpsPreference,&QCheckBox::toggled,this,[this](bool enabled){QSettings("NCU","RT4SV++").setValue("Rendering/showFps",enabled);setFpsEnabled(enabled);});
         auto* note=new QLabel(tr("Resources are renderer-accounted reservations, not actual VRAM. Readiness and GPU submission are not presented FPS. Data primitives use native GL; text, legends and selection decorations remain QPainter. Persistent fallback uses an independent software widget."),dialog_);note->setWordWrap(true);note->setProperty("textRole","secondary");layout->addWidget(note);
         auto* tabs=new QTabWidget(dialog_);layout->addWidget(tabs,1);
         auto add=[&](const QString& name){auto* edit=new QPlainTextEdit(tabs);edit->setReadOnly(true);tabs->addTab(edit,name);return edit;};

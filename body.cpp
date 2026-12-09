@@ -28,6 +28,8 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QSignalBlocker>
+#include <QScopeGuard>
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <functional>
@@ -235,6 +237,7 @@ body::body(
             });
         });
     setupAovForm();
+    setupIntegrationForm();
     // -- RMS SELECTION --
     connectButtonsOnRmsSelection();
     // --
@@ -1233,25 +1236,39 @@ void body::load_time_series_FITS()
 // -- liczy calke z wszystkich widm --
 void body::integrate_time_series()
 {
-    std::vector < int > minmax = readMinMaxValuesFromChannels(*intWidget->startingChannelInt, *intWidget->endingChannelInt);
-    int min = minmax[0];
-    int max = minmax[1];
-    if (min == -1 and max == -1)
-        return;
-    // --- całka właściwa ---
-    const auto destination = chooseExportPath(this, dataTable.getIntegrationFileName(min, max));
-    if (!destination) return;
     try {
-        dataTable.integrate4Pols(min, max, dataTable.includesIsoTime(), *destination);
-    } catch (const std::exception& error) {
-        popupMessage("Integration error", error.what());
-        return;
-    }
-    // --- wiadomość końcowa ---
-    string message = "";
-    message = "Integrated over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + *destination;
-    closeIntegrateSection();
-    if (automaticExportDestination()) popupMessage("Message to you", message);
+        const auto selection=integrationExportSelection();
+        dataTable.validateIntegrationSelection(selection);
+        const auto destination=chooseExportPath(this,dataTable.getIntegrationFileName(selection));
+        if(!destination)return;
+        auto result=rms_sec_w->displayedIntegration();
+        if(!result||result->revision!=dataTable.dataRevision()||result->selection!=selection){
+            rms_sec_w->suspendIntegrationForExport(true);
+            const auto resume=qScopeGuard([&]{rms_sec_w->suspendIntegrationForExport(false);});
+            dataTable.requestIntegration(selection);
+            result=dataTable.pollIntegration(selection);
+            if(!result){
+                QProgressDialog progress(tr("Computing native integrated flux…"),tr("Cancel"),0,0,this);
+                progress.setWindowTitle(tr("Integrated flux"));progress.setWindowModality(Qt::ApplicationModal);
+                progress.setMinimumDuration(0);progress.setAutoClose(false);
+                std::exception_ptr error;
+                QTimer poll;poll.setInterval(5);
+                connect(&poll,&QTimer::timeout,&progress,[&]{
+                    try{
+                        result=dataTable.pollIntegration(selection);
+                        if(result)progress.accept();
+                        else if(!dataTable.integrationPending(selection))progress.reject();
+                    }catch(...){error=std::current_exception();progress.reject();}
+                });
+                connect(&progress,&QProgressDialog::canceled,&progress,&QDialog::reject);
+                poll.start();progress.exec();poll.stop();
+                if(!result){dataTable.cancelIntegration();if(error)std::rethrow_exception(error);return;}
+            }
+        }
+        dataTable.exportIntegration(*result,dataTable.includesIsoTime(),*destination);
+        closeIntegrateSection();
+        if(automaticExportDestination())popupMessage("Message to you","Saved integrated flux to "+*destination);
+    }catch(const std::exception& error){popupMessage("Integration error",error.what());}
 }
 
 
@@ -1393,6 +1410,105 @@ bool body::read_chan4int()
 }
 
 // -- liczy srednia po predkosci - dla wszystkich epok --
+void body::setupIntegrationForm()
+{
+    auto* w=intWidget;
+    auto* layout=qobject_cast<QVBoxLayout*>(w->layout());
+    auto* form=qobject_cast<QFormLayout*>(layout->itemAt(1)->layout());
+    integrationExportMode=new QComboBox(w);
+    integrationExportMode->setObjectName("integrationExportMode");
+    integrationExportMode->addItems({tr("Full native velocity range"),tr("Velocity bounds (km/s)"),tr("Reference channels")});
+    integrationReference=new QSpinBox(w);
+    integrationReference->setObjectName("integrationReference");
+    integrationReferenceLabel=new QLabel(w);
+    integrationReferenceLabel->setWordWrap(true);
+    integrationExportLower=new QLineEdit(w);integrationExportUpper=new QLineEdit(w);
+    integrationExportLower->setObjectName("integrationExportLower");
+    integrationExportUpper->setObjectName("integrationExportUpper");
+    integrationExportInfo=new QLabel(w);integrationExportInfo->setWordWrap(true);integrationExportInfo->setProperty("textRole","secondary");
+    form->insertRow(0,tr("Selection"),integrationExportMode);
+    form->insertRow(1,tr("Reference epoch"),integrationReference);
+    form->insertRow(2,integrationReferenceLabel);
+    form->insertRow(3,tr("Lower (km/s)"),integrationExportLower);
+    form->insertRow(4,tr("Upper (km/s)"),integrationExportUpper);
+    auto* useViewport=new QPushButton(tr("Use current viewport"),w);
+    useViewport->setObjectName("integrationUseViewport");
+    useViewport->setProperty("buttonRole","secondary");
+    useViewport->setToolTip(tr("Copy the current Dynamic Spectrum velocity bounds; all observation times are included."));
+    form->insertRow(5,useViewport);
+    connect(useViewport,&QPushButton::clicked,this,&body::useIntegrationViewport);
+    layout->insertWidget(2,integrationExportInfo);
+    w->make->setText(tr("Export"));
+    connect(integrationExportMode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{updateIntegrationForm();});
+    connect(integrationReference,qOverload<int>(&QSpinBox::valueChanged),this,[this]{updateIntegrationForm();});
+    for(auto* spin:{w->startingChannelInt,w->endingChannelInt})
+        connect(spin,qOverload<int>(&QSpinBox::valueChanged),this,[this]{updateIntegrationForm();});
+    for(auto* edit:{integrationExportLower,integrationExportUpper})
+        connect(edit,&QLineEdit::textChanged,this,[this]{updateIntegrationForm();});
+    updateIntegrationForm();
+}
+
+void body::useIntegrationViewport()
+{
+    if(dataTable.empty())return;
+    const auto velocity=dynspecWidget->heatMapPlot->yAxis->range();
+    // Snapshot physical camera bounds, not native channel indices or MJD.
+    // The copied interval stays independent of all subsequent navigation.
+    const QSignalBlocker mode(integrationExportMode),lower(integrationExportLower),upper(integrationExportUpper);
+    integrationExportMode->setCurrentIndex(1);
+    integrationExportLower->setText(QString::number(velocity.lower,'g',17));
+    integrationExportUpper->setText(QString::number(velocity.upper,'g',17));
+    updateIntegrationForm();
+}
+
+spectral_container::IntegrationSelection body::integrationExportSelection() const
+{
+    using Selection=spectral_container::IntegrationSelection;
+    if(integrationExportMode->currentIndex()==0)return Selection::full();
+    if(integrationExportMode->currentIndex()==2){
+        const auto& axis=dataTable.observation(integrationReference->value()-1).velocityKmPerSecond;
+        const int first=intWidget->startingChannelInt->value(),last=intWidget->endingChannelInt->value();
+        if(first<1||last<first||std::size_t(last)>axis.size())throw std::invalid_argument("Invalid reference channel interval.");
+        return Selection::velocity(std::min(axis[first-1],axis[last-1]),std::max(axis[first-1],axis[last-1]));
+    }
+    bool a=false,b=false;
+    const auto lo=QLocale::c().toDouble(integrationExportLower->text(),&a),hi=QLocale::c().toDouble(integrationExportUpper->text(),&b);
+    if(!a||!b||!std::isfinite(lo)||!std::isfinite(hi)||lo>hi)throw std::invalid_argument("Enter finite, ordered velocity bounds (lower <= upper).");
+    return Selection::velocity(lo,hi);
+}
+
+void body::updateIntegrationForm()
+{
+    auto* w=intWidget;
+    auto* form=qobject_cast<QFormLayout*>(w->layout()->itemAt(1)->layout());
+    const int mode=integrationExportMode->currentIndex();
+    for(QWidget* field:{static_cast<QWidget*>(integrationReference),static_cast<QWidget*>(w->startingChannelInt),static_cast<QWidget*>(w->endingChannelInt)}) {
+        field->setVisible(mode==2);
+        if(auto* label=form->labelForField(field))label->setVisible(mode==2);
+    }
+    integrationReferenceLabel->setVisible(mode==2);
+    for(auto* field:{integrationExportLower,integrationExportUpper}){
+        field->setVisible(mode==1);
+        if(auto* label=form->labelForField(field))label->setVisible(mode==1);
+    }
+    if(dataTable.empty()) {w->make->setEnabled(false);return;}
+    if(mode==2){
+        const auto& epoch=dataTable.observation(integrationReference->value()-1);
+        const QSignalBlocker a(w->startingChannelInt),b(w->endingChannelInt);
+        const int n=static_cast<int>(epoch.velocityKmPerSecond.size());
+        w->startingChannelInt->setRange(1,n);w->endingChannelInt->setRange(1,n);
+        integrationReferenceLabel->setText(tr("%1 · MJD %2 · %3 channels").arg(QString::fromStdString(epoch.filename)).arg(epoch.mjd,0,'f',6).arg(n));
+    }
+    try{
+        const auto selection=integrationExportSelection();
+        dataTable.validateIntegrationSelection(selection);
+        const auto range=mode==0?tr("Full native channel-center extent of every observation."):
+            tr("Requested: %1 to %2 km/s (inclusive native centers).").arg(selection.lower,0,'g',17).arg(selection.upper,0,'g',17);
+        integrationExportInfo->setText(range+"\n"+tr("All observation times are included. Trapezoidal integral with native spacing. Partial coverage uses available centers; no coverage yields NaN."));
+        w->make->setEnabled(true);
+    }catch(const std::exception& e){integrationExportInfo->setText(QString::fromUtf8(e.what()));w->make->setEnabled(false);}
+}
+
 void body::setupAovForm()
 {
     auto* w=averOverVelocityWidget;
@@ -1737,12 +1853,15 @@ void body::openIntegrateSection()
     }
     // zamykamy inne otwarte sekcje
     closeOtherSections();
-    // jeśli otwarte jest widmo dynamiczne, ustal text edity na granice tegoż
-    if (displayedView == dynspecWidget)
-    {
-        intWidget->startingChannelInt->setValue(dynspecWidget->minRangeVelIndex+1);
-        intWidget->endingChannelInt->setValue(dynspecWidget->maxRangeVelIndex+1);
-    }
+    useIntegrationViewport();
+    integrationReference->setRange(1,static_cast<int>(dataTable.size()));
+    integrationReference->setValue(1);
+    const auto& axis=dataTable.observation(0).velocityKmPerSecond;
+    intWidget->startingChannelInt->setRange(1,static_cast<int>(axis.size()));
+    intWidget->endingChannelInt->setRange(1,static_cast<int>(axis.size()));
+    intWidget->startingChannelInt->setValue(1);
+    intWidget->endingChannelInt->setValue(static_cast<int>(axis.size()));
+    updateIntegrationForm();
 
     // - ustawiamy boola, informującego o otwarciu sekcji -
     integrate_window_opened = 1;

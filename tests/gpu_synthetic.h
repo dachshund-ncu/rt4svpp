@@ -6,7 +6,7 @@
 #include <stdexcept>
 namespace gpu_test {
 struct Random {std::uint64_t s;double unit(){s^=s>>12;s^=s<<25;s^=s>>27;return ((s*2685821657736338717ULL)>>11)*(1./9007199254740992.);}};
-inline spectral_container synthetic(int n,int width,bool heterogeneous,quint64 seed,int duplicateGroup=0){
+inline spectral_container synthetic(int n,int width,bool heterogeneous,quint64 seed,int duplicateGroup=0,bool boundedWidths=false){
     if(n<=0||width<2)throw std::runtime_error("Invalid synthetic dimensions");
     std::vector<Observation> records;records.reserve(n);
     std::map<std::pair<int,int>,std::pair<SharedAxis,SharedAxis>> grids;
@@ -14,7 +14,7 @@ inline spectral_container synthetic(int n,int width,bool heterogeneous,quint64 s
     const int widths[]={1024,2048,8192,16384,22000};
     double time=60000.;
     for(int i=0;i<n;++i){
-        int count=heterogeneous?widths[i%5]:width;
+        int count=heterogeneous?(boundedWidths?std::max(2,width*(i%5+2)/4):widths[i%5]):width;
         int variant=heterogeneous?i%31:0;
         auto key=std::make_pair(count,variant);
         auto it=grids.find(key);

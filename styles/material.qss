@@ -290,6 +290,10 @@ QLabel#welcomeProductName {
 }
 
 
+QLineEdit#diagnosticIntegrationLower,
+QLineEdit#diagnosticIntegrationUpper,
+QLineEdit#integrationExportLower,
+QLineEdit#integrationExportUpper,
 QDialog#sessionDialog QLineEdit,
 QDialog#sessionDialog QPlainTextEdit,
 QDialog#renderingDiagnosticsDialog QPlainTextEdit {
@@ -298,6 +302,10 @@ QDialog#renderingDiagnosticsDialog QPlainTextEdit {
     padding: 4px 6px;
 }
 
+QLineEdit#diagnosticIntegrationLower:focus,
+QLineEdit#diagnosticIntegrationUpper:focus,
+QLineEdit#integrationExportLower:focus,
+QLineEdit#integrationExportUpper:focus,
 QDialog#sessionDialog QLineEdit:focus,
 QDialog#sessionDialog QPlainTextEdit:focus {
     border-color: #C2185B;

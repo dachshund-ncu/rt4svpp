@@ -116,6 +116,72 @@ void testIntegration(spectral_container& data)
     expectInvalid([&] { spectral_analysis::integrate({0, 2}, {2, 4}, 1, 3); });
 }
 
+void testNativeIntegration(const std::filesystem::path& directory)
+{
+    using Selection=spectral_container::IntegrationSelection;
+    const std::vector<std::vector<double>> axes{{0,2,5},{5,3,2,0},{3,4,7,9},{20,21},{2,10},{0,1,4}};
+    std::vector<Observation> observations;
+    for(std::size_t i=0;i<axes.size();++i){
+        Observation o;
+        o.source="native_integral";o.filename="native-"+std::to_string(i);
+        o.mjd=55000+i;o.decimalYear=2010;o.velocityKmPerSecond=axes[i];
+        std::vector<double> channels;
+        for(std::size_t c=0;c<axes[i].size();++c)channels.push_back(c+1.);
+        o.channels=channels;
+        for(std::size_t pol=0;pol<4;++pol){
+            std::vector<double> flux;
+            for(double v:axes[i])flux.push_back(2.+pol+pol*v);
+            if(i==5&&pol==2)flux[1]=NAN;
+            o.flux[pol]=std::move(flux);
+            o.rms[pol]=pol+1.;
+        }
+        observations.push_back(std::move(o));
+    }
+    spectral_container data(observations,directory);
+    const auto full=data.integrationResult(Selection::full());
+    const auto interval=Selection::velocity(1.,5.);
+    const auto selected=data.integrationResult(interval);
+    // Independent analytical integral (constant and linear spectra) and
+    // explicitly enumerated sum of squared trapezoid weights.
+    const double fullLow[]={0,0,3,20,2,0},fullHigh[]={5,5,9,21,10,4};
+    const double fullWeight2[]={9.5,6.5,11.5,.5,32,6.5};
+    const double low[]={2,2,3,NAN,2,1},high[]={5,5,4,NAN,2,4};
+    const double weight2[]={4.5,3.5,.5,NAN,0,4.5};
+    for(std::size_t i=0;i<axes.size();++i)for(std::size_t pol=0;pol<4;++pol){
+        const auto analytic=[&](double a,double b){return (2.+pol)*(b-a)+pol*(b*b-a*a)/2.;};
+        if(i==5&&pol==2){if(!std::isnan((*full->flux)[pol][i])||!std::isnan((*selected->flux)[pol][i]))throw std::runtime_error("Missing amplitude not propagated");}
+        else{
+            expectNear((*full->flux)[pol][i],analytic(fullLow[i],fullHigh[i]),"native full analytical");
+            if(i!=3)expectNear((*selected->flux)[pol][i],analytic(low[i],high[i]),"native interval analytical");
+        }
+        expectNear((*full->errors)[pol][i],(pol+1)*std::sqrt(fullWeight2[i]),"native full uncertainty");
+        if(i!=3)expectNear((*selected->errors)[pol][i],(pol+1)*std::sqrt(weight2[i]),"native interval uncertainty");
+        else if(!std::isnan((*selected->flux)[pol][i])||!std::isnan((*selected->errors)[pol][i]))throw std::runtime_error("Missing velocity coverage must be NaN");
+    }
+    const auto singleton=data.integrationResult(Selection::velocity(2,2));
+    expectNear((*singleton->flux)[0][0],0,"singleton integral");
+    expectNear((*singleton->errors)[0][0],0,"singleton uncertainty");
+    if(!std::isnan((*singleton->flux)[0][2]))throw std::runtime_error("Singleton no coverage");
+    expectInvalid([&]{data.integrationResult(Selection::velocity(5,1));});
+    expectInvalid([&]{data.integrationResult(Selection::velocity(NAN,1));});
+    expectInvalid([&]{data.getIntegrate(1,2);}); // legacy grid contract still enforced
+    data.setExportFormat(spectral_container::ExportFormat::Csv,',');
+    data.setIncludeVelocityInfo(true);
+    const auto path=data.getIntegrationFileName(interval);
+    data.exportIntegration(*selected,false,path);
+    std::ifstream in(path);std::string row;std::getline(in,row);
+    if(row.find("integration_mode,requested_lower_km_s,requested_upper_km_s,actual_lower_km_s,actual_upper_km_s,native_channel_count,coverage")==std::string::npos)throw std::runtime_error("Missing integration provenance header");
+    std::getline(in,row);
+    if(row.find(",velocity_interval,1,5,2,5,2,covered")==std::string::npos)throw std::runtime_error("Incorrect covered export provenance");
+    std::getline(in,row);std::getline(in,row);
+    if(row.find(",velocity_interval,1,5,3,4,2,partial")==std::string::npos)throw std::runtime_error("Incorrect partial export provenance");
+    std::getline(in,row);
+    if(row.find(",velocity_interval,1,5,nan,nan,0,unavailable")==std::string::npos)throw std::runtime_error("Incorrect unavailable export provenance");
+    data.exportIntegration(*full,false,data.getIntegrationFileName(Selection::full()));
+    std::ifstream fullFile(data.getIntegrationFileName(Selection::full()));std::getline(fullFile,row);std::getline(fullFile,row);
+    if(row.find(",full_native,0,5,0,5,3,full_native")==std::string::npos)throw std::runtime_error("Incorrect full native export provenance");
+}
+
 void testTimeAveraging(spectral_container& data)
 {
     data.averOverTime4Pols(2, 3);
@@ -210,6 +276,10 @@ int main(int argc, char** argv)
         data.setExportFormat(spectral_container::ExportFormat::Csv, ',');
         testVariability(data);
         testIntegration(data);
+        const auto legacy=data.integrationResult(1,3);
+        const auto native=data.integrationResult(spectral_container::IntegrationSelection::full());
+        if(*legacy->flux!=*native->flux||*legacy->errors!=*native->errors)throw std::runtime_error("Homogeneous full native differs from legacy");
+        testNativeIntegration(argv[1]);
 
         observations[0].rms[StokesI] = 12.;
         observations[1].rms[StokesI] = 3.;

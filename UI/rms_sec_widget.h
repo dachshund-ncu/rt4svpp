@@ -13,6 +13,8 @@
 #include <QPushButton>
 #include <QCheckBox>
 #include <QSpinBox>
+#include <QComboBox>
+#include <QLineEdit>
 #include <QTabWidget>
 #include <QTimer>
 #include <optional>
@@ -25,6 +27,7 @@ public:
     Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* = nullptr,const rt4plot::DatasetView* = nullptr);
     ~Rms_sec_widget() override;
     void clearData();
+    void suspendIntegrationForExport(bool suspended);
     bool integrationBusy()const{return integrationTimer_.isActive();}
     std::shared_ptr<const spectral_container::IntegrationResult> displayedIntegration()const{return displayedIntegration_;}
 
@@ -66,8 +69,10 @@ public:
     QCheckBox * rectZoom = new QCheckBox("Rectangle zoom", this);
     QCheckBox * showCross = new QCheckBox("Show crosshair", this);
     // -- text edity --
-    QSpinBox * RmsIntStart = new QSpinBox(this);
-    QSpinBox * RmsIntEnd = new QSpinBox(this);
+    QComboBox* integrationMode = new QComboBox(this);
+    QLineEdit* integrationLower = new QLineEdit(this);
+    QLineEdit* integrationUpper = new QLineEdit(this);
+    QLabel* activeIntegration = new QLabel(intVsTime_w);
     // -- grid --
     QGridLayout * grid = new QGridLayout(this);
     QVBoxLayout * exportVbox = new QVBoxLayout();
@@ -117,9 +122,12 @@ private:
     using IntegrationResult=spectral_container::IntegrationResult;
     std::optional<Revision> preparedRevision_,requestedRevision_;
     std::shared_ptr<const IntegrationResult> displayedIntegration_;
-    int requestedFirst_=0,requestedLast_=0;
+    using Selection=spectral_container::IntegrationSelection;
+    Selection requestedSelection_;
+    Selection selectedIntegration() const;
+    void integrationControlsChanged();
     QString integralLabel_;
-    bool integrationFailed_=false,syncReplotPending_=false;
+    bool integrationFailed_=false,syncReplotPending_=false,integrationSuspended_=false;
     QTimer integrationTimer_;
     void startIntegration(bool retry=false);
     void pollIntegration();
@@ -132,7 +140,6 @@ protected:
     void showEvent(QShowEvent*) override;
     void hideEvent(QHideEvent*) override;
 private:
-    int getChannel(QSpinBox * pole);
     void colorCanvas(QPen background, QPen spines);
     void colorSpines(rt4plot::Chart *plot, QPen pendulum);
     void setDarkMode();

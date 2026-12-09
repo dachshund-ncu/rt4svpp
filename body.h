@@ -54,7 +54,7 @@ public:
     // NEW STUFF
     // ------------------------------
     vbox_mainw * left_hand_list = new vbox_mainw(this);
-    integrate_widget * intWidget = new integrate_widget(this, "Integrate (matching grids, channels)", "Integrate");
+    integrate_widget * intWidget = new integrate_widget(this, "Integrated flux (native velocity)", "Integrate");
     integrate_widget * averOverVelocityWidget = new integrate_widget(this, "Averaging Over Velocity", "Aver over velocity");
     integrate_widget * averOverTimeWidget = new integrate_widget(this, "Aver over Time (epochs)", "Aver over time");
     integrate_widget * normalizationSelector = new integrate_widget(this, "Normalization (local channels)", "Normalization");
@@ -71,6 +71,10 @@ public:
     // -- do RMS section --
     light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable,&plotResources);
     Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView());
+    QComboBox* integrationExportMode = nullptr;
+    QSpinBox* integrationReference = nullptr;
+    QLineEdit *integrationExportLower=nullptr,*integrationExportUpper=nullptr;
+    QLabel *integrationReferenceLabel=nullptr,*integrationExportInfo=nullptr;
     QComboBox* aovMode = nullptr;
     QSpinBox* aovReference = nullptr;
     QLineEdit* aovLower = nullptr;
@@ -187,6 +191,10 @@ private:
     AovInterval currentAovInterval() const;
     std::vector<spectral_container::VelocityAverage> aovResults() const;
     void setupAovForm();
+    void setupIntegrationForm();
+    void updateIntegrationForm();
+    void useIntegrationViewport();
+    spectral_container::IntegrationSelection integrationExportSelection() const;
     void updateAovReference();
 
     void createMenuEntries();

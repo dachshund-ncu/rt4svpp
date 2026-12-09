@@ -41,6 +41,14 @@ struct PlotDiagnostics {
     Id readyFrame=0;
     std::uint64_t frames=0,fallbackFrames=0,unavailableFrames=0,redrawRequests=0,coalescedRequests=0;
 };
+// Monotonic activity counters, independent of detailed profiling/reset.
+// The first visible registered rendering host is the primary surface.
+struct FrameActivity {
+    Id surface=0,generation=0;
+    QString name;
+    bool swapEvents=false;
+    std::uint64_t count=0;
+};
 struct WorkspaceTiming {
     double readyMs=0,renderWorkMs=0,schedulingMs=0,preparationMs=0;
     std::uint64_t requests=0,coalesced=0;
@@ -80,6 +88,7 @@ public:
     void setDetailedProfiling(bool);
     bool detailedProfiling() const;
     std::vector<PlotDiagnostics> plotDiagnostics() const;
+    FrameActivity primaryFrameActivity() const;
     DiagnosticsSnapshot diagnostics() const;
     void resetStatistics(); // counters/history only; live ownership remains unchanged
     void setBudgets(Budgets); // call with no active surfaces

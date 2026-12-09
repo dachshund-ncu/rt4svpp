@@ -77,6 +77,10 @@ QToolBar::separator {
 QSpinBox,
 QDoubleSpinBox,
 QComboBox,
+QLineEdit#diagnosticIntegrationLower,
+QLineEdit#diagnosticIntegrationUpper,
+QLineEdit#integrationExportLower,
+QLineEdit#integrationExportUpper,
 QDialog#sessionDialog QLineEdit,
 QDialog#sessionDialog QPlainTextEdit,
 QDialog#renderingDiagnosticsDialog QPlainTextEdit {

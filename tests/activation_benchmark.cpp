@@ -26,7 +26,7 @@ int main(int argc,char**argv){
     body w;w.resize(1600,1368);w.show();settle();
     auto* view=w.dynspecWidget;auto* rms=w.rms_sec_w;
     auto& manager=view->heatMapPlot->resources();manager.setDetailedProfiling(true);
-    *view->dataTable=gpu_test::synthetic(n,width,false,726141,group);
+    *view->dataTable=gpu_test::synthetic(n,width,qEnvironmentVariableIsSet("RT4SVPP_HETEROGENEOUS"),726141,group,true);
     w.display_dynamic_spectrum();settle();
     std::array<rt4plot::Chart*,3> charts{rms->RmsVsTime,rms->tsysVsTime,rms->intVsTime};
     QJsonArray records;
@@ -44,11 +44,11 @@ int main(int argc,char**argv){
         for(auto*c:charts){auto*h=c->host();auto f=h->lastFrame();auto d=h->diagnostics();frames.append(QJsonObject{{"gpu",f.gpu},{"cpu_ms",f.cpuMs},{"geometry_ms",f.geometryMs},{"upload_ms",f.uploadMs},{"chart_prepare_ms",f.preparationMs},{"scheduling_ms",d.schedulingMs}});}
         records.append(QJsonObject{{"action",action},{"ready_ms",ms(t)},{"dispatch_ms",dispatch},{"integration_ms",rms->property("integrationComputeMs").toDouble()},{"integration_count",rms->property("integrationComputations").toLongLong()},{"scientific_prepare_ms",rms->property("dashboardPreparationMs").toDouble()},{"publication_ms",rms->property("dashboardPublicationMs").toDouble()},{"integration_flux_ms",rms->property("integrationFluxMs").toDouble()},{"integration_noise_ms",rms->property("integrationNoiseMs").toDouble()},{"integration_grid_ms",rms->property("integrationGridMs").toDouble()},{"frames",frames},{"sample_upload_bytes",qint64(after.sampleBytes-before.sampleBytes)},{"geometry_upload_bytes",qint64(after.otherBytes-before.otherBytes)},{"owned_bytes",qint64(after.cacheBytes+after.surfaceBytes+after.stagingBytes)},{"rss_kib",rss("VmRSS")}});
     };
-    QJsonObject result{{"observations",n},{"duplicate_group",group},{"channels",width},{"repeats",repeats},{"requested",isolated.value("Rendering/backend").toString()}};
+    QJsonObject result{{"heterogeneous",qEnvironmentVariableIsSet("RT4SVPP_HETEROGENEOUS")},{"observations",n},{"duplicate_group",group},{"channels",width},{"repeats",repeats},{"requested",isolated.value("Rendering/backend").toString()}};
     try{
         measure("first",[&]{w.open_rms_section_slot();});
         if(!qEnvironmentVariableIsSet("RT4SVPP_COLD_PARAMS"))for(int i=0;i<repeats;++i){w.display_dynamic_spectrum();settle();measure("warm",[&]{w.open_rms_section_slot();});}
-        for(int i=0;i<repeats;++i){w.display_dynamic_spectrum();settle();rms->RmsIntEnd->setValue(width-1-(qEnvironmentVariableIsSet("RT4SVPP_COLD_PARAMS")?i:i%2));measure("changed",[&]{w.open_rms_section_slot();});}
+        for(int i=0;i<repeats;++i){w.display_dynamic_spectrum();settle();rms->integrationMode->setCurrentIndex(1);rms->integrationLower->setText("-40");rms->integrationUpper->setText(QString::number(40.-(qEnvironmentVariableIsSet("RT4SVPP_COLD_PARAMS")?i:i%2)*.1,'g',17));measure("changed",[&]{w.open_rms_section_slot();});}
         result["gpu"]=charts[0]->host()->lastFrame().gpu;
         result["peak_owned_bytes"]=qint64(manager.counters().peakOwnedBytes);result["peak_rss_kib"]=rss("VmHWM");result["retained_rss_kib"]=rss("VmRSS");
     }catch(const std::exception&e){result["error"]=e.what();}

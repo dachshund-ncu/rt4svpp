@@ -493,7 +493,7 @@ struct RenderHost::Impl {
     std::function<std::vector<AxisDecoration>(const Viewport&)> axisDecorations;
     QSize minimumHint,preferredHint;
     FrameMetrics last;Capabilities caps;Viewport vp;AxisLayout axes;std::function<Viewport(QSize,double)> viewportLayout;
-    QElapsedTimer request,latestRequest,swapRequest,frameWork,preparation;double preparedMs=0;int preparationDepth=0;double initMs=0,swapMs=-1;std::uint64_t swaps=0;
+    QElapsedTimer request,latestRequest,swapRequest,frameWork,preparation;double preparedMs=0;int preparationDepth=0;double initMs=0,swapMs=-1;std::uint64_t swaps=0,visibleSwaps=0,visiblePaints=0;Id activityGeneration=0;bool paintAwaitingSwap=false;
     std::vector<GpuTiming> timings;bool scheduled=false,drag=false;
     QString diagnosticName,fallbackReason;
     ActualBackend actual=ActualBackend::Awaiting;
@@ -547,6 +547,7 @@ struct RenderHost::Impl {
                 request.invalidate();latestRequest.invalidate();
             }
         }
+        if(qobject_cast<QOpenGLWidget*>(child)&&host.isVisible()&&!host.window()->isMinimized())paintAwaitingSwap=true;
         ++frames;
         if(!last.usable)setActual(ActualBackend::Unavailable,last.reason);
         else if(last.gpu)setActual(ActualBackend::GPU);
@@ -577,6 +578,7 @@ protected:
         }else{p.fillRect(rect(),i.scene.background);p.setPen(i.scene.foreground);p.drawText(rect(),Qt::AlignCenter,"Software surface budget exceeded");i.last.reason="software surface budget exceeded";i.last.usable=false;}
         p.end();
         i.last.cpuMs=elapsed(t);if(i.last.reason.isEmpty())i.last.reason=i.caps.reason.isEmpty()?"software":i.caps.reason;i.finish();
+        if(isVisible()&&!window()->isMinimized())++i.visiblePaints;
     }
 };
 
@@ -1242,7 +1244,7 @@ void RenderHost::setLayoutHints(QSize minimum,QSize preferred){
     i.minimumHint=minimum;i.preferredHint=preferred;updateGeometry();
 }
 void RenderHost::recreate(BackendChoice b){
-    auto&i=*impl_;i.cancelRequest("backend recreation");if(i.child){QEvent cancel(QEvent::UngrabMouse);if(inputHandler)inputHandler(i.child,&cancel);i.drag=i.selecting=false;i.rubber=nullptr;i.child->removeEventFilter(this);delete i.child;i.child=nullptr;}
+    auto&i=*impl_;++i.activityGeneration;i.paintAwaitingSwap=false;i.cancelRequest("backend recreation");if(i.child){QEvent cancel(QEvent::UngrabMouse);if(inputHandler)inputHandler(i.child,&cancel);i.drag=i.selecting=false;i.rubber=nullptr;i.child->removeEventFilter(this);delete i.child;i.child=nullptr;}
     i.choice=b;i.caps={};i.last={};i.scheduled=false;i.actual=ActualBackend::Awaiting;i.fallbackReason.clear();i.gpuTiming={0,-1};i.readyLatencyMs=i.latestReadyLatencyMs=i.schedulingMs=i.renderWorkMs=-1;i.readyFrame=0;
     // Offscreen/minimal are deterministic CPU fallback; no private QPA calls.
     if(b==BackendChoice::Software||QApplication::platformName()=="offscreen"||QApplication::platformName()=="minimal"){
@@ -1250,7 +1252,7 @@ void RenderHost::recreate(BackendChoice b){
         i.setActual(b==BackendChoice::Software?ActualBackend::CPU:ActualBackend::CPUFallback,i.caps.reason);
     }else{
         auto*gl=new GLCanvas(*this);i.child=gl;
-        connect(gl,&QOpenGLWidget::frameSwapped,this,[this]{auto&i=*impl_;++i.swaps;i.swapMs=i.swapRequest.isValid()?elapsed(i.swapRequest):-1;i.last.swapMs=i.swapMs;if(swapped)swapped();});
+        connect(gl,&QOpenGLWidget::frameSwapped,this,[this]{auto&i=*impl_;++i.swaps;if(i.paintAwaitingSwap&&isVisible()&&!window()->isMinimized())++i.visibleSwaps;i.paintAwaitingSwap=false;i.swapMs=i.swapRequest.isValid()?elapsed(i.swapRequest):-1;i.last.swapMs=i.swapMs;if(swapped)swapped();});
         // QOpenGLWidget may never initialize if the platform creates no context.
         QPointer<GLCanvas> ptr(gl);QTimer::singleShot(500,this,[this,ptr]{if(ptr&&impl_->child==ptr&&isVisible()&&!ptr->isValid())forceSoftware("GL context unavailable");});
     }
@@ -1332,6 +1334,16 @@ std::vector<PlotDiagnostics> ResourceManager::plotDiagnostics()const{
     for(auto* h:impl_->hosts)out.push_back(h->diagnostics());
     return out;
 }
+FrameActivity ResourceManager::primaryFrameActivity()const{
+    impl_->requireThread();
+    for(auto* h:impl_->hosts){
+        const auto& i=*h->impl_;
+        if(!h->isVisible()||h->window()->isMinimized()||!i.child||!i.child->isVisible())continue;
+        const bool gl=qobject_cast<QOpenGLWidget*>(i.child)!=nullptr;
+        return {i.id,i.activityGeneration,i.diagnosticName,gl,gl?i.visibleSwaps:i.visiblePaints};
+    }
+    return {};
+}
 DiagnosticsSnapshot ResourceManager::diagnostics()const{
     auto&m=*impl_;m.requireThread();DiagnosticsSnapshot out;
     out.budgets=m.budget;out.resources=counters();out.lastGpu=m.lastGpu;out.detailedProfiling=m.profiling;
@@ -1364,6 +1376,7 @@ QWidget*RenderHost::canvas()const{return impl_->child;}
 void RenderHost::collectObsolete(){impl_->statistics.collectObsolete(impl_->scene.source);if(auto*gl=dynamic_cast<GLCanvas*>(impl_->child))gl->collectObsolete();}
 bool RenderHost::eventFilter(QObject*o,QEvent*e){
     auto&i=*impl_;if(o!=i.child)return QWidget::eventFilter(o,e);
+    if(e->type()==QEvent::Show||e->type()==QEvent::Hide){++i.activityGeneration;i.paintAwaitingSwap=false;}
     auto&s=i.scene;const bool hasNative=s.source&&s.source->size();
     if(e->type()==QEvent::Resize||e->type()==QEvent::Show){
         requestFrame();
