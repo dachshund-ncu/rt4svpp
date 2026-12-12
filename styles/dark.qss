@@ -156,6 +156,27 @@ QTableWidget#observationTable {
     gridline-color: #484848;
 }
 
+QTableWidget#observationTable QScrollBar:vertical {
+    background: #222222;
+    width: 12px;
+}
+
+QTableWidget#observationTable QScrollBar::handle:vertical {
+    background: #575757;
+    border-radius: 4px;
+    min-height: 24px;
+}
+
+QTableWidget#observationTable QScrollBar::add-line:vertical,
+QTableWidget#observationTable QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QTableWidget#observationTable QScrollBar::add-page:vertical,
+QTableWidget#observationTable QScrollBar::sub-page:vertical {
+    background: transparent;
+}
+
 QTreeWidget#recentSessions QHeaderView::section,
 QTableWidget#observationTable QHeaderView::section {
     background-color: #2A2A2A;

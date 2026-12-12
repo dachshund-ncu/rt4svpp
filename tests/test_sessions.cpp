@@ -1618,6 +1618,12 @@ private slots:
         QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(1));
         QCOMPARE(window.dynspecWidget->nativeView().generation(),generation);
         QCOMPARE(window.dynspecWidget->dataTable->observation(0).filename, std::string("early.fits"));
+        auto* panel = window.dynspecWidget->cv;
+        panel->show();
+        auto* properties = panel->findChild<QTableWidget*>("observationTable");
+        QVERIFY(properties && properties->rowCount() > 1);
+        QCOMPARE(properties->item(1, 1)->text(), QString("early.fits"));
+        panel->hide();
         QVERIFY(welcome->isVisible());
         QVERIFY(!window.findChild<QDialog*>("observationLoading"));
         QCOMPARE(traces->rowCount(),1);
@@ -4602,6 +4608,144 @@ private slots:
         view.savePlotsOnSingleSpectrumSlot();
         QCOMPARE(contents(QString::fromStdString(data.getFileNameForAsciiSave(1))),contents(expectedA));
         QCOMPARE(contents(QString::fromStdString(data.getFileNameForAsciiSave(2))),contents(expectedB));
+    }
+
+    void observationMetadataPanel()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture, root.filePath("historical.fits"));
+        copyFixture(nextFixture, root.filePath("metadata.fits"));
+        copyFixture(lateFixture, root.filePath("invalid.fits"));
+        auto edit = [&](const char* name, bool invalid) {
+            fitsfile* file = nullptr;
+            int status = 0;
+            const auto path = QFile::encodeName(root.filePath(name));
+            fits_open_diskfile(&file, path.constData(), READWRITE, &status);
+            fits_movabs_hdu(file, 2, nullptr, &status);
+            if (invalid) {
+                fits_update_key_null(file, "DATE-OBS", nullptr, &status);
+            } else {
+                double azimuth = 0., coefficient = 1.234567890123456;
+                LONGLONG hardware = 9007199254740993LL;
+                fits_update_key(file, TDOUBLE, "AZ", &azimuth, nullptr, &status);
+                fits_update_key(file, TDOUBLE, "CALCOEF1", &coefficient, nullptr, &status);
+                fits_update_key(file, TLONGLONG, "BBCID1", &hardware, nullptr, &status);
+                fits_update_key_null(file, "CALCOEF2", nullptr, &status);
+                fits_update_key_null(file, "TSYS2", nullptr, &status);
+                fits_update_key_null(file, "DOPP_VOB", nullptr, &status);
+            }
+            int closeStatus = 0;
+            if (file) fits_close_file(file, &closeStatus);
+            QCOMPARE(status, 0);
+            QCOMPARE(closeStatus, 0);
+        };
+        edit("metadata.fits", false);
+        edit("invalid.fits", true);
+
+        body window;
+        window.resize(1024, 600);
+        window.show();
+        auto* welcome = window.findChild<WelcomeWidget*>();
+        auto* map = window.dynspecWidget;
+        auto* panel = map->cv;
+        auto* table = panel->findChild<QTableWidget*>("observationTable");
+        QVERIFY(table);
+        auto load = [&](std::vector<std::string> files) {
+            emit welcome->sessionRequested(definition(root.path(), InputType::Files, std::move(files)));
+        };
+        load({"historical.fits", "metadata.fits"});
+        QCOMPARE(map->dataTable->size(), std::size_t(2));
+        QCOMPARE(table->rowCount(), 0); // Closed properties defer formatting.
+        map->setMapPressed(1, 1000);
+        panel->show();
+        panel->activateWindow();
+        table->setFocus();
+        QTRY_VERIFY(panel->isVisible());
+        const auto row = [&](const QString& name) {
+            for (int i = 0; i < table->rowCount(); ++i)
+                if (table->item(i, 0)->text() == name) return i;
+            return -1;
+        };
+        const auto value = [&](const QString& name) -> QString {
+            const int index = row(name);
+            return index < 0 || !table->item(index, 1) ? QString() : table->item(index, 1)->text();
+        };
+        QCOMPARE(value("Filename"), QString("metadata.fits"));
+        QCOMPARE(value("Absolute path"), root.filePath("metadata.fits"));
+        QCOMPARE(value("Azimuth"), QString::fromUtf8("0 °"));
+        QCOMPARE(value("Observer Doppler term"), QString("Unavailable (undefined)"));
+        QCOMPARE(value("RHC Tsys"), QString("Unavailable (undefined)"));
+        QCOMPARE(value("System temperature"), QString("Unavailable (missing)"));
+        QCOMPARE(value("LHC BBC hardware ID"), QString("9007199254740993"));
+        QVERIFY(row("Polarization and calibration") >= 0);
+        QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+        const int coefficientRow = row("LHC calibration factor");
+        QVERIFY(coefficientRow >= 0);
+        auto* coefficient = table->item(coefficientRow, 1);
+        QVERIFY(coefficient->toolTip().contains("CALCOEF1"));
+        QVERIFY(coefficient->toolTip().contains("HDU 1"));
+        const auto exact = coefficient->data(Qt::UserRole).toString();
+        QVERIFY(exact.size() > coefficient->text().size());
+        table->setCurrentCell(coefficientRow, 1);
+        QTest::keySequence(table, QKeySequence(QKeySequence::Copy));
+        QTRY_COMPARE(QApplication::clipboard()->text(), exact);
+        table->setRangeSelected(QTableWidgetSelectionRange(coefficientRow, 0, coefficientRow, 1), true);
+        QTimer::singleShot(0, table, [] {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                menu->setActiveAction(menu->actions().front());
+                QTest::keyClick(menu, Qt::Key_Return);
+            }
+        });
+        emit table->customContextMenuRequested(table->visualItemRect(coefficient).center());
+        QCOMPARE(QApplication::clipboard()->text(), "LHC calibration factor\t" + exact);
+
+        const auto screenshots = qEnvironmentVariable("RT4SVPP_E3_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            const QSize desktop[] = {{1024,600},{1440,900},{2560,840}};
+            const QSize popup[] = {{550,444},{650,492},{760,620}};
+            const QString names[] = {"compact", "standard", "ultrawide"};
+            for (bool dark : {true, false}) {
+                window.set_dark_mode(dark);
+                for (int layout = 0; layout < 3; ++layout) {
+                    window.resize(desktop[layout]);
+                    panel->resize(popup[layout]);
+                    table->clearSelection();
+                    table->scrollToTop();
+                    QCoreApplication::processEvents();
+                    const auto name = names[layout] + (dark ? "-dark" : "-light");
+                    const auto frame = panel->grab();
+                    QCOMPARE(frame.devicePixelRatio(), panel->devicePixelRatioF());
+                    QVERIFY(frame.save(QDir(screenshots).filePath(name + "-overview.png")));
+                    table->scrollToItem(table->item(row("Polarization and calibration"), 0),
+                                        QAbstractItemView::PositionAtTop);
+                    QCoreApplication::processEvents();
+                    QVERIFY(panel->grab().save(QDir(screenshots).filePath(name + "-polarization.png")));
+                }
+            }
+        }
+
+        map->setMapPressed(0, 1000);
+        QCOMPARE(value("Filename"), QString("historical.fits"));
+        QCOMPARE(value("LHC BBC hardware ID"), QString());
+        map->setMapPressed(1, 1000);
+        QCOMPARE(value("Filename"), QString("metadata.fits"));
+        const auto generation = map->nativeView().generation();
+        {
+            AcknowledgeMessages errors;
+            load({"invalid.fits"});
+            QVERIFY(errors.lastError.contains("DATE-OBS"));
+        }
+        QCOMPARE(map->nativeView().generation(), generation);
+        QCOMPARE(value("Filename"), QString("metadata.fits"));
+        window.open_rms_section_slot();
+        auto* rms = window.rms_sec_w;
+        rms->fillWithData();
+        auto* temperatures = rms->tsysVsTime->graph(0)->data();
+        QCOMPARE(temperatures->size(), 2);
+        QCOMPARE(temperatures->at(1).key, map->dataTable->observation(1).mjd);
+        QVERIFY(std::isfinite(temperatures->at(0).value));
+        QVERIFY(std::isnan(temperatures->at(1).value));
     }
 
     void singleSpectrumContextAndScreenshots()

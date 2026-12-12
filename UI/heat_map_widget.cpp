@@ -744,10 +744,7 @@ void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool re
     plotLCS(x,y,refreshData || velocityChanged_);
     setLabelClicked(x,y);
     xIndex=x; yIndex=y; velocityChanged_=false;
-    if(epochChanged) {
-        const auto& observation=dataTable->observation(x);
-        cv->setContent(observation.properties(),observation.absolutePath);
-    }
+    if (epochChanged) cv->setObservation(&dataTable->observation(x));
     spectrumPlot->replot(rt4plot::Chart::Queued);
     lcsPlot->replot(rt4plot::Chart::Queued);
 }
@@ -1045,7 +1042,7 @@ void heat_map_widget::clearDataset()
     scene_.segments.clear();
     nativeView_.clear();
     if (renderHost_) renderHost_->collectObsolete();
-    cv->setContent({});
+    cv->setObservation(nullptr);
     for (auto* plot : {spectrumPlot, lcsPlot}) {
         for (int graph = 0; graph < plot->graphCount(); ++graph)
             plot->graph(graph)->data()->clear();

@@ -204,39 +204,93 @@ void setAxes(Observation& observation, double velocity, std::size_t count)
     observation.velocityKmPerSecond = SharedAxis(std::move(velocities));
 }
 
-std::string formatPosition(const std::array<double, 6>& coordinates, std::size_t start,
-                           const std::array<char, 3>& units)
+std::string trimmed(std::string value)
 {
-    std::ostringstream output;
-    output << std::setfill('0');
-    if (coordinates[start] < 0.)
-        output << '-';
-    for (std::size_t index = 0; index < units.size(); ++index) {
-        const double value = std::abs(coordinates[start + index]);
-        if (value > 360.)
-            throw std::runtime_error("Invalid AVR sky position");
-        output << std::setw(2) << static_cast<int>(value) << units[index];
-    }
-    return output.str();
+    const auto first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    value.resize(value.find_last_not_of(" \t\r\n") + 1);
+    value.erase(0, first);
+    return value;
 }
 
-void setSource(Observation& observation, std::string source)
+MetadataValue numberText(std::string text)
 {
+    if (trimmed(text).empty()) return MetadataState::Empty;
+    auto input = numberStream(text);
+    double value = 0.;
+    if (!(input >> value) || !std::isfinite(value)) return MetadataState::Malformed;
+    input >> std::ws;
+    return input.eof() ? MetadataValue(value) : MetadataValue(MetadataState::Malformed);
+}
+
+double numberOrNaN(const MetadataValue* value)
+{
+    const auto* number = value ? std::get_if<double>(value) : nullptr;
+    return number ? *number : std::numeric_limits<double>::quiet_NaN();
+}
+
+std::string legacyText(const MetadataValue& value)
+{
+    if (const auto* string = std::get_if<std::string>(&value)) return *string;
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) return std::to_string(*integer);
+    if (const auto* number = std::get_if<double>(&value)) {
+        std::ostringstream stream;
+        stream.imbue(std::locale::classic());
+        stream << *number;
+        return stream.str();
+    }
+    return {};
+}
+
+void setSource(Observation& observation, const MetadataValue& value)
+{
+    auto source = legacyText(value);
+    // Keep the historical source identity used in export names.
     source.erase(std::remove(source.begin(), source.end(), ' '), source.end());
-    if (source.empty() || source.find_first_not_of("\t\r\n") == std::string::npos)
-        throw std::runtime_error("Missing observation source name");
+    if (source.find_first_not_of("\t\r\n") == std::string::npos) source.clear();
     observation.source = std::move(source);
+}
+
+template <std::size_t Count>
+std::array<MetadataValue, Count> avrFields(const std::string& line)
+{
+    auto input = numberStream(line);
+    std::array<MetadataValue, Count> fields;
+    for (auto& field : fields) {
+        std::string token;
+        field = input >> token ? numberText(std::move(token)) : MetadataValue(MetadataState::Missing);
+    }
+    return fields;
+}
+
+MetadataValue avrPosition(const std::array<MetadataValue, 6>& coordinates, std::size_t start,
+                          const std::array<char, 3>& units)
+{
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output << std::setprecision(std::numeric_limits<double>::max_digits10) << std::setfill('0');
+    for (std::size_t index = 0; index < units.size(); ++index) {
+        const auto& field = coordinates[start + index];
+        if (const auto* state = std::get_if<MetadataState>(&field)) return *state;
+        const double value = std::get<double>(field);
+        if (std::abs(value) > 360.) return MetadataState::Malformed;
+        if (index == 0 && std::signbit(value)) output << '-';
+        output << std::setw(2) << std::abs(value) << units[index];
+    }
+    return output.str();
 }
 
 void readAvr(Observation& observation)
 {
     const auto lines = readLines(fs::u8path(observation.absolutePath));
-    if (lines.size() < avrOffsets.back() + avrRowsPerPolarization)
+    if (lines.size() < static_cast<std::size_t>(avrOffsets.back() + avrRowsPerPolarization))
         throw std::runtime_error("Truncated AVR observation");
 
-    const auto pointing = readNumbers<4>(lines[3], "pointing");
-    const auto coordinates = readNumbers<6>(lines[1], "sky position");
-    const auto tuning = readNumbers<5>(lines[10], "tuning");
+    const auto tuning = avrFields<5>(lines[10]);
+    const auto tuningValue = [&](std::size_t index, const char* field) {
+        if (const auto* value = std::get_if<double>(&tuning[index])) return *value;
+        throw std::runtime_error(std::string("Invalid or missing AVR ") + field + " in record 11");
+    };
     const auto time = readNumbers<3>(lines[13], "time");
     const auto& date = lines[4];
     if (date.size() < 10 || date.substr(4, 6).find_first_not_of("0123456789") != std::string::npos)
@@ -248,19 +302,46 @@ void readAvr(Observation& observation)
     observation.isoTime = avrDate(observation.dateTime);
 
     // The header count may describe the 2000 recorded samples or the padded grid.
-    if (tuning[0] != avrChannelCount && tuning[0] != avrChannelCount - 2 * maskedEdgeChannels)
+    const double count = tuningValue(0, "channel count");
+    if (count != avrChannelCount && count != avrChannelCount - 2 * maskedEdgeChannels)
         throw std::runtime_error("Unsupported AVR channel count");
 
     observation.format = ObservationFormat::Avr;
-    observation.azimuth = pointing[0] + pointing[1] / 60.;
-    observation.elevation = pointing[2] + pointing[3] / 60.;
-    observation.zenithDistance = 90. - observation.elevation;
-    observation.systemTemperature = readNumbers<1>(lines[6], "system temperature")[0];
-    observation.systemicVelocityKmPerSecond = tuning[3];
-    observation.restFrequencyMHz = tuning[4];
-    observation.bandwidthMHz = tuning[1];
-    setSource(observation, lines[11]);
-    setAxes(observation, tuning[3], avrChannelCount);
+    observation.systemicVelocityKmPerSecond = tuningValue(3, "tracking velocity");
+    observation.restFrequencyMHz = tuningValue(4, "rest frequency");
+    observation.bandwidthMHz = tuningValue(1, "bandwidth");
+    setAxes(observation, observation.systemicVelocityKmPerSecond, avrChannelCount);
+
+    const auto add = [&](const char* keyword, MetadataValue value) {
+        observation.metadata.push_back({observationMetadataField(keyword), std::move(value), 1});
+    };
+    observation.metadata.reserve(10);
+    auto source = trimmed(lines[11]);
+    if (source.empty()) add("OBJECT", MetadataState::Empty);
+    else {
+        setSource(observation, MetadataValue(lines[11]));
+        add("OBJECT", std::move(source));
+    }
+    const auto temperatures = avrFields<1>(lines[6]);
+    observation.systemTemperature = numberOrNaN(&temperatures[0]);
+    add("TSYS", temperatures[0]);
+    const auto pointing = avrFields<4>(lines[3]);
+    const auto angle = [&](std::size_t start) -> MetadataValue {
+        for (std::size_t i = start; i < start + 2; ++i)
+            if (const auto* state = std::get_if<MetadataState>(&pointing[i])) return *state;
+        return std::get<double>(pointing[start]) + std::get<double>(pointing[start + 1]) / 60.;
+    };
+    add("AZ", angle(0));
+    const auto elevation = angle(2);
+    add("ELEVATION", elevation);
+    if (const auto* value = std::get_if<double>(&elevation)) add("Z", 90. - *value);
+    else add("Z", elevation);
+    const auto coordinates = avrFields<6>(lines[1]);
+    add("EQUINOX", 2000.);
+    add("SRC_RA", avrPosition(coordinates, 0, {'h', 'm', 's'}));
+    add("SRC_DEC", avrPosition(coordinates, 3, {'d', 'm', 's'}));
+    add("FRQ_BEG", observation.restFrequencyMHz - observation.bandwidthMHz / 2.);
+    add("FRQ_END", observation.restFrequencyMHz + observation.bandwidthMHz / 2.);
 
     for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
         auto& flux = observation.flux[pol].writable();
@@ -281,139 +362,196 @@ void readAvr(Observation& observation)
         }
     }
 
-    observation.equinox = 2000.;
-    observation.rightAscension = formatPosition(coordinates, 0, {'h', 'm', 's'});
-    observation.declination = formatPosition(coordinates, 3, {'d', 'm', 's'});
-    observation.frequencyBeginMHz = tuning[4] - tuning[1] / 2.;
-    observation.frequencyEndMHz = tuning[4] + tuning[1] / 2.;
-    observation.molecule = "--------";
 }
 
 // The decoder uses only per-file CFITSIO handles. CCfits has mutable
 // process-wide state and is deliberately not called from decoder threads.
-class MissingFitsKeyword : public std::runtime_error
-{
-public:
-    explicit MissingFitsKeyword(const char* key)
-        : std::runtime_error(std::string("Missing FITS keyword ") + key) {}
-};
-
 void checkFits(int status)
 {
     if (!status) return;
     char message[FLEN_STATUS]{};
     fits_get_errstatus(status, message);
-    // A reentrant CFITSIO maintains a per-thread error stack.
     fits_clear_errmsg();
     throw std::runtime_error(std::string("FITS Error: ") + message);
 }
 
-char fitsKeywordType(fitsfile* file, const char* key)
+bool malformedFitsValue(int status)
+{
+    if ((status >= BAD_INTKEY && status <= BAD_C2D) || status == NUM_OVERFLOW) {
+        fits_clear_errmsg();
+        return true;
+    }
+    checkFits(status);
+    return false;
+}
+
+MetadataValue convertFitsValue(fitsfile* file, const char* key, MetadataType expected, char* raw)
+{
+    if (!raw[0]) return MetadataState::Undefined;
+
+    char type = 0;
+    int status = 0;
+    fits_get_keytype(raw, &type, &status);
+    if (malformedFitsValue(status)) return MetadataState::Malformed;
+    if (type == 'C' && expected != MetadataType::Logical) {
+        char* longString = nullptr;
+        char shortString[FLEN_VALUE]{};
+        // An ampersand at the end of the card's value can start CONTINUE.
+        const std::string_view value(raw);
+        if (value.size() >= 2 && value.substr(value.size() - 2) == "&'")
+            fits_read_key_longstr(file, key, &longString, nullptr, &status);
+        else
+            fits_read_key(file, TSTRING, key, shortString, nullptr, &status);
+        const auto release = [](char* pointer) {
+            int ignored = 0;
+            fits_free_memory(pointer, &ignored);
+        };
+        const std::unique_ptr<char, decltype(release)> owned(longString, release);
+        if (malformedFitsValue(status)) return MetadataState::Malformed;
+        std::string text = owned ? owned.get() : shortString;
+        if (expected == MetadataType::Number) return numberText(std::move(text));
+        if (expected == MetadataType::Integer) {
+            text = trimmed(std::move(text));
+            if (text.empty()) return MetadataState::Empty;
+            std::int64_t integer = 0;
+            auto input = numberStream(text);
+            if (!(input >> integer)) return MetadataState::Malformed;
+            input >> std::ws;
+            return input.eof() ? MetadataValue(integer) : MetadataValue(MetadataState::Malformed);
+        }
+        if (trimmed(text).empty()) return MetadataState::Empty;
+        return text;
+    }
+    if (type == 'I' && (expected == MetadataType::Integer || expected == MetadataType::LegacyText)) {
+        LONGLONG value = 0;
+        fits_read_key(file, TLONGLONG, key, &value, nullptr, &status);
+        if (malformedFitsValue(status)) return MetadataState::Malformed;
+        return static_cast<std::int64_t>(value);
+    }
+    if ((type == 'I' || type == 'F') &&
+        (expected == MetadataType::Number || expected == MetadataType::LegacyText)) {
+        double value = 0.;
+        fits_read_key(file, TDOUBLE, key, &value, nullptr, &status);
+        if (malformedFitsValue(status) || !std::isfinite(value)) return MetadataState::Malformed;
+        return value;
+    }
+    if (type == 'L' && expected == MetadataType::Logical) {
+        if (std::string_view(raw) == "T") return true;
+        if (std::string_view(raw) == "F") return false;
+    }
+    return MetadataState::Malformed;
+}
+
+MetadataValue readFitsValue(fitsfile* file, const char* key, MetadataType expected)
 {
     char raw[FLEN_VALUE]{};
     int status = 0;
     fits_read_keyword(file, key, raw, nullptr, &status);
-    if (status == KEY_NO_EXIST) {
+    if (status == KEY_NO_EXIST || status == VALUE_UNDEFINED) {
         fits_clear_errmsg();
-        throw MissingFitsKeyword(key);
+        return status == KEY_NO_EXIST ? MetadataState::Missing : MetadataState::Undefined;
     }
     checkFits(status);
-    char type = 0;
-    fits_get_keytype(raw, &type, &status);
-    checkFits(status);
-    return type;
+    return convertFitsValue(file, key, expected, raw);
 }
 
-std::string fitsString(fitsfile* file, const char* key)
+[[noreturn]] void requiredFitsError(const char* key, const char* reason)
 {
-    char text[FLEN_VALUE]{};
-    int status = 0;
-    fits_read_key(file, TSTRING, key, text, nullptr, &status);
-    checkFits(status);
-    return text;
+    throw std::runtime_error(std::string("Required FITS keyword ") + key +
+                             " in spectral extension (HDU 1): " + reason);
 }
 
-double readFitsNumber(fitsfile* file, const char* key)
+void requireFitsValue(const char* key, const MetadataValue& value)
 {
-    const auto type = fitsKeywordType(file, key);
-    double value;
-    if (type == 'C') {
-        // Historical numeric-string fallback uses a classic locale and
-        // requires the complete value, not just a numeric prefix.
-        auto input = numberStream(fitsString(file, key));
-        if (!(input >> value))
-            throw std::runtime_error(std::string("Invalid FITS keyword ") + key);
-        input >> std::ws;
-        if (!input.eof())
-            throw std::runtime_error(std::string("Invalid FITS keyword ") + key);
-    } else if (type == 'I' || type == 'F') {
-        int status = 0;
-        fits_read_key(file, TDOUBLE, key, &value, nullptr, &status);
-        checkFits(status);
-    } else {
-        throw std::runtime_error(std::string("Invalid FITS keyword ") + key);
-    }
-    if (!std::isfinite(value))
-        throw std::runtime_error(std::string("Nonfinite FITS keyword ") + key);
-    return value;
-}
-
-double optionalFitsNumber(fitsfile* file, const char* key, double fallback = 0.)
-{
-    try {
-        return readFitsNumber(file, key);
-    } catch (const MissingFitsKeyword&) {
-        return fallback;
+    if (const auto* state = std::get_if<MetadataState>(&value)) {
+        switch (*state) {
+        case MetadataState::Missing: requiredFitsError(key, "missing");
+        case MetadataState::Undefined: requiredFitsError(key, "undefined");
+        case MetadataState::Empty: requiredFitsError(key, "empty");
+        case MetadataState::Malformed: requiredFitsError(key, "malformed value");
+        }
     }
 }
 
-std::string readFitsText(fitsfile* file, const char* key)
+double requiredFitsNumber(fitsfile* file, const char* key)
 {
-    const auto type = fitsKeywordType(file, key);
-    if (type == 'C') return fitsString(file, key);
-    if (type == 'I') {
-        // Preserve the legacy integer-to-text conversion without passing
-        // through a floating formatting step (which would round long IDs).
-        LONGLONG value = 0;
-        int status = 0;
-        fits_read_key(file, TLONGLONG, key, &value, nullptr, &status);
-        checkFits(status);
-        return std::to_string(value);
-    }
-    if (type == 'F') {
-        // CCfits also permits numeric real keywords to be read as strings.
-        std::ostringstream output;
-        output.imbue(std::locale::classic());
-        output << readFitsNumber(file, key);
-        return output.str();
-    }
-    throw std::runtime_error(std::string("Invalid FITS keyword ") + key);
+    const auto value = readFitsValue(file, key, MetadataType::Number);
+    requireFitsValue(key, value);
+    return std::get<double>(value);
 }
 
-// A missing unit is routine for historical observations. Avoid throwing
-// CCfits exceptions for every missing card, and require actual string cards.
-std::string readFitsUnit(fitsfile* file, const std::string& key)
+double fitsColumnScaling(fitsfile* file, const std::string& key, double standardDefault)
 {
-    char raw[FLEN_VALUE]{};
-    int status = 0;
-    fits_read_keyword(file, key.c_str(), raw, nullptr, &status);
-    if (status == KEY_NO_EXIST) {
-        fits_clear_errmsg();
-        return {};
+    const auto value = readFitsValue(file, key.c_str(), MetadataType::Number);
+    if (const auto* state = std::get_if<MetadataState>(&value); state && *state == MetadataState::Missing)
+        return standardDefault;
+    requireFitsValue(key.c_str(), value);
+    return std::get<double>(value);
+}
+
+bool axisOrTimeKeyword(std::string_view key)
+{
+    return key == "FREQ" || key == "FRQ_RANG" || key == "VSYS" ||
+           key == "DOPP_VTO" || key == "DATE-OBS";
+}
+
+// Scan only the two known HDUs, with a temporary header local to this handle.
+// Check card names before parsing values so absent optional fields require no
+// CFITSIO lookup, and unrelated cards never become observation storage.
+void readFitsMetadata(fitsfile* file, Observation& observation, int hdu)
+{
+    int status = 0, count = 0;
+    char* header = nullptr;
+    fits_hdr2str(file, 0, nullptr, 0, &header, &count, &status);
+    const auto release = [](char* pointer) {
+        int ignored = 0;
+        fits_free_memory(pointer, &ignored);
+    };
+    const std::unique_ptr<char, decltype(release)> owned(header, release);
+    checkFits(status);
+
+    const auto& fields = observationMetadataFields();
+    std::vector<bool> seen(fields.size(), false);
+    std::vector<std::pair<const MetadataField*, std::string_view>> selected;
+    selected.reserve(std::min(fields.size(), static_cast<std::size_t>(count)));
+    for (int i = 0; i < count; ++i) {
+        const std::string_view card(header + 80 * i, 80);
+        if (card[8] != '=' && card.substr(0, 9) != "HIERARCH ") continue;
+        auto key = card.substr(0, 8);
+        if (key == "HIERARCH") {
+            const auto equal = card.find('=', 9);
+            const auto first = card.find_first_not_of(' ', 9);
+            if (equal == std::string_view::npos || first >= equal) continue;
+            key = card.substr(first, equal - first);
+        }
+        const auto last = key.find_last_not_of(' ');
+        if (last == std::string_view::npos) continue;
+        key.remove_suffix(key.size() - last - 1);
+        const auto* field = observationMetadataField(key, hdu);
+        if (!field || key == "ELEVATION" ||
+            (hdu == 1 && (field->hdu != hdu || axisOrTimeKeyword(key)))) continue;
+        const auto index = static_cast<std::size_t>(field - fields.data());
+        if (!seen[index]) {
+            seen[index] = true;
+            selected.emplace_back(field, card);
+        }
     }
-    checkFits(status);
-    char type = 0;
-    fits_get_keytype(raw, &type, &status);
-    checkFits(status);
-    if (type != 'C')
-        throw std::runtime_error("Expected a string intensity unit in " + key);
-    char text[FLEN_VALUE]{};
-    fits_read_key(file, TSTRING, key.c_str(), text, nullptr, &status);
-    checkFits(status);
-    const std::string value(text);
-    const auto first = value.find_first_not_of(" \t\r\n");
-    return first == std::string::npos ? std::string{} :
-        value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+    observation.metadata.reserve(observation.metadata.size() + selected.size() + (hdu == 1 ? 5 : 0));
+    // Keep conversion reads in header order so CFITSIO's key cursor can
+    // advance through the header, including the per-polarization groups.
+    for (const auto& [field, record] : selected) {
+        char card[FLEN_CARD]{}, raw[FLEN_VALUE]{}, comment[FLEN_COMMENT]{};
+        std::copy(record.begin(), record.end(), card);
+        fits_parse_value(card, raw, comment, &status);
+        if (status == VALUE_UNDEFINED) {
+            fits_clear_errmsg();
+            status = 0;
+        }
+        auto value = malformedFitsValue(status) ? MetadataValue(MetadataState::Malformed) :
+                     convertFitsValue(file, field->keyword, field->type, raw);
+        observation.metadata.push_back({field, std::move(value), hdu});
+        status = 0;
+    }
 }
 
 void readFits(Observation& observation)
@@ -439,26 +577,37 @@ void readFits(Observation& observation)
         throw std::runtime_error("Unsupported FITS channel count");
 
     observation.format = ObservationFormat::Fits;
-    observation.systemicVelocityKmPerSecond = readFitsNumber(handle, "VSYS");
-    observation.restFrequencyMHz = readFitsNumber(handle, "FREQ") / 1000000.;
-    observation.bandwidthMHz = readFitsNumber(handle, "FRQ_RANG");
-    observation.azimuth = optionalFitsNumber(handle, "AZ");
-    observation.zenithDistance = optionalFitsNumber(handle, "Z");
-    observation.elevation = 90. - observation.zenithDistance;
+    observation.systemicVelocityKmPerSecond = requiredFitsNumber(handle, "VSYS");
+    observation.restFrequencyMHz = requiredFitsNumber(handle, "FREQ") / 1000000.;
+    observation.bandwidthMHz = requiredFitsNumber(handle, "FRQ_RANG");
+    observation.dopplerTotalKmPerSecond = requiredFitsNumber(handle, "DOPP_VTO");
+    const auto date = readFitsValue(handle, "DATE-OBS", MetadataType::Text);
+    requireFitsValue("DATE-OBS", date);
+    observation.isoTime = std::get<std::string>(date);
     try {
-        const double first = readFitsNumber(handle, "TSYS1");
-        const double second = readFitsNumber(handle, "TSYS2");
-        observation.systemTemperature = (first + second) / 2.;
-    } catch (const MissingFitsKeyword&) {
-        observation.systemTemperature = optionalFitsNumber(handle, "TSYS");
+        observation.dateTime = parseFitsDate(observation.isoTime);
+        const auto [year, month, day, hour, minute, second] = observation.dateTime;
+        setDate(observation, day + hour / 24. + minute / 24. / 60. + second / 24. / 3600.);
+    } catch (const std::runtime_error&) {
+        requiredFitsError("DATE-OBS", "invalid UTC timestamp");
     }
-    observation.dopplerTotalKmPerSecond = readFitsNumber(handle, "DOPP_VTO");
-    setSource(observation, readFitsText(handle, "OBJECT"));
-    observation.isoTime = readFitsText(handle, "DATE-OBS");
-    observation.dateTime = parseFitsDate(observation.isoTime);
-    const auto [year, month, day, hour, minute, second] = observation.dateTime;
-    setDate(observation, day + hour / 24. + minute / 24. / 60. + second / 24. / 3600.);
-    setAxes(observation, observation.systemicVelocityKmPerSecond + observation.dopplerTotalKmPerSecond, count);
+    if (observation.restFrequencyMHz <= 0.) requiredFitsError("FREQ", "rest frequency must be positive");
+    if (observation.bandwidthMHz <= 0.) requiredFitsError("FRQ_RANG", "bandwidth must be positive");
+    const double tracking = observation.systemicVelocityKmPerSecond + observation.dopplerTotalKmPerSecond;
+    if (!std::isfinite(tracking) || std::abs(tracking) >= 299792.458)
+        requiredFitsError("VSYS / DOPP_VTO", "combined tracking speed must be below the speed of light");
+    setAxes(observation, tracking, count);
+
+    readFitsMetadata(handle, observation, 1);
+    if (const auto* source = observation.metadataValue("OBJECT")) setSource(observation, *source);
+    const double first = numberOrNaN(observation.metadataValue("TSYS1"));
+    const double second = numberOrNaN(observation.metadataValue("TSYS2"));
+    if (std::isfinite(first) && std::isfinite(second)) {
+        const double mean = (first + second) / 2.;
+        if (std::isfinite(mean)) observation.systemTemperature = mean;
+    } else {
+        observation.systemTemperature = numberOrNaN(observation.metadataValue("TSYS"));
+    }
 
     std::array<int, 2> columns{};
     std::array<std::array<char, 6>, 2> names{{{"Pol 1"}, {"Pol 2"}}};
@@ -466,13 +615,25 @@ void readFits(Observation& observation)
         fits_get_colnum(handle, CASESEN, names[i].data(), &columns[i], &status);
         checkFits(status);
     }
-    auto leftUnit = readFitsUnit(handle, "TUNIT" + std::to_string(columns[0]));
-    auto rightUnit = readFitsUnit(handle, "TUNIT" + std::to_string(columns[1]));
-    if (leftUnit.empty() || rightUnit.empty()) {
-        const auto fallback = readFitsUnit(handle, "BUNIT");
-        if (leftUnit.empty()) leftUnit = fallback;
-        if (rightUnit.empty()) rightUnit = fallback;
-    }
+    const auto fallback = observation.metadataValue("BUNIT");
+    const auto effectiveUnit = [&](std::size_t i) {
+        const auto key = "TUNIT" + std::to_string(columns[i]);
+        const auto value = readFitsValue(handle, key.c_str(), MetadataType::Text);
+        auto& origin = observation.fitsUnitSources[i];
+        origin.column = columns[i];
+        if (const auto* unit = std::get_if<std::string>(&value))
+            return trimmed(*unit);
+        origin.unavailableColumn = std::get<MetadataState>(value);
+        if (fallback) {
+            if (const auto* unit = std::get_if<std::string>(fallback)) {
+                origin.tableFallback = true;
+                return trimmed(*unit);
+            }
+        }
+        return std::string{};
+    };
+    auto leftUnit = effectiveUnit(0);
+    auto rightUnit = effectiveUnit(1);
     if (leftUnit != rightUnit)
         observation.circularUnits = std::array<std::string, 2>{leftUnit, rightUnit};
     else
@@ -500,8 +661,8 @@ void readFits(Observation& observation)
             std::reverse(flux.begin(), flux.end());
         };
         if (typeCode == TFLOAT &&
-            optionalFitsNumber(handle, ("TSCAL" + std::to_string(column)).c_str(), 1.0) == 1.0 &&
-            optionalFitsNumber(handle, ("TZERO" + std::to_string(column)).c_str(), 0.0) == 0.0) {
+            fitsColumnScaling(handle, "TSCAL" + std::to_string(column), 1.0) == 1.0 &&
+            fitsColumnScaling(handle, "TZERO" + std::to_string(column), 0.0) == 0.0) {
             std::vector<float> flux(count);
             decode(flux, TFLOAT);
             observation.flux[pol] = SampleRow(std::move(flux));
@@ -515,14 +676,9 @@ void readFits(Observation& observation)
     }
     spectral_analysis::deriveStokes(observation);
 
-    observation.equinox = readFitsNumber(handle, "EQUINOX");
-    observation.rightAscension = readFitsText(handle, "SRC_RA");
-    observation.declination = readFitsText(handle, "SRC_DEC");
-    observation.frequencyBeginMHz = readFitsNumber(handle, "FRQ_BEG");
-    observation.frequencyEndMHz = readFitsNumber(handle, "FRQ_END");
-    observation.dopplerSunKmPerSecond = readFitsNumber(handle, "DOPP_VSU");
-    observation.dopplerObserverKmPerSecond = readFitsNumber(handle, "DOPP_VOB");
-    observation.molecule = readFitsText(handle, "MOLECULE");
+    fits_movabs_hdu(handle, 1, nullptr, &status);
+    checkFits(status);
+    readFitsMetadata(handle, observation, 0);
     fits_close_file(opened.release(), &status);
     checkFits(status);
 }

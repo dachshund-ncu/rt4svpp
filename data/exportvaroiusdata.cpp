@@ -1,6 +1,8 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
+#include <cmath>
+
 void spectral_container::exportRmsData(const std::string& path) const
 {
     validateEpochRange(1, 1);
@@ -68,7 +70,10 @@ void spectral_container::exportTsysData(const std::string& path) const
     for (std::size_t i = 0; i < size(); ++i)
     {
         table.number(observation(i).mjd, columnw);
-        table.number(observation(i).systemTemperature, columnw, false);
+        const double temperature = observation(i).systemTemperature;
+        if (std::isfinite(temperature)) table.number(temperature, columnw, false);
+        else if (table.isCsv()) table.text({});
+        else tsysValues << std::setw(columnw) << "NA";
         table.endRow();
     }
     tsysValues.finish();

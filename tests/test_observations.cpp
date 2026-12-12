@@ -484,7 +484,7 @@ void testGrids(const fs::path& root, const fs::path& early, const fs::path& late
     data.load({early.u8string(), shifted.u8string()});
     expectError([&] { data.averOverTime4Pols(1, 2); }, "shifted.fits");
     expectError([&] { data.spectralIndex4Pol(1, 2); }, "shifted.fits");
-    expectError([&] { data.load({invalidDate.u8string()}); }, "Invalid observation date");
+    expectError([&] { data.load({invalidDate.u8string()}); }, "DATE-OBS in spectral extension (HDU 1): invalid UTC timestamp");
     expectError([&] { data.load({missingSample.u8string()}); }, "Invalid polarization samples");
     require(data.size() == 2 && data.observation(1).filename == shifted.filename().u8string(),
             "A malformed date replaced the active dataset");
@@ -627,14 +627,10 @@ void compareRecords(const Observation& a, const Observation& b)
             a.properties() == b.properties() && a.jd == b.jd && a.mjd == b.mjd &&
             a.decimalYear == b.decimalYear && a.dateTime == b.dateTime &&
             a.intensityUnit == b.intensityUnit && a.circularUnits == b.circularUnits &&
-            a.systemTemperature == b.systemTemperature && a.azimuth == b.azimuth &&
-            a.elevation == b.elevation && a.zenithDistance == b.zenithDistance &&
+            (a.systemTemperature == b.systemTemperature ||
+             (std::isnan(a.systemTemperature) && std::isnan(b.systemTemperature))) &&
             a.restFrequencyMHz == b.restFrequencyMHz && a.bandwidthMHz == b.bandwidthMHz &&
             a.systemicVelocityKmPerSecond == b.systemicVelocityKmPerSecond &&
-            a.equinox == b.equinox && a.frequencyBeginMHz == b.frequencyBeginMHz &&
-            a.frequencyEndMHz == b.frequencyEndMHz &&
-            a.dopplerSunKmPerSecond == b.dopplerSunKmPerSecond &&
-            a.dopplerObserverKmPerSecond == b.dopplerObserverKmPerSecond &&
             a.dopplerTotalKmPerSecond == b.dopplerTotalKmPerSecond &&
             a.channels == b.channels && a.velocityKmPerSecond == b.velocityKmPerSecond &&
             a.flux == b.flux && a.rms == b.rms && a.normalization == b.normalization,
@@ -662,10 +658,241 @@ void testLegacyNumericKeywords(const fs::path& root, const fs::path& original)
     fits_close_file(file,&closeStatus);
     checkFitsStatus(status ? status : closeStatus);
     const auto record = observation_io::read(path);
-    // Reference values measured against the unchanged CCfits reader.
-    require(record.source == "123456789" && record.molecule == "12.3457" &&
+    const auto* transition = record.metadataValue("MOLECULE");
+    // Source identity and numeric-string tuning follow the legacy reader.
+    // Descriptive real values retain their full precision in the new model.
+    require(record.source == "123456789" && transition && std::get<double>(*transition) == molecule &&
             record.systemicVelocityKmPerSecond == -3.125,
             "Legacy FITS keyword conversion changed");
+}
+
+template <typename Edit>
+void editHeader(const fs::path& path, int hdu, Edit edit)
+{
+    fitsfile* file = nullptr;
+    int status = 0;
+    fits_open_diskfile(&file, path.u8string().c_str(), READWRITE, &status);
+    checkFitsStatus(status);
+    fits_movabs_hdu(file, hdu, nullptr, &status);
+    edit(file, status);
+    int closeStatus = 0;
+    fits_close_file(file, &closeStatus);
+    checkFitsStatus(status ? status : closeStatus);
+}
+
+struct SavedFitsMetadata
+{
+    std::vector<std::vector<std::string>> cards;
+    std::string extraImage;
+};
+
+SavedFitsMetadata fitsMetadataAndExtraImage(const fs::path& path)
+{
+    SavedFitsMetadata result;
+    fitsfile* file = nullptr;
+    int status = 0, hdus = 0;
+    fits_open_diskfile(&file, path.u8string().c_str(), READONLY, &status);
+    fits_get_num_hdus(file, &hdus, &status);
+    for (int hdu = 1; hdu <= hdus; ++hdu) {
+        fits_movabs_hdu(file, hdu, nullptr, &status);
+        int count = 0;
+        fits_get_hdrspace(file, &count, nullptr, &status);
+        auto& cards = result.cards.emplace_back();
+        for (int i = 1; i <= count; ++i) {
+            char card[FLEN_CARD]{};
+            fits_read_record(file, i, card, &status);
+            const std::string value(card);
+            if (value.compare(0, 8, "CHECKSUM") && value.compare(0, 7, "DATASUM"))
+                cards.push_back(value);
+        }
+        if (hdu == 3) {
+            LONGLONG head = 0, data = 0, end = 0;
+            fits_get_hduaddrll(file, &head, &data, &end, &status);
+            result.extraImage = readFile(path).substr(head, end - head);
+        }
+    }
+    fits_close_file(file, &status);
+    checkFitsStatus(status);
+    return result;
+}
+
+void testMetadata(const fs::path& root, const fs::path& early, const fs::path& late)
+{
+    const auto path = root / "metadata.fits";
+    fs::copy_file(early, path);
+    const std::string longTable =
+        "Calibration provenance: northern maser survey / release 1.40 / observing campaign "
+        "with an apostrophe ' and an ampersand & inside the full table identity";
+    constexpr LONGLONG hardware = 9007199254740993LL;
+    editHeader(path, 1, [&](fitsfile* file, int& status) {
+        double conflict = 22235080000.;
+        fits_update_key(file, TDOUBLE, "FREQ", &conflict, nullptr, &status);
+        fits_update_key_longstr(file, "SOFTWARE", longTable.c_str(), nullptr, &status);
+    });
+    editHeader(path, 2, [&](fitsfile* file, int& status) {
+        double zero = 0.;
+        auto id = hardware;
+        char blank[] = " ", bad[] = "unavailable", zeroText[] = " 0.000 ";
+        char kelvin[] = "K", jy[] = "Jy";
+        fits_delete_key(file, "DOPP_VSU", &status);
+        fits_update_key_null(file, "DOPP_VOB", nullptr, &status);
+        fits_update_key(file, TSTRING, "OBSERVEr", blank, nullptr, &status);
+        fits_update_key(file, TSTRING, "EQUINOX", bad, nullptr, &status);
+        fits_update_key(file, TSTRING, "AZ", zeroText, nullptr, &status);
+        fits_update_key_null(file, "TSYS1", nullptr, &status);
+        fits_update_key(file, TDOUBLE, "TSYS2", &zero, nullptr, &status);
+        fits_update_key(file, TLONGLONG, "BBCID1", &id, nullptr, &status);
+        fits_update_key_longstr(file, "CALTAB1", longTable.c_str(), nullptr, &status);
+        fits_update_key_null(file, "CALCOEF1", nullptr, &status);
+        fits_update_key_null(file, "TUNIT1", nullptr, &status);
+        fits_update_key(file, TSTRING, "TUNIT2", jy, nullptr, &status);
+        fits_update_key(file, TSTRING, "BUNIT", kelvin, nullptr, &status);
+        int mismatch = 0;
+        fits_update_key(file, TLOGICAL, "HIERARCH GRIDMATCH", &mismatch, nullptr, &status);
+        fits_write_chksum(file, &status);
+        long length = 8;
+        fits_create_img(file, BYTE_IMG, 1, &length, &status);
+        char name[] = "Preserved image";
+        fits_update_key(file, TSTRING, "EXTNAME", name, nullptr, &status);
+        std::array<unsigned char, 8> image{1, 21, 65, 99, 23, 8, 200, 201};
+        fits_write_img(file, TBYTE, 1, length, image.data(), &status);
+        fits_write_chksum(file, &status);
+    });
+
+    const auto original = observation_io::read(early);
+    const auto modified = observation_io::read(path);
+    const auto field = [&](const char* key, int hdu = 1) -> const MetadataValue& {
+        const auto* value = modified.metadataValue(key, hdu);
+        require(value != nullptr, key);
+        return *value;
+    };
+    require(!modified.metadataValue("DOPP_VSU") &&
+            field("DOPP_VOB") == MetadataValue(MetadataState::Undefined) &&
+            field("OBSERVER") == MetadataValue(MetadataState::Empty) &&
+            field("EQUINOX") == MetadataValue(MetadataState::Malformed) &&
+            field("AZ") == MetadataValue(0.), "Optional value states were conflated");
+    require(field("TSYS1") == MetadataValue(MetadataState::Undefined) &&
+            field("TSYS2") == MetadataValue(0.) && std::isnan(modified.systemTemperature),
+            "Partial system temperature fabricated a measurement");
+    require(field("BBCID1") == MetadataValue(static_cast<std::int64_t>(hardware)) &&
+            field("CALTAB1") == MetadataValue(longTable) && field("SOFTWARE", 0) == MetadataValue(longTable) &&
+            field("CALCOEF1") == MetadataValue(MetadataState::Undefined) && field("GRIDMATCH") == MetadataValue(false),
+            "Typed metadata or FITS long-string continuation changed");
+    require(field("FREQ", 0) == MetadataValue(22235080000.) && modified.restFrequencyMHz == original.restFrequencyMHz &&
+            modified.flux == original.flux && modified.velocityKmPerSecond == original.velocityKmPerSecond &&
+            modified.mjd == original.mjd, "Primary metadata affected Desktop science");
+    require(modified.unit(Lhc) == "K" && modified.unit(Rhc) == "Jy" &&
+            modified.fitsUnitSources[0].tableFallback &&
+            modified.fitsUnitSources[0].unavailableColumn == MetadataState::Undefined,
+            "An undefined column unit did not follow extension BUNIT precedence");
+    const auto properties = modified.propertyRows();
+    require(std::any_of(properties.begin(), properties.end(), [](const auto& row) {
+        return row.label == "FREQ (primary)" && row.provenance.find("Differs") != std::string::npos;
+    }), "HDU conflict was not shown in properties");
+
+    const auto direct = root / "direct-tsys.fits";
+    fs::copy_file(path, direct);
+    editHeader(direct, 2, [](fitsfile* file, int& status) {
+        double zero = 0.;
+        fits_update_key(file, TDOUBLE, "TSYS", &zero, nullptr, &status);
+    });
+    const auto complete = root / "complete-tsys.fits";
+    fs::copy_file(direct, complete);
+    editHeader(complete, 2, [](fitsfile* file, int& status) {
+        double twenty = 20.;
+        fits_update_key(file, TDOUBLE, "TSYS1", &twenty, nullptr, &status);
+    });
+    const auto noSource = root / "no-source.fits";
+    fs::copy_file(late, noSource);
+    editHeader(noSource, 2, [](fitsfile* file, int& status) {
+        fits_delete_key(file, "OBJECT", &status);
+        fits_delete_key(file, "SRC_RA", &status);
+        fits_delete_key(file, "SRC_DEC", &status);
+    });
+    require(observation_io::read(noSource).source.empty(), "Missing descriptive source prevented loading");
+
+    std::vector<std::string> inputs{path.u8string(), direct.u8string(), complete.u8string()};
+    spectral_container data;
+    data.setLoadConfiguration({4, 1});
+    data.load(inputs);
+    require(data.size() == 3 && data.observation(0).mjd == modified.mjd &&
+            std::isnan(data.observation(0).systemTemperature) && data.observation(1).systemTemperature == 0. &&
+            data.observation(2).systemTemperature == 10., "System temperature aggregation or ordering changed");
+    data.setExportFormat(spectral_container::ExportFormat::Csv, ',');
+    const auto csv = root / "metadata-tsys.csv";
+    data.exportTsysData(csv.u8string());
+    std::istringstream csvRows(readFile(csv));
+    std::string heading, missing, zero, mean;
+    std::getline(csvRows, heading);
+    std::getline(csvRows, missing);
+    std::getline(csvRows, zero);
+    std::getline(csvRows, mean);
+    require(heading == "MJD,Tsys" && missing.back() == ',' &&
+            zero == missing + "0.0000000" && mean == missing + "10.0000000",
+            "CSV Tsys missing or zero encoding lost epoch alignment");
+    data.setExportFormat(spectral_container::ExportFormat::Text, ',');
+    const auto txt = root / "metadata-tsys.txt";
+    data.exportTsysData(txt.u8string());
+    require(readFile(txt).find("           NA\n") != std::string::npos, "Fixed-width Tsys lacks missing marker");
+
+    const auto before = fitsMetadataAndExtraImage(path);
+    const auto edges = rawFitsEdges(path);
+    data.rotate(1, 1, true, false, false, true, false);
+    require(data.saveModifiedEpochs() == std::vector<std::string>{path.u8string()}, "Metadata fixture edit did not save");
+    const auto after = fitsMetadataAndExtraImage(path);
+    require(before.cards == after.cards && !before.extraImage.empty() && before.extraImage == after.extraImage &&
+            edges == rawFitsEdges(path), "FITS write-back changed metadata, extra HDU or raw edge samples");
+    const auto saved = observation_io::read(path);
+    require(saved.flux[Rhc] == modified.flux[Rhc] && saved.flux[Lhc] != modified.flux[Lhc],
+            "FITS write-back changed the untouched polarization or lost the edit");
+
+    const auto missingFreq = root / "missing-freq.fits";
+    fs::copy_file(path, missingFreq);
+    editHeader(missingFreq, 2, [](fitsfile* file, int& status) {
+        fits_delete_key(file, "FREQ", &status);
+    });
+    const auto undefinedDate = root / "undefined-date.fits";
+    fs::copy_file(path, undefinedDate);
+    editHeader(undefinedDate, 2, [](fitsfile* file, int& status) {
+        fits_update_key_null(file, "DATE-OBS", nullptr, &status);
+    });
+    const auto malformedDoppler = root / "malformed-doppler.fits";
+    fs::copy_file(path, malformedDoppler);
+    editHeader(malformedDoppler, 2, [](fitsfile* file, int& status) {
+        char value[] = "2.0 km/s";
+        fits_update_key(file, TSTRING, "DOPP_VTO", value, nullptr, &status);
+    });
+    expectError([&] { observation_io::read(missingFreq); }, "FREQ in spectral extension (HDU 1): missing");
+    expectError([&] { observation_io::read(undefinedDate); }, "DATE-OBS in spectral extension (HDU 1): undefined");
+    expectError([&] { observation_io::read(malformedDoppler); }, "DOPP_VTO in spectral extension (HDU 1): malformed");
+    const auto selected = data.observation(0).properties();
+    for (std::size_t workers : {1U, 4U}) {
+        data.setLoadConfiguration({workers, 1});
+        expectError([&] { data.load({path.u8string(), undefinedDate.u8string(), missingFreq.u8string()}); },
+                    undefinedDate.u8string() + ": Required FITS keyword DATE-OBS");
+        require(data.size() == 3 && data.observation(0).properties() == selected,
+                "Invalid required metadata changed the published dataset");
+    }
+
+    const auto avr = root / "optional.avr";
+    makeAvr(avr);
+    std::istringstream stream(readFile(avr));
+    std::string line, changed;
+    for (int i = 1; std::getline(stream, line); ++i) {
+        if (i == 2) line = "bad 56 17 62 1 49.125";
+        if (i == 4) line = "0 0 bad 15";
+        if (i == 7) line = "";
+        if (i == 12) line = " ";
+        changed += line + '\n';
+    }
+    writeFile(avr, changed);
+    const auto legacy = observation_io::read(avr);
+    require(legacy.source.empty() && std::isnan(legacy.systemTemperature) &&
+            *legacy.metadataValue("AZ") == MetadataValue(0.) &&
+            *legacy.metadataValue("SRC_RA") == MetadataValue(MetadataState::Malformed) &&
+            *legacy.metadataValue("SRC_DEC") == MetadataValue(std::string("62d01m49.125s")),
+            "An unavailable AVR diagnostic discarded usable pointing or spectra");
+    std::cout << "Typed FITS/AVR metadata, Tsys gaps, precedence and write-back passed.\n";
 }
 
 void testParallelLoading(const fs::path& root, const fs::path& early, const fs::path& late)
@@ -825,6 +1052,7 @@ int main(int argc, char** argv)
         testLoading(output, early, late);
         testGrids(output, early, late);
         testLegacyNumericKeywords(output, early);
+        testMetadata(output, early, late);
         testParallelLoading(output, early, late);
         testWriteBack(output, early, late);
         testCalibration(output);

@@ -1131,7 +1131,9 @@ void Rms_sec_widget::setLabelOnPopupWindow(int index)
     label_to_popup_window = "Filename: " + dataTable->observation(index).filename + "\n";
     label_to_popup_window += "MJD: " + std::to_string(dataTable->observation(index).mjd) + "\n";
     label_to_popup_window += "Date (YYYY MM DD): " + dataTable->observation(index).isoTime +  "\n\n";
-    label_to_popup_window += "Tsys (K): " + std::to_string(dataTable->observation(index).systemTemperature) +"\n\n";
+    const double temperature = dataTable->observation(index).systemTemperature;
+    label_to_popup_window += "Tsys (K): " +
+        (std::isfinite(temperature) ? std::to_string(temperature) : tr("Unavailable").toStdString()) + "\n\n";
     const auto unit = dataTable->observation(index).unitSummary();
     spectrumOnPopupWindow->yAxis->setLabel(tr("Amplitude (%1)").arg(QString::fromStdString(unit.empty()?"undeclared":unit)));
     label_to_popup_window += "RMS unit: " + (unit.empty() ? "undeclared" : unit) + "\n";

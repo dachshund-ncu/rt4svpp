@@ -151,15 +151,12 @@ void validateObservation(const Observation& observation)
     if (!finite(observation.rms) ||
         std::any_of(observation.rms.begin(), observation.rms.end(), [](double error) { return error < 0.; }))
         throw std::invalid_argument("Invalid observation RMS.");
-    const std::array<double, 16> metadata{
-        observation.jd, observation.mjd, observation.decimalYear, observation.systemTemperature,
-        observation.azimuth, observation.elevation, observation.zenithDistance,
+    const std::array<double, 7> metadata{
+        observation.jd, observation.mjd, observation.decimalYear,
         observation.restFrequencyMHz, observation.bandwidthMHz, observation.systemicVelocityKmPerSecond,
-        observation.equinox, observation.frequencyBeginMHz, observation.frequencyEndMHz,
-        observation.dopplerSunKmPerSecond, observation.dopplerObserverKmPerSecond,
         observation.dopplerTotalKmPerSecond
     };
-    if (!finite(metadata) || !finite(observation.dateTime))
+    if (!finite(metadata) || !finite(observation.dateTime) || std::isinf(observation.systemTemperature))
         throw std::invalid_argument("Invalid observation metadata.");
 }
 
