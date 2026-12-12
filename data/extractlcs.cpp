@@ -28,6 +28,7 @@ void spectral_container::saveExtractingToFile(int min_channel, int max_channel, 
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(extractVel, exportSeparator());
+    table.noiseProvenance(noiseEstimator(), rmsWindows());
     const auto unit = intensityUnit();
     const bool mixed = mixedUnits();
     table.intensityComment(unit);

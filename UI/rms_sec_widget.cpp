@@ -519,7 +519,6 @@ void Rms_sec_widget::fillWithData()
         if(popupWindowOpened)closePopupWindowSlot();
         if(native_==&localView_)localView_.publish(*dataTable);
         const auto unit=QString::fromStdString(dataTable->intensityUnit());
-        RmsVsTime->yAxis->setLabel(unit.isEmpty()?tr("RMS (undeclared)"):tr("RMS (%1)").arg(unit));
         integralLabel_=unit.isEmpty()?tr("Integral (undeclared × km/s)"):tr("Integral (%1 km/s)").arg(unit);
         spectrumOnPopupWindow->yAxis->setLabel(unit.isEmpty()?tr("Amplitude (undeclared)"):tr("Amplitude (%1)").arg(unit));
         // New datasets default to full coverage, not the map camera.
@@ -541,6 +540,9 @@ void Rms_sec_widget::fillWithData()
         fitY(tsysVsTime);tsysVsTime->replot();
     }
     if(rmsChanged){
+        const auto unit = QString::fromStdString(dataTable->intensityUnit());
+        const auto label = QString::fromLatin1(noiseEstimatorLabel(dataTable->noiseEstimator()));
+        RmsVsTime->yAxis->setLabel(unit.isEmpty() ? label : tr("%1 (%2)").arg(label, unit));
         for(int pol=0;pol<4;++pol)RmsVsTime->graph(pol)->setStableSource(dataTable->size(),[this,pol](std::size_t i){
             if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
             const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.rms[pol]};});
@@ -1186,11 +1188,18 @@ void Rms_sec_widget::setLabelOnPopupWindow(int index)
         (std::isfinite(temperature) ? std::to_string(temperature) : tr("Unavailable").toStdString()) + "\n\n";
     const auto unit = dataTable->observation(index).unitSummary();
     spectrumOnPopupWindow->yAxis->setLabel(tr("Amplitude (%1)").arg(QString::fromStdString(unit.empty()?"undeclared":unit)));
-    label_to_popup_window += "RMS unit: " + (unit.empty() ? "undeclared" : unit) + "\n";
-    label_to_popup_window += "RMS (I): " + std::to_string(dataTable->observation(index).rms[StokesI]) + " " + dataTable->observation(index).displayUnit(StokesI) +"\n";
-    label_to_popup_window += "RMS (V): " + std::to_string(dataTable->observation(index).rms[StokesV]) + " " + dataTable->observation(index).displayUnit(StokesV) +"\n";
-    label_to_popup_window += "RMS (LHC): " + std::to_string(dataTable->observation(index).rms[Lhc]) + " " + dataTable->observation(index).displayUnit(Lhc) +"\n";
-    label_to_popup_window += "RMS (RHC): " + std::to_string(dataTable->observation(index).rms[Rhc]) + " " + dataTable->observation(index).displayUnit(Rhc) +"\n\n";
+    const auto& observation = dataTable->observation(index);
+    const auto& windows = dataTable->rmsWindows();
+    label_to_popup_window += std::string(noiseEstimatorLabel(dataTable->noiseEstimator())) + "\n";
+    const char* names[] = {"I", "V", "LHC", "RHC"};
+    for (std::size_t p = 0; p < polarizationCount; ++p) {
+        const auto polarization = static_cast<Polarization>(p);
+        const auto left = spectral_analysis::mean(observation.flux[p], windows[0], windows[1]);
+        const auto right = spectral_analysis::mean(observation.flux[p], windows[2], windows[3]);
+        label_to_popup_window += std::string(names[p]) + ": " + std::to_string(observation.rms[p]) +
+            " " + observation.displayUnit(polarization) + ", means " + std::to_string(left) + ", " +
+            std::to_string(right) + ", difference (right − left) " + std::to_string(right - left) + "\n";
+    }
     labelOnPopupWindow->setText(QString::fromStdString(label_to_popup_window));
 }
 

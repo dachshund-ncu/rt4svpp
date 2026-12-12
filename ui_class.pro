@@ -84,6 +84,7 @@ HEADERS += \
     data/spectral_storage.h \
     data/observation_flags.h \
     data/observation_io.h \
+    data/noise.h \
     data/spectral_analysis.h \
     data/spectral_container.h \
     UI/vbox_main.h \

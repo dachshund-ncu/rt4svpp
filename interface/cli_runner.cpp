@@ -137,6 +137,12 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
     if (!warning.empty()) output << "Warning: " << warning << '\n';
 
     const BatchExportSettings settings(data, options);
+    if (data.noiseEstimator() == NoiseEstimator::Pooled) {
+        const auto& w = data.rmsWindows();
+        output << "Noise estimator: " << noiseEstimatorId(data.noiseEstimator())
+               << "; rt4svpp_native_noise_windows_v1: " << w[0] << '-' << w[1]
+               << ", " << w[2] << '-' << w[3] << " (one-based inclusive)\n";
+    }
 
     // Average over velocity (channels).
     for (const auto& [first, last] : aovRanges) {

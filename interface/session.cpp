@@ -14,6 +14,7 @@
 #include <QDebug>
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -152,7 +153,7 @@ QStringList inputsOf(const Session& session)
 
 QJsonObject encode(const Session& session)
 {
-    return {
+    QJsonObject encoded{
         {"id", session.id}, {"name", session.name}, {"source", session.source},
         {"workingDirectory", session.workingDirectory}, {"inputType", static_cast<int>(session.inputType)},
         {"inputs", QJsonArray::fromStringList(inputsOf(session))},
@@ -164,8 +165,16 @@ QJsonObject encode(const Session& session)
         {"delimiter", QString::fromStdString(session.options.delimiter)},
         {"includeIsoTime", session.options.includeIsoTime},
         {"includeVelocityInfo", session.options.includeVelocityInfo},
+        {"noiseEstimator", QString::fromLatin1(noiseEstimatorId(session.options.noiseEstimator).data())},
         {"lastOpened", session.lastOpened.toString(Qt::ISODateWithMs)}, {"observationCount", session.observationCount}
     };
+    if (session.noiseWindows) {
+        QJsonArray windows;
+        for (const int bound : *session.noiseWindows)
+            windows.append(bound);
+        encoded.insert("noiseWindows", windows);
+    }
+    return encoded;
 }
 
 Session decode(const QJsonObject& object)
@@ -203,6 +212,19 @@ Session decode(const QJsonObject& object)
     readString("delimiter", session.options.delimiter);
     readBool("includeIsoTime", session.options.includeIsoTime);
     readBool("includeVelocityInfo", session.options.includeVelocityInfo);
+    std::string estimator(noiseEstimatorId(NoiseEstimator::LegacyRms));
+    readString("noiseEstimator", estimator);
+    session.options.noiseEstimator = parseNoiseEstimator(estimator);
+    if (object.contains("noiseWindows")) {
+        const auto bounds = object.value("noiseWindows").toArray();
+        if (bounds.size() != 4)
+            throw std::invalid_argument("Invalid session noise windows");
+        spectral_container::RmsWindows windows;
+        for (int i = 0; i < bounds.size(); ++i)
+            windows[i] = bounds[i].toInt();
+        spectral_analysis::validateRmsWindows(windows, std::numeric_limits<int>::max());
+        session.noiseWindows = windows;
+    }
     session.lastOpened = QDateTime::fromString(object.value("lastOpened").toString(), Qt::ISODateWithMs);
     session.observationCount = object.value("observationCount").toInt();
     if (session.id.isEmpty() || !session.lastOpened.isValid() || session.observationCount < 1 ||
@@ -250,6 +272,7 @@ bool sameDefinition(const Session& left, const Session& right)
            left.options.csvSeparator() == right.options.csvSeparator() &&
            left.options.includeIsoTime == right.options.includeIsoTime &&
            left.options.includeVelocityInfo == right.options.includeVelocityInfo &&
+           left.options.noiseEstimator == right.options.noiseEstimator && left.noiseWindows == right.noiseWindows &&
            effectiveInputs(left) == effectiveInputs(right);
 }
 } // namespace
@@ -322,7 +345,9 @@ void Session::load(spectral_container& data, const spectral_container::ProgressC
     }
 
     data.load(paths, cwd, options.flaggedFile,
-              type == InputType::List ? SelectionKind::List : SelectionKind::Files, progress, cancelled);
+              type == InputType::List ? SelectionKind::List : SelectionKind::Files, progress, cancelled,
+              options.noiseEstimator, noiseWindows);
+    noiseWindows = data.customRmsWindows();
     QStringList resolved;
     for (const auto& path : data.resolvedInputs())
         resolved.append(QString::fromStdString(path.u8string()));

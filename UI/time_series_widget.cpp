@@ -600,7 +600,7 @@ bool TimeSeriesWidget::eventFilter(QObject* watched,QEvent* event)
     if(plot==phasePlot&&event->type()==QEvent::ToolTip&&currentResult()&&foldValid_&&!plotted_.empty()){
         auto* help=static_cast<QHelpEvent*>(event);const auto pos=help->pos();double best=64;int index=-1;
         for(int i=0;i<phasePlot->graph(0)->data()->size();++i){auto p=phasePlot->graph(0)->data()->at(i);double dx=plot->xAxis->coordToPixel(p.key)-pos.x(),dy=plot->yAxis->coordToPixel(p.value)-pos.y();if(dx*dx+dy*dy<best){best=dx*dx+dy*dy;index=i;}}
-        if(index>=0){const auto& point=plotted_[index%plotted_.size()];const auto& s=result_->input.samples[point.sampleIndex];const auto& e=source_->epochs[s.sourceIndex];QToolTip::showText(help->globalPos(),tr("Observation %1 · MJD %2\nPhase %3 · Flux %4\nRMS %5 · Effective %6\nRequested %7–%8 km/s · Sampled %9 km/s").arg(e.observationNumber).arg(num(s.mjd,17),num(point.phase),num(s.amplitude),num(s.rms),num(s.effective),num(source_->lowerVelocity),num(source_->upperVelocity),num(e.native.mean)),plot);}
+        if(index>=0){const auto& point=plotted_[index%plotted_.size()];const auto& s=result_->input.samples[point.sampleIndex];const auto& e=source_->epochs[s.sourceIndex];QToolTip::showText(help->globalPos(),tr("Observation %1 · MJD %2\nPhase %3 · Flux %4\nChannel noise %5 · Effective %6\nRequested %7–%8 km/s · Sampled %9 km/s").arg(e.observationNumber).arg(num(s.mjd,17),num(point.phase),num(s.amplitude),num(s.rms),num(s.effective),num(source_->lowerVelocity),num(source_->upperVelocity),num(e.native.mean)),plot);}
         else QToolTip::hideText();return true;
     }
     return QWidget::eventFilter(watched,event);

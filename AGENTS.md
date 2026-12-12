@@ -75,7 +75,7 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 - **Integration.** Full native channel-center extent independently per observation (diagnostic default), or exact inclusive physical velocity bounds (export defaults to the opening Dynamic Spectrum velocity camera). Legacy channel-domain API retains matching-grid validation. No resampling; no coverage returns NaN. Use the actual positive velocity spacing between adjacent channel centres and trapezoidal endpoint weights. The inclusive range selects the endpoint centres, so a singleton has zero width and zero uncertainty. With independent channel noise, the exported uncertainty is the polarization RMS times the square root of the sum of squared channel weights.
 - **Time averaging (AOT).** AOT and variability require matching channel counts and velocity grids, existing numerical and missing-sample checks, not matching unit declarations. At every channel centre, the tolerance is the smaller of `1e-6 km/s` and 0.1% of the reference channel spacing. Average each channel arithmetically across the selected epochs. For independent epoch noise, propagate each polarization's RMS as `sqrt(sum(RMS²)) / N`. A singleton keeps the epoch RMS. Velocity averaging (AOV) and peak-based light curves currently export the input epoch RMS for each polarization.
 - **Variability.** Use the RMS for the corresponding polarization and combine it in quadrature with `fraction × flux`. The GUI default fraction is `0.1` (10%). Reduced χ² uses `N − 1` degrees of freedom. FI uses inverse variance weights, computes the mean RMS over the selected epochs once per polarization, and reports zero for nonpositive excess variance. The regression tests cover singleton and two-epoch ranges with different polarization errors.
-- **RMS windows.** Two disjoint, ordered, inclusive windows are required. Preserve the legacy channels 100–400 and 1648–1948 when they fit the shared channel range. Shorter datasets use scaled defaults. Explicit windows persist across loads and must fit the new dataset. The estimator remains `sqrt(sum(sample²) / (N − 1))`.
+- **RMS windows.** Two disjoint, ordered, inclusive windows are required. Preserve the legacy channels 100–400 and 1648–1948 when they fit the shared channel range. Shorter datasets use scaled defaults. Explicit windows persist across loads and must fit the new dataset. New sessions use the E.4.1 pooled within-region estimate `sqrt((SS_left + SS_right) / (N − 2))`. The named historical mode preserves `sqrt(sum(sample²) / (N − 1))`.
 - **Heat-map normalization.** Divide each displayed polarization and epoch by its mean in the explicitly local selected channel range (not a velocity-aligned interval). A zero or nonfinite divisor makes the affected epoch transparent and its selection value unavailable. The linked spectrum and light curve use the same authoritative displayed samples; normalized preview RMS bars remain hidden.
 - **Dynamic Spectrum color range.** Zoom, pan, and zoom reset recalculate the linear or logarithmic color range from the visible map cells. The lower bound is twice the arithmetic mean of the visible epochs' RMS values with applicable finite native cells for the active polarization. With normalization enabled, divide each RMS by the absolute value of its epoch's normalization coefficient and exclude invalid coefficients. The upper bound is the nearest-rank 99.9th percentile of finite visible flux values. A log scale uses a positive fallback floor for zero RMS and assigns nonpositive samples the lowest color. If the percentile is at or below the floor, extend the upper bound above it to keep a valid range.
 
@@ -2219,6 +2219,16 @@ offset refolds the existing result around the stable anchor and reuses the
 selected-period fit. The Qt regression checks GLS and fit dispatch counters.
 
 The [RMS audit](docs/es-ist-gut-e4-rms-audit.md) records the production kernels,
-cross-project differences and isolated experimental evidence. Estimator
-migration and changes to temporal-cell ownership need explicit maintainer
-approval. E.4 generated artifacts are under `build/es-ist-gut-e4/`.
+cross-project differences and isolated experimental evidence. The maintainer approved the estimator migration in E.4.1. Changes to temporal-cell ownership need separate approval. E.4 generated artifacts are under `build/es-ist-gut-e4/`.
+
+### Es ist gut E.4.1
+
+The [coordinated report](docs/es-ist-gut-e4-1-noise-migration-report.md) records
+the approved noise contract, scientific inventory and verification. Fresh FITS
+and AVR analyses use `pooled_within_region_std_v1` in the configured native
+windows. Historical sessions without an estimator field restore legacy RMS.
+**Advanced → Noise estimator and windows…** and `--noise-estimator legacy`
+provide explicit reproduction. Changing the estimator or windows refreshes the
+noise revision and dependent uncertainty cache. Existing collected curves are
+immutable snapshots and retain their captured estimator and windows. Version
+`2.20` and earlier artifacts are preserved.

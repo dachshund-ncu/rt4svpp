@@ -3,14 +3,14 @@
 rms_selector::rms_selector(QWidget* parent) : customPopupWidget(parent)
 {
     setWindowFlag(Qt::Window);
-    this->setWindowTitle("Choose new RMS Channels");
+    this->setWindowTitle("Noise estimation");
     this->setVisible(false);
     setUpWidgets();
 }
 
 void rms_selector::setUpWidgets()
 {
-    perform->setText("Set new RMS chans");
+    perform->setText("Apply");
     perform->setProperty("buttonRole", "primary");
     cancel->setText("Cancel");
     cancel->setProperty("buttonRole", "secondary");
@@ -18,8 +18,8 @@ void rms_selector::setUpWidgets()
     grid->setContentsMargins(20, 16, 20, 16);
     grid->setSpacing(8);
 
-    rmsRange1->setText("range 1:");
-    rmsRange2->setText("range 2:");
+    rmsRange1->setText("Window 1");
+    rmsRange2->setText("Window 2");
     arrow1->setText("->");
     arrow2->setText("->");
 
@@ -33,8 +33,13 @@ void rms_selector::setUpWidgets()
     grid->addWidget(arrow2, 1, 2);
     grid->addWidget(rmsRange2Stop, 1, 3);
 
-    grid->addWidget(cancel, 2, 0, 1, 2);
-    grid->addWidget(perform, 2, 2, 1, 2);
+    estimatorBox->setAccessibleName(tr("Noise estimator"));
+    estimatorBox->addItem(tr("Pooled noise standard deviation"), static_cast<int>(NoiseEstimator::Pooled));
+    estimatorBox->addItem(tr("Legacy RMS about zero"), static_cast<int>(NoiseEstimator::LegacyRms));
+    grid->addWidget(new QLabel(tr("Estimator"), this), 2, 0);
+    grid->addWidget(estimatorBox, 2, 1, 1, 3);
+    grid->addWidget(cancel, 3, 0, 1, 2);
+    grid->addWidget(perform, 3, 2, 1, 2);
 
     rmsRange1Start->setMaximum(9999999);
     rmsRange1Start->setMinimum(1);
@@ -75,6 +80,16 @@ void rms_selector::setValuesOfBoxes(const std::array<int, 4>& values)
     rmsRange1Stop->setValue(values[1]);
     rmsRange2Start->setValue(values[2]);
     rmsRange2Stop->setValue(values[3]);
+}
+
+NoiseEstimator rms_selector::estimator() const
+{
+    return static_cast<NoiseEstimator>(estimatorBox->currentData().toInt());
+}
+
+void rms_selector::setEstimator(NoiseEstimator estimator)
+{
+    estimatorBox->setCurrentIndex(estimatorBox->findData(static_cast<int>(estimator)));
 }
 
 void rms_selector::setMaximumValues(int value)

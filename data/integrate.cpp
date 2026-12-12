@@ -224,6 +224,7 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(integ, exportSeparator());
+    table.noiseProvenance(noiseEstimator(), rmsWindows());
     const auto unit = intensityUnit();
     const bool mixed = mixedUnits();
     table.intensityComment(unit.empty() ? std::string{} : unit + " km/s");

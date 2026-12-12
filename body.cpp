@@ -499,7 +499,7 @@ void body::makeActions()
     openExportDynSpectrumA->setText("Export dynamic spectrum");
     //openCalibrateSectionA->setText("Open calibrate section");
     darthModeA->setText("Darth Mode");
-    setRmsChannelsA->setText("Set channels for RMS calculation");
+    setRmsChannelsA->setText("Noise estimator and windows…");
     darthModeA->setCheckable(true);
     darthModeA->setChecked(true);
     showIonDS->setCheckable(true);
@@ -674,7 +674,7 @@ void body::makeActions()
     showSelSpectrumA->setText("Show selected spectrum");
     rescaleA->setText("Rescale");
     // -
-    exportRmsVsTimeA->setText("Export RMS vs Time");
+    exportRmsVsTimeA->setText("Export noise vs time");
     exportSintVsTimeA->setText("Export Sint vs Time");
     exportTsysVsTimeA->setText("Export Tsys vs Time");
     exportAllParameA->setText("Export all of the above");
@@ -1067,11 +1067,17 @@ void body::connectButtonsOnRmsSelection()
 
 void body::setNewRMSChannels()
 {
-    if (!runDataAction(this, "RMS channel error", [this] {
-            dataTable.setRmsWindows(selectorOfRMS->getValuesFromBoxes());
+    if (!runDataAction(this, "Noise estimation error", [this] {
+            const auto windows = selectorOfRMS->getValuesFromBoxes();
+            dataTable.setNoiseConfiguration(windows, selectorOfRMS->estimator(), windows != dataTable.rmsWindows());
         }))
         return;
     selectorOfRMS->setVisible(false);
+    if (currentSession) {
+        currentSession->options.noiseEstimator = dataTable.noiseEstimator();
+        currentSession->noiseWindows = dataTable.customRmsWindows();
+        session_history::update(*currentSession);
+    }
     // ----------
     dynspecWidget->displayMetadataChanged();
     dynspecWidget->updateHeatMap();
@@ -1089,6 +1095,8 @@ void body::showRmsSelector()
 //        QMessageBox::information(&window, tr("Error!"), tr("Please, load data first!"));
         return;
     }
+    selectorOfRMS->setValuesOfBoxes(dataTable.rmsWindows());
+    selectorOfRMS->setEstimator(dataTable.noiseEstimator());
     selectorOfRMS->show();
 }
 
@@ -2411,8 +2419,9 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     if (!confirmDiscardEdits())
         return;
 
-    // Saved CLI operations use the same RMS windows as a fresh headless launch.
-    auto staged = dataTable.emptyWithCurrentSettings(!session.options.hasOperations());
+    // A recorded session restores its own windows. Fresh interactive
+    // sessions still inherit explicitly configured windows from the active dataset.
+    auto staged = dataTable.emptyWithCurrentSettings(session.id.isEmpty() && !session.options.hasOperations());
     lightCurveWidget->cancelAnalyses();
     if (!runLoading([&](const auto& progress, const auto& cancelled) {
         session.load(staged, progress, cancelled);

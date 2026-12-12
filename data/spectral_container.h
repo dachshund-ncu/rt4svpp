@@ -103,12 +103,15 @@ public:
         return empty() ? AmplitudeUnitSummary{} : unitDiagnostic(1, static_cast<int>(size()), pol);
     }
     const RmsWindows& rmsWindows() const { return rmsWindows_; }
+    const std::optional<RmsWindows>& customRmsWindows() const { return customRmsWindows_; }
+    NoiseEstimator noiseEstimator() const { return noiseEstimator_; }
     bool canReload() const { return !inputSelection_.empty(); }
 
     void load(const std::vector<std::string>& inputs, ProgressCallback progress = {}, CancelCallback cancelled = {});
     void load(const std::vector<std::string>& inputs, const std::filesystem::path& workingDirectory,
               const std::string& flaggedFilename, observation_io::SelectionKind kind,
-              ProgressCallback progress = {}, CancelCallback cancelled = {});
+              ProgressCallback progress = {}, CancelCallback cancelled = {},
+              std::optional<NoiseEstimator> estimator = {}, std::optional<RmsWindows> windows = {});
     void reload(ProgressCallback progress = {}, CancelCallback cancelled = {});
     const std::vector<std::filesystem::path>& resolvedInputs() const { return resolvedInputs_; }
     spectral_container emptyWithCurrentSettings(bool keepRmsWindows) const;
@@ -172,6 +175,8 @@ public:
         Mode mode = Mode::LegacyChannels;
         std::string referencePath;
         int referenceEpoch = 0;
+        NoiseEstimator noiseEstimator = NoiseEstimator::LegacyRms;
+        RmsWindows noiseWindows{};
         AmplitudeUnitSummary unitDiagnostic(Polarization pol = StokesI) const {
             AmplitudeUnitSummary summary;
             for (const auto& row : epochs) summary.merge(row.unitDiagnostic(pol,intensityUnit));
@@ -221,14 +226,16 @@ public:
     void loadLHCCaltab(const std::string& path);
     void loadRHCCaltab(const std::string& path);
     void calibrateAll(bool direction = true);
-    void setRmsWindows(const RmsWindows& windows);
+    void setRmsWindows(const RmsWindows& windows) { setNoiseConfiguration(windows, noiseEstimator_); }
+    void setNoiseConfiguration(const RmsWindows& windows, NoiseEstimator estimator, bool customWindows = true);
     void setNormalizationCoeffs(int first, int last);
     void clearNormalization();
 
 private:
     void loadSelection(std::vector<std::filesystem::path> selection, std::string exportDirectory,
                        std::string flaggedFilename, observation_io::SelectionKind kind,
-                       const ProgressCallback& progress, const CancelCallback& cancelled);
+                       const ProgressCallback& progress, const CancelCallback& cancelled,
+                       NoiseEstimator estimator, const std::optional<RmsWindows>& windows);
     void refreshDerived(Observation& observation) const;
     std::string exportPath(const std::string& suffix) const;
 
@@ -279,6 +286,8 @@ private:
     observation_io::SelectionKind selectionKind_ = observation_io::SelectionKind::Automatic;
     std::string flaggedFilename_ = "flagged_obs.dat";
     std::filesystem::path activeFlagFile_;
+    NoiseEstimator noiseEstimator_ = NoiseEstimator::Pooled;
+    bool noiseComputed_ = false;
     RmsWindows rmsWindows_{100, 400, 1648, 1948};
     std::optional<RmsWindows> customRmsWindows_;
     std::optional<spectral_analysis::ChannelRange> normalizationRange_;

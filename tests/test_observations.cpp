@@ -545,7 +545,7 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
     fitsData.rotate(2, 1, true, false, false, true, false);
     const auto edited = fitsData.observation(1);
     require(edited.flux[Lhc][99] == unrotated && edited.normalization[Lhc] == unrotated &&
-            edited.rms[Lhc] == spectral_analysis::rms(edited.flux[Lhc], fitsData.rmsWindows()),
+            edited.rms[Lhc] == spectral_analysis::rms(edited.flux[Lhc], fitsData.rmsWindows(), fitsData.noiseEstimator()),
             "RMS or normalization was stale after rotation");
     const auto permissions = fs::status(late).permissions();
     fs::permissions(late, fs::perms::owner_read);
@@ -600,7 +600,7 @@ void testCalibration(const fs::path& root)
             calibrated.flux[StokesV][24] == (calibrated.flux[Rhc][24] - calibrated.flux[Lhc][24]) / 2.,
             "Calibration interpolation, endpoint or polarization conversion is wrong");
     require(calibrated.dirty() && calibrated.rms[StokesV] ==
-            spectral_analysis::rms(calibrated.flux[StokesV], data.rmsWindows()) &&
+            spectral_analysis::rms(calibrated.flux[StokesV], data.rmsWindows(), data.noiseEstimator()) &&
             calibrated.normalization[StokesI] == calibrated.flux[StokesI][99],
             "Calibration left stale RMS, normalization or edit state");
 

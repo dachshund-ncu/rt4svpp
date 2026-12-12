@@ -11,6 +11,7 @@ void spectral_container::exportRmsData(const std::string& path) const
     int columnw = 13;
     // -- piszemy nagłówek pliku --
     ExportTable table(rmsValues, exportSeparator());
+    table.noiseProvenance(noiseEstimator(), rmsWindows());
     const auto unit = intensityUnit();
     const bool mixed = mixedUnits();
     table.intensityComment(unit);

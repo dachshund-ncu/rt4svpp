@@ -1254,14 +1254,60 @@ private slots:
         setting->setChecked(true);QVERIFY(label->isVisible());QCOMPARE(label->text(),QString("Idle"));
     }
 
+    void noiseEstimatorHistoryAndCache()
+    {
+        auto session = Session::fromArguments(CliOptions{});
+        session.options.inputFiles = {QDir(fixtures_).absoluteFilePath(earlyFixture).toStdString()};
+        spectral_container data;
+        session.load(data);
+        QCOMPARE(data.noiseEstimator(), NoiseEstimator::Pooled);
+        const auto snapshot = data.averageOverVelocity(100, 105);
+        QCOMPARE(snapshot.noiseEstimator, NoiseEstimator::Pooled);
+        const auto before = data.integrationResult(100, 105);
+        const auto beforeRev = data.dataRevision();
+        const auto sample = data.observation(0).flux[StokesI][101];
+        data.setNoiseConfiguration(data.rmsWindows(), NoiseEstimator::LegacyRms, false);
+        const auto legacy = data.integrationResult(100, 105);
+        QCOMPARE(legacy->flux.get(), before->flux.get());
+        QVERIFY(legacy->errors != before->errors);
+        QCOMPARE(data.dataRevision().flux, beforeRev.flux);
+        QVERIFY(data.dataRevision().rms != beforeRev.rms);
+        QCOMPARE(snapshot.noiseEstimator, NoiseEstimator::Pooled);
+        data.setNoiseConfiguration({100, 100, 400, 400}, NoiseEstimator::Pooled);
+        QVERIFY(std::isnan(data.observation(0).rms[StokesI]));
+        QCOMPARE(data.observation(0).flux[StokesI][101], sample);
+
+        session_history::record(session);
+        QSettings settings("NCU", "RT4SV++");
+        auto root = QJsonDocument::fromJson(settings.value("Sessions/history").toByteArray()).object();
+        auto entries = root.value("entries").toArray();
+        QVERIFY(!entries.isEmpty());
+        auto entry = entries[0].toObject();
+        entry.remove("noiseEstimator");
+        entries[0] = entry;
+        root.insert("entries", entries);
+        settings.setValue("Sessions/history", QJsonDocument(root).toJson());
+        const auto restored = session_history::read();
+        QVERIFY(!restored.empty());
+        QCOMPARE(restored.front().options.noiseEstimator, NoiseEstimator::LegacyRms);
+        spectral_container restoredData;
+        auto historical = restored.front();
+        historical.load(restoredData);
+        QCOMPARE(restoredData.observation(0).rms[StokesI],
+                 spectral_analysis::rms(restoredData.observation(0).flux[StokesI], restoredData.rmsWindows(),
+                                        NoiseEstimator::LegacyRms));
+    }
+
     void nativeRmsDiagnostics()
     {
         auto data=gpu_test::synthetic(12,2048,false,1205,1);
+        data.setNoiseConfiguration(data.rmsWindows(), NoiseEstimator::Pooled, false);
         rt4plot::DatasetView view;view.publish(data);rt4plot::ResourceManager manager;
         Rms_sec_widget rms(&data,&manager,&view);
         rms.resize(1440,900);rms.show();rms.fillWithData();QCoreApplication::processEvents();
         auto* plot=rms.RmsVsTime;
         QCOMPARE(plot->graph(0)->data()->size(),12);
+        QVERIFY(plot->yAxis->label().contains("Pooled noise"));
         const int index=5;const auto& epoch=data.observation(index);
         QCOMPARE(plot->graph(0)->data()->at(index).key,epoch.mjd);
         QCOMPARE(plot->graph(0)->data()->at(index).value,epoch.rms[StokesI]);
@@ -1277,7 +1323,30 @@ private slots:
         QCOMPARE(rms.spectrumOnPopupWindow->graph(0)->data()->size(),2048);
         QCOMPARE(rms.spectrumOnPopupWindow->graph(0)->data()->at(100).value,epoch.flux[StokesI][100]);
         QCOMPARE(&rms.spectrumOnPopupWindow->resources(),&manager);
-        rms.closePopupWindowSlot();rms.clearData();QCOMPARE(plot->graph(0)->data()->size(),0);
+        const auto stylesheet = qApp->styleSheet();
+        const auto restoreStyle = qScopeGuard([&] { qApp->setStyleSheet(stylesheet); });
+        const auto screenshots = qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        for (const bool dark : {true, false}) {
+            QFile material(":/styles/material.qss");
+            QFile theme(dark ? ":/styles/dark.qss" : ":/styles/light.qss");
+            QVERIFY(material.open(QIODevice::ReadOnly));
+            QVERIFY(theme.open(QIODevice::ReadOnly));
+            qApp->setStyleSheet(QString::fromUtf8(material.readAll() + theme.readAll()));
+            rms.darthMode(dark);
+            QCoreApplication::processEvents();
+            QVERIFY(rms.labelOnPopupWindow->text().contains("difference (right"));
+            if (!screenshots.isEmpty()) {
+                QVERIFY(QDir().mkpath(screenshots));
+                const auto filename = dark ? "noise-popup-dark.png" : "noise-popup-light.png";
+                QVERIFY(rms.popupWindow->grab().save(QDir(screenshots).filePath(filename)));
+            }
+        }
+        rms.closePopupWindowSlot();
+        data.setNoiseConfiguration(data.rmsWindows(), NoiseEstimator::LegacyRms, false);
+        rms.fillWithData();
+        QVERIFY(plot->yAxis->label().contains("Legacy RMS"));
+        rms.clearData();
+        QCOMPARE(plot->graph(0)->data()->size(),0);
     }
 
     void nativeResourcePublication()

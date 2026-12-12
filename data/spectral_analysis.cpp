@@ -169,8 +169,97 @@ bool hasMissingSamples(const Observation& observation)
     });
 }
 
-double rms(const SampleRow& samples, const RmsWindows& windows)
+double pooledNoise(const SampleRow& samples, const ChannelRange* regions, std::size_t regionCount)
 {
+    const auto unavailable = std::numeric_limits<double>::quiet_NaN();
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < regionCount; ++i) {
+        const auto [start, stop] = regions[i];
+        if (start < 0 || stop <= start || static_cast<std::size_t>(stop) > samples.size())
+            return unavailable;
+        for (std::size_t j = 0; j < i; ++j) {
+            if (start < regions[j][1] && regions[j][0] < stop)
+                return unavailable;
+        }
+        count += stop - start;
+    }
+    if (count <= regionCount)
+        return unavailable;
+
+    return samples.visit([&](const auto& row) {
+        const auto sumRange = [](int start, int stop, const auto& term) {
+            // Fixed independent partial sums keep both passes deterministic
+            // and avoid a single dependency chain on long native windows.
+            double a = 0., b = 0., c = 0., d = 0.;
+            int channel = start;
+            for (; channel <= stop - 4; channel += 4) {
+                a += term(channel);
+                b += term(channel + 1);
+                c += term(channel + 2);
+                d += term(channel + 3);
+            }
+            double sum = (a + b) + (c + d);
+            for (; channel < stop; ++channel)
+                sum += term(channel);
+            return sum;
+        };
+        const auto sumSquares = [&](int start, int stop, const auto& valueAt) {
+            // Shift before computing the mean to retain representable small
+            // fluctuations around a large baseline.
+            const double origin = valueAt(start);
+            const auto shifted = [&](int channel) { return valueAt(channel) - origin; };
+            const double mean = sumRange(start, stop, shifted) / (stop - start);
+            return sumRange(start, stop, [&](int channel) {
+                const double centered = shifted(channel) - mean;
+                return centered * centered;
+            });
+        };
+        double squares = 0.;
+        const auto valueAt = [&](int channel) { return static_cast<double>(row[channel]); };
+        for (std::size_t i = 0; i < regionCount; ++i)
+            squares += sumSquares(regions[i][0], regions[i][1], valueAt);
+        const double divisor = std::sqrt(static_cast<double>(count - regionCount));
+        if (std::isfinite(squares) && squares >= std::numeric_limits<double>::min())
+            return std::sqrt(squares) / divisor;
+
+        // Only extreme magnitudes need the extra traversal. A binary
+        // scaling factor preserves the input's representable differences.
+        double result = 0.;
+        for (std::size_t i = 0; i < regionCount; ++i) {
+            const auto [start, stop] = regions[i];
+            double magnitude = 0.;
+            bool nonconstant = false;
+            const double first = valueAt(start);
+            for (int channel = start; channel < stop; ++channel) {
+                const double value = valueAt(channel);
+                if (!std::isfinite(value))
+                    return unavailable;
+                magnitude = std::max(magnitude, std::abs(value));
+                nonconstant |= value != first;
+            }
+            if (!nonconstant)
+                continue;
+            int exponent = 0;
+            std::frexp(magnitude, &exponent);
+            const auto scaled = [&](int channel) { return std::scalbn(valueAt(channel), -exponent); };
+            const auto norm = std::sqrt(sumSquares(start, stop, scaled)) / divisor;
+            result = std::hypot(result, std::scalbn(norm, exponent));
+        }
+        return std::isfinite(result) ? result : unavailable;
+    });
+}
+
+bool hasNoiseDegreesOfFreedom(const RmsWindows& windows, NoiseEstimator estimator)
+{
+    return estimator == NoiseEstimator::LegacyRms || windows[0] != windows[1] || windows[2] != windows[3];
+}
+
+double rms(const SampleRow& samples, const RmsWindows& windows, NoiseEstimator estimator)
+{
+    if (estimator == NoiseEstimator::Pooled) {
+        const ChannelRange regions[]{{windows[0] - 1, windows[1]}, {windows[2] - 1, windows[3]}};
+        return pooledNoise(samples, regions, 2);
+    }
     return samples.visit([&](const auto& row) {
         const auto valueAt = [&](int channel) { return static_cast<double>(row[channel]); };
         double sum = 0.;

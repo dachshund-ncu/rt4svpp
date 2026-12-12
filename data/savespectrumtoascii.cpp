@@ -9,6 +9,7 @@ void spectral_container::saveSpectrum(int epoch, const std::string& path) const
     int columnw = 13;
     // piszemy nagłówek pliku
     ExportTable table(asciiSpec, exportSeparator());
+    table.noiseProvenance(noiseEstimator(), rmsWindows());
     const auto unit = observation(epoch-1).unitSummary();
     const bool mixed = observation(epoch-1).unitDiagnostic().mixed();
     table.intensityComment(unit);

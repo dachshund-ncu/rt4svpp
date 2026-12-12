@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <array>
 #include "observation.h"
+#include "noise.h"
 #include <fstream>
 #include <iomanip>
 #include <stdexcept>
@@ -109,6 +110,16 @@ public:
             output << "# " << i+1 << ' ' << std::quoted(record.absolutePath) << ' '
                    << std::quoted(record.displayUnit(Lhc)) << ' ' << std::quoted(record.displayUnit(Rhc)) << '\n';
         }
+    }
+
+    void noiseProvenance(NoiseEstimator estimator, const std::array<int, 4>& windows,
+                         bool commentPreamble = false)
+    {
+        if (estimator != NoiseEstimator::Pooled || (isCsv() && !commentPreamble))
+            return;
+        output << "# noise_estimator = " << noiseEstimatorId(estimator)
+               << "\n# noise_region_policy = rt4svpp_native_noise_windows_v1 (one-based inclusive "
+               << windows[0] << "–" << windows[1] << ", " << windows[2] << "–" << windows[3] << ")\n";
     }
 
     void intensityComment(const std::string& unit)

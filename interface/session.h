@@ -16,6 +16,7 @@ struct Session {
     QString workingDirectory;
     InputType inputType = InputType::Automatic;
     CliOptions options;
+    std::optional<spectral_container::RmsWindows> noiseWindows;
     // A classification inferred from a complete directory selection. Keep the
     // arguments that were actually supplied in options.inputFiles.
     QString inferredPattern;

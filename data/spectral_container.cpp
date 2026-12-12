@@ -32,6 +32,22 @@ spectral_container::RmsWindows defaultRmsWindows(std::size_t channelCount)
     return {first, last, count + 1 - last, count + 1 - first};
 }
 
+double checkedNoise(const SampleRow& row, const spectral_container::RmsWindows& windows,
+                    NoiseEstimator estimator)
+{
+    if (!spectral_analysis::hasNoiseDegreesOfFreedom(windows, estimator)) {
+        // Preserve selected-sample admission even when two singleton
+        // regions cannot estimate a residual variance.
+        if (std::isfinite(row[windows[0] - 1]) && std::isfinite(row[windows[2] - 1]))
+            return std::numeric_limits<double>::quiet_NaN();
+    } else {
+        const double value = spectral_analysis::rms(row, windows, estimator);
+        if (std::isfinite(value))
+            return value;
+    }
+    throw std::invalid_argument("Invalid polarization samples in noise windows or noise overflow.");
+}
+
 // Reuse exact immutable coordinates, not merely tolerance-compatible ones.
 class AxisPool {
 public:
@@ -237,7 +253,8 @@ std::size_t sortAndFindCommonWidth(std::vector<Observation>& observations)
 
 spectral_container::spectral_container(std::vector<Observation> observations, fs::path exportDirectory)
     : observations_(std::move(observations)),
-      exportDirectory_(fs::absolute(exportDirectory).lexically_normal().u8string())
+      exportDirectory_(fs::absolute(exportDirectory).lexically_normal().u8string()),
+      noiseEstimator_(NoiseEstimator::LegacyRms)
 {
     AxisPool axes;
     for (auto& observation : observations_) {
@@ -262,7 +279,8 @@ void spectral_container::load(const std::vector<std::string>& inputs, ProgressCa
 
 void spectral_container::load(const std::vector<std::string>& inputs, const fs::path& workingDirectory,
                               const std::string& flaggedFilename, observation_io::SelectionKind kind,
-                              ProgressCallback progress, CancelCallback cancelled)
+                              ProgressCallback progress, CancelCallback cancelled,
+                              std::optional<NoiseEstimator> estimator, std::optional<RmsWindows> windows)
 {
     if (!workingDirectory.is_absolute() || !fs::is_directory(workingDirectory))
         throw std::runtime_error("Cannot open working directory: " + workingDirectory.u8string());
@@ -278,12 +296,14 @@ void spectral_container::load(const std::vector<std::string>& inputs, const fs::
     }
     const auto flags = flaggedFilename == observation_flags::defaultFilename ? flaggedFilename :
                        (workingDirectory / fs::u8path(flaggedFilename)).lexically_normal().u8string();
-    loadSelection(std::move(selection), workingDirectory.u8string(), flags, kind, progress, cancelled);
+    loadSelection(std::move(selection), workingDirectory.u8string(), flags, kind, progress, cancelled,
+                  estimator.value_or(noiseEstimator_), windows ? windows : customRmsWindows_);
 }
 
 void spectral_container::reload(ProgressCallback progress, CancelCallback cancelled)
 {
-    loadSelection(inputSelection_, exportDirectory_, flaggedFilename_, selectionKind_, progress, cancelled);
+    loadSelection(inputSelection_, exportDirectory_, flaggedFilename_, selectionKind_, progress, cancelled,
+                  noiseEstimator_, customRmsWindows_);
 }
 
 spectral_container spectral_container::emptyWithCurrentSettings(bool keepRmsWindows) const
@@ -291,6 +311,7 @@ spectral_container spectral_container::emptyWithCurrentSettings(bool keepRmsWind
     spectral_container result;
     if (keepRmsWindows)
         result.customRmsWindows_ = customRmsWindows_;
+    result.noiseEstimator_ = noiseEstimator_;
     result.calibration_ = calibration_;
     result.loadConfiguration_ = loadConfiguration_;
     result.setExportFormat(exportFormat_, csvSeparator_);
@@ -301,7 +322,8 @@ spectral_container spectral_container::emptyWithCurrentSettings(bool keepRmsWind
 
 void spectral_container::loadSelection(std::vector<fs::path> selection, std::string exportDirectory,
                                        std::string flaggedFilename, observation_io::SelectionKind kind,
-                                       const ProgressCallback& progress, const CancelCallback& cancelled)
+                                       const ProgressCallback& progress, const CancelCallback& cancelled,
+                                       NoiseEstimator estimator, const std::optional<RmsWindows>& customWindows)
 {
     const auto start = Clock::now();
     LoadMetrics metrics;
@@ -334,16 +356,13 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
     const auto finalizeStart = Clock::now();
     auto source = loaded.back().source;
     const auto width = sortAndFindCommonWidth(loaded);
-    const auto windows = customRmsWindows_.value_or(defaultRmsWindows(width));
+    const auto windows = customWindows.value_or(defaultRmsWindows(width));
     for (auto& observation : loaded) {
         checkCancelled(cancelled);
         try {
             spectral_analysis::validateRmsWindows(windows, observation.channels.size());
             for (std::size_t pol = 0; pol < polarizationCount; ++pol)
-                observation.rms[pol] = spectral_analysis::rms(observation.flux[pol], windows);
-            for (std::size_t pol = 0; pol < polarizationCount; ++pol)
-                if (!std::isfinite(observation.rms[pol]))
-                    throw std::invalid_argument("Invalid polarization samples in RMS windows or RMS overflow.");
+                observation.rms[pol] = checkedNoise(observation.flux[pol], windows, estimator);
         } catch (const std::exception& error) {
             throw std::runtime_error(observation.absolutePath + ": " + error.what());
         }
@@ -366,6 +385,9 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
     flaggedFilename_ = std::move(flaggedFilename);
     activeFlagFile_ = std::move(flagFile);
     rmsWindows_ = windows;
+    customRmsWindows_ = customWindows;
+    noiseEstimator_ = estimator;
+    noiseComputed_ = true;
     normalizationRange_.reset();
 }
 
@@ -423,7 +445,7 @@ void spectral_container::validateCommonGrid(int first, int last) const
 void spectral_container::refreshDerived(Observation& observation) const
 {
     for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-        observation.rms[pol] = spectral_analysis::rms(observation.flux[pol], rmsWindows_);
+        observation.rms[pol] = spectral_analysis::rms(observation.flux[pol], rmsWindows_, noiseEstimator_);
         if (normalizationRange_) {
             const auto& [first, last] = *normalizationRange_;
             observation.normalization[pol] = spectral_analysis::mean(observation.flux[pol], first, last);
@@ -431,24 +453,32 @@ void spectral_container::refreshDerived(Observation& observation) const
     }
 }
 
-void spectral_container::setRmsWindows(const RmsWindows& windows)
+void spectral_container::setNoiseConfiguration(const RmsWindows& windows, NoiseEstimator estimator,
+                                               bool customWindows)
 {
+    const auto custom = customWindows ? std::optional<RmsWindows>(windows) : customRmsWindows_;
+    if (noiseComputed_ && windows == rmsWindows_ && estimator == noiseEstimator_) {
+        customRmsWindows_ = custom;
+        return;
+    }
     spectral_analysis::validateRmsWindows(windows, commonChannelCount_);
 
     std::vector<std::array<double, polarizationCount>> errors(size());
     for (std::size_t index = 0; index < size(); ++index) {
         for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-            errors[index][pol] = spectral_analysis::rms(observation(index).flux[pol], windows);
-            if (!std::isfinite(errors[index][pol]))
-                throw std::invalid_argument("Missing sample in RMS windows or RMS overflow for " + observation(index).filename);
+            try {
+                errors[index][pol] = checkedNoise(observation(index).flux[pol], windows, estimator);
+            } catch (const std::invalid_argument& error) {
+                throw std::invalid_argument(observation(index).filename + ": " + error.what());
+            }
         }
     }
-    bool changed=false;
-    for(std::size_t i=0;i<size();++i)changed|=(observations_[i].rms!=errors[i]);
-    if(changed)invalidateIntegration(false,true);
+    invalidateIntegration(false, true);
     rmsWindows_ = windows;
-    customRmsWindows_ = windows;
-    if(changed)for (std::size_t index = 0; index < size(); ++index)
+    customRmsWindows_ = custom;
+    noiseEstimator_ = estimator;
+    noiseComputed_ = true;
+    for (std::size_t index = 0; index < size(); ++index)
         observations_[index].rms = errors[index];
 }
 

@@ -2,6 +2,7 @@
 #define RT4SV_SPECTRAL_ANALYSIS_H
 
 #include "observation.h"
+#include "noise.h"
 
 namespace spectral_analysis {
 
@@ -13,7 +14,12 @@ void validateChannels(int first, int last, std::size_t channelCount);
 void validateRmsWindows(const RmsWindows& windows, std::size_t channelCount);
 void validateObservation(const Observation& observation);
 bool hasMissingSamples(const Observation& observation);
-double rms(const SampleRow& flux, const RmsWindows& windows);
+// Generic pooled standard deviation over zero-based, half-open regions.
+double pooledNoise(const SampleRow& flux, const ChannelRange* regions, std::size_t regionCount);
+// Dataset windows are inclusive and one-based.
+double rms(const SampleRow& flux, const RmsWindows& windows,
+           NoiseEstimator estimator = NoiseEstimator::LegacyRms);
+bool hasNoiseDegreesOfFreedom(const RmsWindows& windows, NoiseEstimator estimator);
 double mean(const std::vector<double>& flux, int first, int last);
 double mean(const SampleRow& flux, int first, int last);
 double integrate(const std::vector<double>& axis, const SampleRow& flux,

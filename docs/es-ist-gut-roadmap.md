@@ -93,6 +93,14 @@ The RMS/Tsys dashboard has a dedicated integrated-flux export next to the displa
 
 Dynamic Spectrum optionally marks intervals longer than a user-supplied threshold in days. The physical-time rail uses the shared CPU/GPU/PNG overlay paint step and preserves temporal-cell ownership and hit testing. The RMS investigation compares four experimental estimates without changing the existing estimator. Any new estimator or change in temporal ownership requires a separate scientific decision. [RMS audit](es-ist-gut-e4-rms-audit.md).
 
+### E.4.1 Coordinated noise estimation
+
+The maintainer approved the pooled within-region variance estimator with one
+mean per selected region. Existing sampling policies and explicit legacy modes
+remain available across NCU-SALSA, SSDDR and RT4SV++ Desktop and Online.
+The [coordinated report](es-ist-gut-e4-1-noise-migration-report.md) records the
+implementation, reference inputs and verification.
+
 ### E.5 Derived Stokes memory architecture
 
 #### Current ownership and consumers
