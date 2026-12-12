@@ -31,6 +31,8 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTabBar>
+#include <QTableView>
+#include <QTabWidget>
 #include <QTest>
 #include <QTimer>
 #include <QTextEdit>
@@ -1493,6 +1495,9 @@ private slots:
         window.ssWidget->addSpectrumToPlot(0);
         const auto traceCount = window.ssWidget->SingleSpectrumWidget->graphCount();
         QVERIFY(traceCount > 0);
+        auto* reference = window.ssWidget->findChild<QLineEdit*>("singleSpectrumReference");
+        reference->setText("-12.5");
+        QVERIFY(QMetaObject::invokeMethod(reference,"editingFinished"));
         auto* velocityAxis = window.ssWidget->SingleSpectrumWidget->xAxis;
         velocityAxis->setRange(-20, -8);
         const auto velocityRange = velocityAxis->range();
@@ -1553,6 +1558,7 @@ private slots:
         resume->click();
         QVERIFY(window.ssWidget->isVisible());
         QCOMPARE(window.ssWidget->SingleSpectrumWidget->graphCount(), traceCount);
+        QCOMPARE(reference->text(),QString("-12.5"));
         QCOMPARE(velocityAxis->range().lower, velocityRange.lower);
         QCOMPARE(velocityAxis->range().upper, velocityRange.upper);
         QCOMPARE(window.dynspecWidget->maxObsNumber, 1UL);
@@ -1577,6 +1583,14 @@ private slots:
         emit welcome->sessionRequested(definition(root.path(), InputType::Files, {"early.fits"}));
         QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(1));
         const auto generation=window.dynspecWidget->nativeView().generation();
+        window.display_single_spectrum();
+        auto* single=window.ssWidget;
+        single->addSpectrumToPlot(0,Rhc);
+        auto* reference=single->findChild<QLineEdit*>("singleSpectrumReference");
+        auto* traces=single->findChild<QTableView*>("singleSpectrumTraces")->model();
+        reference->setText("-3.75");
+        QVERIFY(QMetaObject::invokeMethod(reference,"editingFinished"));
+        traces->setData(traces->index(0,0),Qt::Unchecked,Qt::CheckStateRole);
         auto* back = window.filesM->findChild<QAction*>("backToWelcome");
         back->trigger();
         window.dynspecWidget->dataTable->setLoadConfiguration({4,8});
@@ -1606,6 +1620,20 @@ private slots:
         QCOMPARE(window.dynspecWidget->dataTable->observation(0).filename, std::string("early.fits"));
         QVERIFY(welcome->isVisible());
         QVERIFY(!window.findChild<QDialog*>("observationLoading"));
+        QCOMPARE(traces->rowCount(),1);
+        QCOMPARE(traces->index(0,0).data(Qt::CheckStateRole).toInt(),int(Qt::Unchecked));
+        QCOMPARE(reference->text(),QString("-3.75"));
+
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"next.fits"}));
+        QVERIFY(window.dynspecWidget->nativeView().generation()!=generation);
+        QCOMPARE(traces->rowCount(),0);
+        QVERIFY(reference->text().isEmpty());
+        window.display_single_spectrum();
+        single->addSpectrumToPlot(0,Rhc);
+        QCOMPARE(traces->rowCount(),1);
+        window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QCOMPARE(traces->rowCount(),0);
+        QCOMPARE(traces->rowCount(),0);
     }
 
     void parallelSavedBatchMatchesCli()
@@ -2542,6 +2570,8 @@ private slots:
         QVERIFY(view->nativeColorScale()->label().contains("(K)"));
         QVERIFY(view->spectrumPlot->yAxis->label().contains("(K)"));
         QVERIFY(view->lcsPlot->yAxis->label().contains("(K)"));
+        QCOMPARE(window.ssWidget->SingleSpectrumWidget->yAxis->label(),QString("Amplitude"));
+        emit view->addSpectrumRequested(0,StokesI);
         QVERIFY(window.ssWidget->SingleSpectrumWidget->yAxis->label().contains("(K)"));
         QVERIFY(collection->plot->yAxis->label().contains("(K)"));
         QCOMPARE(view->heatMapPlot->xAxis2->range(),view->heatMapPlot->xAxis->range());
@@ -4295,6 +4325,366 @@ private slots:
         checkViewport(map);
     }
 
+    void singleSpectrumWorkspace()
+    {
+        auto record=[](std::vector<double> velocity, double mjd, const char* file, const char* unit, double offset) {
+            Observation obs;
+            obs.mjd=mjd;
+            obs.isoTime=mjd==60000.25?"2023-02-25T06:00:00":"2023-02-26T06:00:00";
+            obs.filename=file;
+            obs.source="test source";
+            obs.absolutePath=std::string("/fixture/")+std::to_string(int(offset))+"/"+file;
+            obs.intensityUnit=unit;
+            const auto count=velocity.size();
+            obs.velocityKmPerSecond=std::move(velocity);
+            std::vector<double> channels(count);
+            for (std::size_t j=0;j<count;++j) channels[j]=j+1;
+            obs.channels=std::move(channels);
+            for (std::size_t p=0;p<polarizationCount;++p) {
+                std::vector<double> samples(count);
+                for (std::size_t j=0;j<count;++j) samples[j]=offset+p*10+j*.123456789012345;
+                if (offset==1. && p==StokesI) samples[1]=NAN;
+                obs.flux[p]=std::move(samples);
+            }
+            obs.rms.fill(.1);
+            return obs;
+        };
+        spectral_container data({record({0,2,4,6,8},60000.25,"duplicate.fits","K",1),
+                                 record({9,7,5,3,1},60000.25,"duplicate.fits","Jy",2),
+                                 record({20,21,24,28,30},60001.25,"disjoint.fits","",3),
+                                 record({-2,-.5,1.5,4,9,13},60001.25,"ragged.fits","K",4)});
+        rt4plot::DatasetView native;
+        native.publish(data);
+        single_spec_widget view(&data,native);
+        view.resize(1050,600);
+        view.show();
+        auto* traces=view.findChild<QTableView*>("singleSpectrumTraces");
+        auto* remove=view.findChild<QPushButton*>("singleSpectrumRemoveSelected");
+        auto* clear=view.findChild<QPushButton*>("singleSpectrumClear");
+        auto* compare=view.findChild<QTableView*>("singleSpectrumComparison");
+        auto* reference=view.findChild<QLineEdit*>("singleSpectrumReference");
+        auto* tabs=view.findChild<QTabWidget*>("singleSpectrumTabs");
+        auto* plot=view.SingleSpectrumWidget;
+        QVERIFY(traces&&remove&&clear&&compare&&reference&&tabs);
+        auto* tm=traces->model();
+        auto* cm=compare->model();
+        QCOMPARE(view.findChildren<QTableView*>().size(),2);
+        QCOMPARE(tabs->count(),2);
+        QCOMPARE(tm->rowCount(),0);
+        for (int p=0;p<4;++p) {
+            view.addSpectrumToPlot(0,Polarization(p));
+            view.addSpectrumToPlot(1,Polarization(p));
+            QCOMPARE(plot->graphCount(),2*(p+1));
+            QCOMPARE(tm->rowCount(),2*(p+1));
+        }
+        QCOMPARE(plot->graph(0)->native()->trace.epoch,std::size_t(0));
+        QCOMPARE(plot->graph(1)->native()->trace.epoch,std::size_t(1));
+        QCOMPARE(plot->graph(4)->native()->trace.pol,Lhc);
+        QCOMPARE(plot->graph(6)->native()->trace.pol,Rhc);
+        QVERIFY(tm->index(0,0).data(Qt::ToolTipRole).toString().contains("/fixture/1/duplicate.fits"));
+        QVERIFY(tm->index(1,0).data(Qt::ToolTipRole).toString().contains("/fixture/2/duplicate.fits"));
+        QVERIFY(plot->yAxis->label().contains("mixed units"));
+        view.addSpectrumToPlot(1,Rhc);
+        QCOMPARE(tm->rowCount(),8);
+        const auto key=tm->index(0,0).data(Qt::UserRole+2).toULongLong();
+        QVERIFY(key>0);
+        tm->setData(tm->index(0,0),Qt::Unchecked,Qt::CheckStateRole);
+        QCOMPARE(cm->rowCount(),7);
+        view.addSpectrumToPlot(0,StokesI);
+        QCOMPARE(plot->graphCount(),8);
+        QCOMPARE(cm->rowCount(),8);
+        QCOMPARE(tm->index(0,0).data(Qt::CheckStateRole).toInt(),int(Qt::Checked));
+        QCOMPARE(plot->graph(0)->pen().widthF(),2.5);
+        QCOMPARE(plot->graph(1)->pen().widthF(),1.5);
+        view.addSpectrumToPlot(2,StokesI);
+        view.addSpectrumToPlot(3,StokesV);
+        QCOMPARE(cm->rowCount(),10);
+        QCOMPARE(data.observation(0).mjd,data.observation(1).mjd);
+
+        // Independent exhaustive nearest-center oracle. Coverage is determined
+        // from the two outer half widths, and midpoint ties prefer higher v.
+        auto oracle=[](const Observation& obs,double v) {
+            const auto& axis=obs.velocityKmPerSecond;
+            const bool asc=axis.front()<axis.back();
+            const auto n=axis.size();
+            const auto lo=asc?0:n-1, hi=asc?n-1:0;
+            const auto next=asc?1:n-2, previous=asc?n-2:1;
+            if (v<axis[lo]-(axis[next]-axis[lo])/2 || v>axis[hi]+(axis[hi]-axis[previous])/2) return -1;
+            std::size_t best=0;
+            for (std::size_t i=1;i<n;++i) {
+                const auto a=std::abs(v-axis[i]), b=std::abs(v-axis[best]);
+                if (a<b || (a==b && axis[i]>axis[best])) best=i;
+            }
+            return int(best);
+        };
+        for (double v : {-1., -.75, 0., 1., 1.25, 2., 4., 7., 9., 10., 19.5, 22.5, 31., 50.}) {
+            reference->setText(QString::number(v));
+            QVERIFY(QMetaObject::invokeMethod(reference,"editingFinished"));
+            for (int row=0;row<cm->rowCount();++row) {
+                const auto index=cm->index(row,0);
+                const auto& obs=data.observation(index.data(Qt::UserRole).toInt());
+                const auto p=index.data(Qt::UserRole+1).toUInt();
+                const int channel=oracle(obs,v);
+                const auto amplitude=cm->index(row,3).data().toString();
+                if (channel<0) {
+                    QVERIFY(amplitude.contains("Uncovered"));
+                    QCOMPARE(cm->index(row,1).data().toString(),QStringLiteral("—"));
+                } else {
+                    QCOMPARE(cm->index(row,2).data().toInt(),channel+1);
+                    QCOMPARE(cm->index(row,1).data().toDouble(),obs.velocityKmPerSecond[channel]);
+                    const auto value=obs.flux[p][channel];
+                    if (std::isfinite(value))
+                        QVERIFY(index.data(Qt::ToolTipRole).toString().contains(QString::number(value,'g',17)));
+                    else
+                        QVERIFY(amplitude.contains("Missing"));
+                }
+                QCOMPARE(cm->index(row,4).data().toString(),QString::fromStdString(obs.displayUnit(p)));
+            }
+        }
+        view.setDefaultRangeSlot();
+        QCoreApplication::processEvents();
+        const auto target=QPoint(qRound(plot->xAxis->coordToPixel(1.)),plot->axisRect()->rect().center().y());
+        QTest::mouseClick(plot->host()->canvas(),Qt::LeftButton,Qt::NoModifier,target);
+        QTRY_VERIFY(std::abs(reference->text().toDouble()-1.)<.2);
+        const auto camera=plot->xAxis->range();
+        tabs->setCurrentWidget(traces->parentWidget());
+        const auto color=plot->graph(2)->pen().color();
+        traces->selectionModel()->select(QItemSelection(tm->index(0,0),tm->index(1,2)),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+        remove->click();
+        QCOMPARE(plot->graphCount(),8);
+        QCOMPARE(plot->graph(0)->pen().color(),color);
+        QCOMPARE(plot->xAxis->range(),camera);
+        view.pop();
+        QCOMPARE(plot->graphCount(),7);
+        clear->click();
+        QCOMPARE(plot->graphCount(),0);
+        QCOMPARE(cm->rowCount(),0);
+        QCOMPARE(tm->rowCount(),0);
+        view.reset();
+        QCOMPARE(reference->text(),QString{});
+        QCOMPARE(tm->rowCount(),0);
+    }
+
+    void singleSpectrumCollectedOnlyAtScale()
+    {
+        auto data=gpu_test::synthetic(65000,64,false,726141,2,true);
+        rt4plot::DatasetView native;
+        native.publish(data);
+        single_spec_widget view(&data,native);
+        view.resize(1050,600);
+        auto* traces=view.findChild<QTableView*>("singleSpectrumTraces");
+        auto* compare=view.findChild<QTableView*>("singleSpectrumComparison");
+        QVERIFY(traces && compare);
+        QCOMPARE(view.findChildren<QTableView*>().size(),2);
+        QCOMPARE(traces->model()->rowCount(),0);
+        view.show();
+        QCOMPARE(traces->model()->rowCount(),0);
+        view.hide();
+
+        view.addSpectrumToPlot(64999,Lhc);
+        view.addSpectrumToPlot(64999,Rhc);
+        QCOMPARE(traces->model()->rowCount(),2);
+        QSignalSpy insertions(traces->model(),&QAbstractItemModel::rowsInserted);
+        QSignalSpy resets(traces->model(),&QAbstractItemModel::modelReset);
+        for(int i=0;i<2;++i){
+            view.show();
+            QCoreApplication::processEvents();
+            QCOMPARE(data.size(),std::size_t(65000));
+            QCOMPARE(traces->model()->rowCount(),2);
+            QCOMPARE(compare->model()->rowCount(),2);
+            QCOMPARE(view.SingleSpectrumWidget->graphCount(),2);
+            QCOMPARE(traces->model()->index(0,0).data(Qt::UserRole).toInt(),64999);
+            QCOMPARE(traces->model()->index(1,0).data(Qt::UserRole+1).toUInt(),uint(Rhc));
+            view.hide();
+        }
+        QCOMPARE(insertions.count(),0);
+        QCOMPARE(resets.count(),0);
+    }
+
+    void singleSpectrumExportParity()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir directory(root.path());
+        QVERIFY(directory.mkdir("a")&&directory.mkdir("b")&&directory.mkdir("exports"));
+        auto make=[&](QString subdir, int count) {
+            Observation obs;
+            obs.absolutePath=root.filePath(subdir+"/same.fits").toStdString();
+            obs.filename="same.fits";
+            obs.mjd=60000.5;
+            obs.isoTime="2023-02-25T12:00:00";
+            obs.intensityUnit=subdir=="a"?"K":"Jy";
+            std::vector<double> velocity(count),channels(count),samples(count);
+            for(int i=0;i<count;++i) {
+                channels[i]=i+1;
+                velocity[i]=subdir=="a"?i*.2:-i*.3+1;
+                samples[i]=.01*(2+i);
+            }
+            obs.velocityKmPerSecond=std::move(velocity);
+            obs.channels=std::move(channels);
+            for (auto& row:obs.flux) row=samples;
+            obs.rms.fill(.05);
+            return obs;
+        };
+        spectral_container data({make("a",80),make("b",106)});
+        data.setExportFormat(spectral_container::ExportFormat::Csv,';');
+        rt4plot::DatasetView native;
+        native.publish(data);
+        single_spec_widget view(&data,native);
+        view.resize(1000,620);
+        view.show();
+        const auto expectedA=root.filePath("reference-a.csv");
+        const auto expectedB=root.filePath("reference-b.csv");
+        data.saveSpectrum(1,expectedA.toStdString());
+        data.saveSpectrum(2,expectedB.toStdString());
+        QVERIFY(contents(expectedA).contains("LHC")&&contents(expectedA).contains("RHC"));
+        view.addSpectrumToPlot(0,StokesI);
+        view.addSpectrumToPlot(0,Rhc);
+        auto* list=view.findChild<QTableView*>("singleSpectrumTraces");
+        auto* model=list->model();
+        model->setData(model->index(0,0),Qt::Unchecked,Qt::CheckStateRole);
+        model->setData(model->index(1,0),Qt::Unchecked,Qt::CheckStateRole);
+        const auto one=root.filePath("exports/one.csv");
+        QTimer::singleShot(0,&view,[&]{
+            if (auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                dialog->selectFile(one);
+                QMetaObject::invokeMethod(dialog,"accept");
+            }
+        });
+        view.savePlotsOnSingleSpectrumSlot();
+        QCOMPARE(contents(one),contents(expectedA));
+
+        view.addSpectrumToPlot(1,Lhc);
+        list->selectAll();
+        QCOMPARE(list->selectionModel()->selectedRows().size(),3);
+        bool seen=false;
+        QTimer::singleShot(0,&view,[&]{
+            if (auto* dialog=view.findChild<QDialog*>("spectrumExportDestination")) {seen=true;dialog->reject();}
+        });
+        view.savePlotsOnSingleSpectrumSlot();
+        QVERIFY(seen);
+        const auto first=root.filePath("exports/same_ascii.csv");
+        const auto second=root.filePath("exports/same_ascii_2.csv");
+        QVERIFY(!QFileInfo::exists(first));
+        QVERIFY(put(first,"existing"));
+        auto chooseBatch=[&]{
+            QTimer::singleShot(0,&view,[&]{
+                auto* dialog=view.findChild<QDialog*>("spectrumExportDestination");
+                if (!dialog) return;
+                dialog->findChild<QLineEdit*>("outputDirectory")->setText(root.filePath("exports"));
+                dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+            });
+        };
+        auto answer=QMessageBox::No;
+        QTimer overwrite;
+        connect(&overwrite,&QTimer::timeout,&view,[&]{
+            if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                if(auto* button=box->button(answer))button->click();
+        });
+        overwrite.start(5);
+        chooseBatch();
+        view.savePlotsOnSingleSpectrumSlot();
+        QCOMPARE(contents(first),QByteArray("existing"));
+        QVERIFY(!QFileInfo::exists(second));
+        answer=QMessageBox::Yes;
+        chooseBatch();
+        view.savePlotsOnSingleSpectrumSlot();
+        overwrite.stop();
+        QCOMPARE(contents(first),contents(expectedA));
+        QCOMPARE(contents(second),contents(expectedB));
+
+        QSettings settings("NCU","RT4SV++");
+        settings.setValue("Export/automaticDestination",true);
+        const auto restore=qScopeGuard([&]{settings.setValue("Export/automaticDestination",false);});
+        QTimer::singleShot(0,&view,[&]{
+            if(auto* message=qobject_cast<QDialog*>(QApplication::activeModalWidget()))message->accept();
+        });
+        view.savePlotsOnSingleSpectrumSlot();
+        QCOMPARE(contents(QString::fromStdString(data.getFileNameForAsciiSave(1))),contents(expectedA));
+        QCOMPARE(contents(QString::fromStdString(data.getFileNameForAsciiSave(2))),contents(expectedB));
+    }
+
+    void singleSpectrumContextAndScreenshots()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("early.fits"));
+        copyFixture(nextFixture,root.filePath("next.fits"));
+        copyFixture(lateFixture,root.filePath("late.fits"));
+        body window;
+        window.resize(1440,900);
+        window.show();
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(
+            definition(root.path(),InputType::Files,{"early.fits","next.fits","late.fits"}));
+        auto* map=window.dynspecWidget;
+        auto* host=map->heatMapPlot->host();
+        QTRY_VERIFY(map->isVisible() && host->lastFrame().usable);
+        auto* single=window.ssWidget;
+        auto* plot=single->SingleSpectrumWidget;
+        map->setMapPressed(0,1000);
+        map->choosePolLHC();
+        auto openContext=[&]{
+            QCoreApplication::processEvents();
+            QTimer::singleShot(0,&window,[]{
+                if (auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    menu->setActiveAction(menu->actions().front());
+                    QTest::keyClick(menu,Qt::Key_Return);
+                }
+            });
+            auto* chart=map->heatMapPlot;
+            const auto click=chart->axisRect()->rect().center();
+            QContextMenuEvent event(QContextMenuEvent::Mouse,click,chart->mapToGlobal(click));
+            QCoreApplication::sendEvent(chart,&event);
+        };
+        openContext();
+        QCOMPARE(plot->graphCount(),1);
+        QCOMPARE(plot->graph(0)->native()->trace.epoch,std::size_t(0));
+        QCOMPARE(plot->graph(0)->native()->trace.pol,Lhc);
+        QVERIFY(map->isVisible());
+        window.display_single_spectrum();
+        plot->xAxis->setRange(-20.,15.);
+        const auto camera=plot->xAxis->range();
+        window.display_dynamic_spectrum();
+        map->choosePolRHC();
+        map->setMapPressed(2,1000);
+        openContext();
+        QCOMPARE(plot->graphCount(),2);
+        QCOMPARE(plot->graph(0)->native()->trace.pol,Lhc);
+        QCOMPARE(plot->graph(1)->native()->trace.epoch,std::size_t(2));
+        QCOMPARE(plot->graph(1)->native()->trace.pol,Rhc);
+        window.display_single_spectrum();
+        QCOMPARE(plot->xAxis->range(),camera);
+        auto* reference=single->findChild<QLineEdit*>("singleSpectrumReference");
+        reference->setText("-5");
+        QVERIFY(QMetaObject::invokeMethod(reference,"editingFinished"));
+        QTRY_VERIFY(plot->host()->lastFrame().usable && plot->host()->lastFrame().complete);
+        if (qEnvironmentVariable("RT4SVPP_G2_NATIVE_BACKEND")=="auto")
+            QVERIFY2(plot->host()->lastFrame().gpu,qPrintable(plot->host()->lastFrame().reason));
+
+        const auto images=qEnvironmentVariable("RT4SVPP_E2_SCREENSHOTS");
+        if (images.isEmpty()) return;
+        QVERIFY(QDir().mkpath(images));
+        single->addSpectrumToPlot(0,StokesI);
+        single->addSpectrumToPlot(1,StokesV);
+        auto* tabs=single->findChild<QTabWidget*>("singleSpectrumTabs");
+        auto* list=single->findChild<QTableView*>("singleSpectrumTraces");
+        for (const auto& size : {QSize(1024,600),QSize(1440,900),QSize(2560,840)}) {
+            window.resize(size);
+            for (const bool dark : {true,false}) {
+                window.set_dark_mode(dark);
+                for (int page=0;page<tabs->count();++page) {
+                    tabs->setCurrentIndex(page);
+                    if (page==0) list->selectRow(2);
+                    QTest::qWait(35);
+                    QVERIFY(plot->host()->lastFrame().usable);
+                    const auto name=QString("%1x%2-%3-%4.png").arg(size.width()).arg(size.height())
+                        .arg(dark?"dark":"light").arg(QStringList{"traces","compare"}.at(page));
+                    QVERIFY(window.grab().save(QDir(images).filePath(name)));
+                }
+            }
+        }
+    }
+
     void singleSpectrumActivation_data()
     {
         QTest::addColumn<QSize>("windowSize");
@@ -4332,8 +4722,9 @@ private slots:
         QCOMPARE(plot->graph(0)->dataCount(), 2048);
         QVERIFY(plot->graph(0)->name().endsWith("LHC"));
         QVERIFY(plot->graph(1)->name().endsWith("RHC"));
-        for (int i = 0; i < 2; ++i)
-            QVERIFY(view->listOfObservations->item(i)->background().style() != Qt::NoBrush);
+        auto* traceList = view->findChild<QTableView*>("singleSpectrumTraces");
+        QVERIFY(traceList);
+        QCOMPARE(traceList->model()->rowCount(),2);
         const auto firstFrame = plot->grab().toImage();
         QCoreApplication::processEvents();
         QVERIFY(replots.count()>=1);
@@ -4343,13 +4734,13 @@ private slots:
         const rt4plot::Range selectedFlux(-1, 100);
         plot->xAxis->setRange(selectedVelocity);
         plot->yAxis->setRange(selectedFlux);
-        view->listOfObservations->setCurrentRow(0);
-        view->displayPlotOnSingleSpectrum->click();
-        view->displayPlotOnSingleSpectrum->click();
+        emit window.dynspecWidget->addSpectrumRequested(0,StokesI);
+        emit window.dynspecWidget->addSpectrumRequested(0,StokesI);
         QVERIFY(replots.count()>=1);
         QCoreApplication::processEvents();
         QVERIFY(replots.count()>=2);
-        QCOMPARE(plot->graphCount(), 4);
+        QCOMPARE(plot->graphCount(), 3);
+        QCOMPARE(plot->graph(2)->pen().widthF(), 2.5);
         QCOMPARE(plot->xAxis->range(), selectedVelocity);
         QCOMPARE(plot->yAxis->range(), selectedFlux);
 
@@ -4361,7 +4752,7 @@ private slots:
         QVERIFY(replots.count()>=2);
         QCOMPARE(plot->xAxis->range(), selectedVelocity);
         QCOMPARE(plot->yAxis->range(), selectedFlux);
-        QCOMPARE(view->listOfObservations->currentRow(), 0);
+        QCOMPARE(traceList->selectionModel()->selectedRows().front().row(),2);
 
         window.display_dynamic_spectrum();
         window.resize(windowSize + QSize(37, 43));

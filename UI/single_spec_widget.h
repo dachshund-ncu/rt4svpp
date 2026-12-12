@@ -1,81 +1,75 @@
 #ifndef SINGLE_SPEC_WIDGET_H
 #define SINGLE_SPEC_WIDGET_H
-/*
- * Klasa, której zadaniem będzie wyświetlanie pojedynczego widma, wybieranego z listy
- * po prawej stronie
- * Utworzona 17.01.2022
- * Autor: Michał Durjasz
- * W argumentach powinna dostawać wskaźnik na kontener z danymi (spectral_container *)
-*/
-#include <QObject>
+
+#include "UI/spectrum_workspace_models.h"
+#include <QTimer>
 #include <QWidget>
-#include <QGridLayout>
-#include "data/spectral_container.h"
-#include "UI/plot/chart.h"
-#include <QPushButton>
-#include <QCheckBox>
-#include <QListWidget>
-#include <QListWidgetItem>
-#include <vector>
-#include <string>
-#include "UI/custom_ui_elements.h"
+
+class QAction;
+class QCheckBox;
+class QLabel;
+class QLineEdit;
+class QPushButton;
+class QTableView;
+
 class single_spec_widget : public QWidget
 {
     Q_OBJECT
 public:
-    // -- wskaźnik na obiekt, przechowujący dane --
-    spectral_container * dataTable;
-    explicit single_spec_widget(spectral_container * dataTable,rt4plot::ResourceManager* = nullptr,const rt4plot::DatasetView* = nullptr);
+    explicit single_spec_widget(spectral_container* data, const rt4plot::DatasetView& native,
+                                rt4plot::ResourceManager* = nullptr);
     ~single_spec_widget() override;
 
-    // -- grid --
-    QGridLayout * grid = new QGridLayout(this);
-    // -- buttony --
-    QPushButton * savePlotsOnSingleSpectrum = new QPushButton(this);
-    QPushButton * displayPlotOnSingleSpectrum = new QPushButton(this);
-    QPushButton * setDefaultRangeButton = new QPushButton(this);
-    QPushButton * eraseLastGraph = new QPushButton(this);
-    QPushButton * saveAllSpectraToGnuplot = new QPushButton(this);
-    // -- lista --
-    QListWidget * listOfObservations = new QListWidget(this);
-    // -- ploty --
-    customWidget * singleSpectrumWidget_w = new customWidget(this);
-    QVBoxLayout * singleSpectrumWidget__layout = new QVBoxLayout(singleSpectrumWidget_w);
-    rt4plot::Chart * SingleSpectrumWidget;
-private:
-    void showEvent(QShowEvent* event) override;
-    void queuePlotRefresh();
-    void setUpButtons();
-    void placeEverythingTogether();
-    void connectEv();
-    void setUpGraphs();
-    void rescaleGraph(rt4plot::Chart * plot);
-    void fillListWithObservations();
-    void updateObservationHighlight(int epoch);
-    void updateLegendVisibility();
-    void styleSpectrum(rt4plot::Series* graph, std::size_t index) const;
-
-    rt4plot::DatasetView localView_;
-    const rt4plot::DatasetView* native_;
-    QCheckBox* showLegend = new QCheckBox(tr("Show legend"), this);
-    std::vector<int> epochsPlotted;
-    std::vector<AmplitudeUnitSummary> plottedUnits;
-    bool darkMode = true;
-    bool refreshPending = true,listPending_=true;
-    bool fitPending = false;
-    void colorSpines(rt4plot::Chart * plot, QPen pendulum);
-public:
+    rt4plot::Chart* SingleSpectrumWidget;
     void darthMode(bool enabled = false);
     void reset();
-    void addSpectrumToPlot(int epochNo, Polarization polarization = StokesI);
+    void addSpectrumToPlot(int epoch, Polarization pol = StokesI);
 
 public slots:
-     void add();
-     void pop();
-     void setDefaultRangeSlot();
-     void savePlotsOnSingleSpectrumSlot();
-     void saveAllSpectraToGnuplotSlot();
+    void pop();
+    void setDefaultRangeSlot();
+    void savePlotsOnSingleSpectrumSlot();
+    void saveAllSpectraToGnuplotSlot();
 
+private:
+    void showEvent(QShowEvent*) override;
+    void buildWorkspace();
+    void configurePlot();
+    void selectTrace(int row);
+    void removeSelected();
+    void removeRows(std::vector<int> rows);
+    void clearTraces();
+    void updateTraceActions();
+    void updatePlotLabels();
+    void updateComparison();
+    void setReference(std::optional<double> velocity);
+    void readReference();
+    void plotClicked(QPointF coordinate);
+    void emphasize(rt4plot::Series* graph);
+    void styleSpectrum(const SpectrumTrace& trace) const;
+    void queuePlotRefresh();
+    void rescaleGraph();
+
+    spectral_container* dataTable;
+    const rt4plot::DatasetView& native_;
+    SpectrumTraceModel* traces_;
+    SpectrumComparisonModel* comparison_;
+    QTableView* traceList_ = nullptr;
+    QLineEdit* reference_ = nullptr;
+    QLabel* comparisonWarning_ = nullptr;
+    QPushButton* removeButton_ = nullptr;
+    QPushButton* removeLast_ = nullptr;
+    QPushButton* clearButton_ = nullptr;
+    QCheckBox* showLegend_ = nullptr;
+    QAction* exportPlotted_ = nullptr;
+    rt4plot::StraightLineAnnotation* referenceLine_ = nullptr;
+    rt4plot::Series* emphasized_ = nullptr;
+    QTimer repaint_;
+    std::optional<double> referenceVelocity_;
+    rt4plot::Id comparisonRevision_ = 0;
+    std::size_t nextStyle_ = 0;
+    bool darkMode_ = true, fitPending_ = false, refreshPending_ = true;
+    bool updatingTraceSelection_ = false;
 };
 
-#endif // SINGLE_SPEC_WIDGET_H
+#endif

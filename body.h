@@ -67,7 +67,7 @@ public:
     // -- do widma dynamicznego --
     heat_map_widget * dynspecWidget = new heat_map_widget(&dataTable, &plotResources);
     // -- do single spectrum --
-    single_spec_widget * ssWidget = new single_spec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView());
+    single_spec_widget * ssWidget = new single_spec_widget(&dataTable,dynspecWidget->nativeView(),&plotResources);
     // -- do RMS section --
     light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable,&plotResources);
     Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView());
@@ -156,7 +156,6 @@ public:
     QAction * showCV = new QAction(dynSpecM);
     // SINGLE SPECTRUM
     QAction * exportAllSpectraA = new QAction(singSpecM);
-    QAction * displayOnSingleSpecA = new QAction(singSpecM);
     QAction * setDefaultRangeA = new QAction(singSpecM);
     QAction * eraseLastGraphA = new QAction(singSpecM);
     QAction * exportSpectraFromGraphA = new QAction(singSpecM);

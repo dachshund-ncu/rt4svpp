@@ -266,7 +266,9 @@ void Chart::selectAt(QPointF pixel){
         for(auto it=a;it!=b;++it){auto q=*it;double dx=xAxis->coordToPixel(q.key)-pixel.x(),dy=yAxis->coordToPixel(q.value)-pixel.y();double dist=dx*dx+dy*dy;if(dist<min){min=dist;best=g;index=int(it-data->constBegin());}}
     }
     if(best)best->setSelection({index});
-    emit selectionChangedByUser();replot();
+    emit selectionChangedByUser();
+    emit plotClicked({xAxis->pixelToCoord(pixel.x()),yAxis->pixelToCoord(pixel.y())});
+    replot();
 }
 void Chart::renderToPainter(QPainter& painter,QSize size,double dpr){
     if(size.isEmpty()||dpr<=0)return;

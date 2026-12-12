@@ -319,6 +319,7 @@ signals:
     void beforeReplot();
     void afterReplot();
     void selectionChangedByUser();
+    void plotClicked(QPointF coordinate);
     void mouseMoveSignal(QMouseEvent*);
 protected:
     void mousePressEvent(QMouseEvent*)override;

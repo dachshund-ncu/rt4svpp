@@ -54,6 +54,7 @@ SOURCES += \
     UI/calsection.cpp \
     UI/heat_map_widget.cpp \
     UI/single_spec_widget.cpp \
+    UI/spectrum_workspace_models.cpp \
     UI/light_curve_widget.cpp \
     UI/export_destination.cpp \
     UI/rms_sec_widget.cpp \
@@ -92,6 +93,8 @@ HEADERS += \
     UI/heat_map_widget.h \
     UI/plot_backend_choice.h \
     UI/single_spec_widget.h \
+    UI/spectrum_workspace_models.h \
+    data/spectrum_comparison.h \
     UI/light_curve_widget.h \
     UI/export_destination.h \
     UI/rms_sec_widget.h \
@@ -173,4 +176,10 @@ contains(CONFIG, activation_benchmark) {
     TARGET = activation-benchmark
     SOURCES -= main.cpp
     SOURCES += tests/activation_benchmark.cpp
+}
+
+contains(CONFIG, single_spectrum_benchmark) {
+    TARGET = single-spectrum-benchmark
+    SOURCES -= main.cpp
+    SOURCES += tests/single_spectrum_benchmark.cpp
 }

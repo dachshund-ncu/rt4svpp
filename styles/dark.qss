@@ -39,6 +39,17 @@ QTabWidget#rmsTools::pane {
     border-color: #484848;
 }
 
+QTableView[spectrumWorkspaceTable="true"] {
+    background-color: #1C1C1C;
+    border: 1px solid #484848;
+    border-radius: 6px;
+}
+
+QTableView[spectrumWorkspaceTable="true"] QHeaderView::section,
+QSplitter#singleSpectrumSplitter::handle {
+    background-color: #303030;
+}
+
 QWidget[appSurface="dialog"] {
     background-color: #252525;
     border-color: #484848;
@@ -85,6 +96,7 @@ QLineEdit#diagnosticIntegrationLower,
 QLineEdit#diagnosticIntegrationUpper,
 QLineEdit#integrationExportLower,
 QLineEdit#integrationExportUpper,
+QLineEdit#singleSpectrumReference,
 QDialog#sessionDialog QLineEdit,
 QDialog#sessionDialog QPlainTextEdit,
 QDialog#renderingDiagnosticsDialog QPlainTextEdit {

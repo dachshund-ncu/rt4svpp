@@ -228,7 +228,6 @@ body::body(
     connect(dynspecWidget, &heat_map_widget::addSpectrumRequested, this,
             [this](int epoch, Polarization polarization) {
         ssWidget->addSpectrumToPlot(epoch, polarization);
-        ssWidget->setDefaultRangeSlot();
     });
     connect(dynspecWidget, &heat_map_widget::addLightCurveRequested, this,
         [this](double, Polarization polarization) {
@@ -624,13 +623,11 @@ void body::makeActions()
     dynSpecM->addSeparator();
     dynSpecM->addAction(showCV);
     // -----------------------
-    exportAllSpectraA->setText("Export all spectra to ASCII");
-    displayOnSingleSpecA->setText("Display marked epoch on plot");
-    setDefaultRangeA->setText("Autorange plot");
-    eraseLastGraphA->setText("Erase last added epoch from plot");
-    exportSpectraFromGraphA->setText("Save epochs from plot to ASCII");
+    exportAllSpectraA->setText(tr("Export all observations…"));
+    setDefaultRangeA->setText(tr("Reset plot range"));
+    eraseLastGraphA->setText(tr("Remove last trace"));
+    exportSpectraFromGraphA->setText(tr("Export plotted observations…"));
     // --
-    singSpecM->addAction(displayOnSingleSpecA);
     singSpecM->addAction(eraseLastGraphA);
     singSpecM->addAction(setDefaultRangeA);
     singSpecM->addSeparator();
@@ -735,7 +732,6 @@ void body::connectActionsInSuperBar()
     QObject::connect(showCV, SIGNAL(triggered()), dynspecWidget->cv, SLOT(show()));
     // -------
     QObject::connect(exportAllSpectraA, SIGNAL(triggered()), ssWidget, SLOT(saveAllSpectraToGnuplotSlot()));
-    QObject::connect(displayOnSingleSpecA, SIGNAL(triggered()), ssWidget, SLOT(add()));
     QObject::connect(setDefaultRangeA, SIGNAL(triggered()), ssWidget, SLOT(setDefaultRangeSlot()));
     QObject::connect(eraseLastGraphA, SIGNAL(triggered()), ssWidget, SLOT(pop()));
     QObject::connect(exportSpectraFromGraphA, SIGNAL(triggered()), ssWidget, SLOT(savePlotsOnSingleSpectrumSlot()));
