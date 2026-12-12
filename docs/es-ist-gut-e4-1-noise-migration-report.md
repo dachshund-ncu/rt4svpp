@@ -19,8 +19,8 @@ The variance model assumes locally constant regional means and a common underlyi
 | --- | --- | --- | --- |
 | Desktop `rt4svpp_native_noise_windows_v1` | Inclusive one-based 100–400 and 1648–1948; mirrored scaled defaults on narrower shared widths. Both configurable windows use the shortest loaded record. FITS and AVR retain the 24 stored zeros at each edge, and selected zeros count. | `desktop_about_zero_n_minus_1_v1` uses ordered Float64 sum of squares divided by actual `N−1`, with norm fallback on overflow. A nonfinite selected sample rejects the load; missing values outside those windows retain existing behavior. | Fresh analyses use pooled noise independently for I, V, LHC and RHC. Two singleton windows yield unavailable uncertainty while still admitting finite spectra. Overlap and out-of-range windows remain invalid configuration requests. Explicit legacy selection retains the historical formula and strict admission. |
 | SALSA `salsa_fits_edges_25_300_v1` | Python `[25:300]` and `[-300:-25]`; 25 stored zeros per edge after decoding. Existing FITS Stokes arithmetic and native row dtype retained. | `salsa_fits_about_zero_nominal_n_minus_1_v1` squares and reduces in input dtype, adds left then right, divides by nominal 549 even for truncated or overlapping slices. Circular input must be finite throughout before masking. | Native analysis defaults to pooled Float64 and actual counts. Admitted widths 51–599 have no canonical estimate because the regions overlap. The original `FitsSpectrum` and `FitsCube` compatibility constructors default to their historical formula and accept explicit pooled selection. Native loading, including the bounded process decoder, accepts explicit legacy selection. |
-| SSDDR `ssddr_reduction_edges_20_400_min_1024_v1` | Python `[20:400]` and `[-400:-20]` on the supplied working row, retaining upstream masks, available from 1,024 channels. | `ssddr_edge_about_zero_n_v1` uses native square/reduction on each slice and denominator 760. Below 1,024 it returns −1. Historical peak SNR is peak divided by positive RMS, with NaN for nonpositive noise and zero for empty input. | Reduction edge noise pools within those windows. The scan stack defaults to canonical peak SNR and offers legacy display. Positive noise remains required to produce SNR for a nonempty stack. Availability starts at the same width. |
-| SSDDR fit and contribution residual RMS | Entire supplied residual, generally unfolded for fit preview; existing preprocessing determines samples and masks. | `ssddr_residual_about_zero_n_v1` is ordered `sqrt(sum(x²)/N)`. It includes offsets and other residual structure about a meaningful zero. | Retained as a baseline-quality metric. Programmatic contribution, stack and finished products expose pooled edge noise separately. Existing fit and contribution RMS interfaces retain the historical residual meaning. |
+| SSDDR `ssddr_reduction_edges_20_400_min_1024_v1` | Python `[20:400]` and `[-400:-20]` on the supplied working row, retaining upstream masks, available from 1,024 channels. | `ssddr_edge_about_zero_n_v1` uses native square/reduction on each slice and denominator 760. Below 1,024 it returns −1. Historical peak SNR is peak divided by positive RMS, with NaN for nonpositive noise and zero for empty input. | The maintainer correction restores historical edge RMS and SNR for individual contributions and the running scan-review stack. Final reduced spectra pool within those same windows. Positive noise remains required for SNR on a nonempty row. Availability starts at the same width. |
+| SSDDR fit and contribution residual RMS | Entire supplied residual, generally unfolded for fit preview; existing preprocessing determines samples and masks. | `ssddr_residual_about_zero_n_v1` is ordered `sqrt(sum(x²)/N)`. It includes offsets and other residual structure about a meaningful zero. | Retained as a baseline-quality metric. Programmatic scan and stack RMS/SNR default to historical diagnostics. Explicit pooled scan or stack comparison properties remain available. Final noise and SNR default to the pooled contract, with explicit legacy fields. |
 | Online Desktop-compatible adapter | Same Desktop selection formula on SALSA-decoded samples with its 25-edge mask. Diagnostics, integration errors, AOT and color use each observation's native width. Individual and single-channel file exports use dataset common width. | Historical Online used the Desktop about-zero formula on these different input rows. The live nearest-velocity route and spectrum metadata used SALSA's separate FITS RMS. | The adapter calls the SALSA implementation for both estimators. New datasets use canonical noise in both domains. The historical upload mode restores each original consumer's own estimator and domain. |
 
 The scalar production paths allocate no diagnostic result objects. Python supports arbitrary disjoint regions on array views, and C++ traverses borrowed native Float32 or Float64 rows with deterministic Float64 partial sums. Both shift before computing the local mean and perform a centered second pass, with an exponent-scaling fallback for extreme values. Neither masks extra samples, drops nonfinite samples or subtracts baseline values from the data.
@@ -35,7 +35,7 @@ The scalar production paths allocate no diagnostic result objects. Python suppor
 | AOT and integrated flux | AOT retains equal epoch weights and `sqrt(sum(error²))/N_epochs`. Integrated amplitude retains its own physical trapezoids and the uncertainty remains the channel estimate times the norm of the positive trapezoidal weights. A singleton integral has zero width and uncertainty. |
 | Variability, weighted means, reduced χ² | Existing fractional calibration error, estimator-independent extrema rules, actual VI significance calculation, FI and reduced χ² code are retained. The effective uncertainty is substituted from the active estimate. A zero effective error makes the applicable inverse-variance weight unavailable under the existing rules. Historical invalid-result conventions are preserved. |
 | Weighted GLS, spectral window and FAP | The existing weighted fit, weighted temporal window and Baluev FAP use the supplied uncertainties. With valid amplitudes and times, unweighted mode is independent of the estimate. A zero noise can produce a valid effective weight when the existing fractional calibration term is positive. Unavailable noise or a nonpositive effective weighted error follows the existing admission rules. No epsilon floor was added. |
-| Reduction previews and checkpoint decisions | Fit residual RMS retains its purpose. The UI's stack SNR is display-only, and its cache records the estimator for a retained preview. SSDDR checkpoints store reduction inputs and decisions. Their decisions, baselines, samples, calibrations, model identity and existing replay format retain their prior meaning. |
+| Reduction previews and checkpoint decisions | Fit residual RMS retains its purpose. The UI's running-stack SNR is display-only and fixed to the historical estimator. Final polarization review displays pooled noise for the current uncalibrated or calibrated row. SSDDR checkpoints store reduction inputs and decisions. Their decisions, baselines, samples, calibrations, model identity and existing replay format retain their prior meaning. |
 | Automatic thresholds and ONNX | The SSDDR model-driven acceptance path uses temperature, span and the existing model/continuum rules. The interactive automatic threshold uses the original scan amplitude sum for its current BBC. Its feature transformation uses the existing median/percentile normalization and clipping, with the original input dtype and ONNX assets. It does not consume preview SNR. The migration does not recalibrate thresholds or alter model inputs or dispatch. |
 | Saved sessions | Desktop history now records the estimator and any explicitly configured bounds. Entries without an estimator restore the historical Desktop contract. The native session and dataset controls share this configuration, as do the headless selector and restored batch operations. Online revisions select their estimator at admission. |
 | Export provenance | Desktop records canonical IDs and actual windows in fixed-width comments and the existing periodogram/window/fold preambles. CLI captures the estimator and windows in the batch log. SALSA attaches the estimator and policy to observation and curve-backed time-series metadata. Online exposes both IDs and the width reference in API packets and download headers. Flat Desktop CSV headings and Online download structures retain their established layouts. |
@@ -102,7 +102,7 @@ SALSA's 120-real-FITS ingestion pilot measured 145.3 → 135.7 ms median. The sc
 | Repository | Verification and scope |
 | --- | --- |
 | NCU-SALSA | Full suite with SSDDR source available to FITS writer tests reported 507 passed, 41 skipped, 2 expected failures and three baseline barycentric failures. The same three IERS/Shapiro or exact-equality cases failed on clean starting source. The targeted updated suite reported 144 passed, including the new short-FITS case, scientific byte fixtures and SSDDR migration references. [Full suite](../../ncu-salsa-rt4/build/e4-1/final-tests.log) · [Targeted checks](../../ncu-salsa-rt4/build/e4-1/new-checks.log). |
-| SSDDR Desktop | 423 passed, one skipped, with exact SALSA development source. Coverage includes real manual and automatic scripts, serialization, checkpoint and review workflows, both offscreen themes and existing model-equivalence tests. A focused check switched between canonical and historical SNR on the same live stack without mutating decisions. [Selector checks](../../simpleSingleDishDataReductor/build/e4-1/selector-tests.log) · [Suite](../../simpleSingleDishDataReductor/build/e4-1/verified-tests.log). |
+| SSDDR Desktop | 423 passed, one skipped, with exact SALSA development source. Coverage includes real manual and automatic scripts, serialization, checkpoint and review workflows, both offscreen themes and existing model-equivalence tests. The initial migration included a focused selector check. The maintainer correction below supersedes that selector. [Selector checks](../../simpleSingleDishDataReductor/build/e4-1/selector-tests.log) · [Suite](../../simpleSingleDishDataReductor/build/e4-1/verified-tests.log). |
 | RT4SV++ Online | 60 pytest tests passed, including actual API routes, empty or zero uncertainty, format preservation and six historical download cases. Both Node suites passed. Firefox could not bind a loopback socket within the authorized sandbox. [API and exports](../../rt4-simple-fits-viewer/build/e4-1/final-tests.log) · [Node](../../rt4-simple-fits-viewer/build/e4-1/node-tests.log) · [Browser blocker](../../rt4-simple-fits-viewer/build/e4-1/browser-smoke.log). |
 | RT4SV++ Desktop | Linux Qt6 release build and application/CLI smoke at version 2.20. Passed the parser, scientific and FITS/AVR lifecycle suites, 26 shared references, update checks, software renderer and exact native raster/statistics tests. All 66 Qt entries passed with the native-velocity fixtures supplied. The noise/session/cache checks and both Qt themes passed at 125%, 150% and 175%, with screenshots of the modified diagnostic panel. [Light 125%](../build/es-ist-gut-e4-1/screens-1.25/noise-popup-light.png) · [Dark 150%](../build/es-ist-gut-e4-1/screens-1.5/noise-popup-dark.png). Independent native velocity and all 18 time-series reference cases passed. [Packaging suite](../build/es-ist-gut-e4-1/packaging-suite-final.log) · [Qt suite](../build/es-ist-gut-e4-1/session-tests-final.log) · [Native velocity](../build/es-ist-gut-e4-1/velocity.log) · [Time series](../build/es-ist-gut-e4-1/time-series.log). |
 
@@ -117,8 +117,64 @@ The Python consumers were exercised by placing the exact SALSA development sourc
 | Repository | Changes |
 | --- | --- |
 | NCU-SALSA | Added `ncu_salsa_rt4/noise.py`, canonical documentation and shared mathematical fixtures. Updated FITS and process ingestion, native and adapter records, spectral and time-series provenance, reduction and product diagnostics, relevant tests and maintainer guidance. |
-| SSDDR Desktop | Updated scan preview and workspace state, the compact estimator selector and SALSA SNR delegation. Documented development source resolution and preserved checkpoint/automation contracts in README and AGENTS. |
+| SSDDR Desktop | Updated scan preview and workspace state and delegated scan and final diagnostics to SALSA. Removed the scan-stack estimator selector after the maintainer correction. Documented development source resolution and preserved checkpoint/automation contracts in README and AGENTS. |
 | RT4SV++ Online | Updated admission, immutable revision cache and the upload selector. Migrated service, diagnostics and export routes to SALSA and added API and download provenance. Updated metadata and plot labels, API regressions, README and AGENTS. |
 | RT4SV++ Desktop | Added the C++ noise kernel and fixtures. Updated dataset loading/edit refresh, CLI/session configuration, compact Qt controls and diagnostics, export provenance, scientific regression tests and qmake packaging. Updated the roadmap and AGENTS. |
 
 Generated Desktop verification is under `build/es-ist-gut-e4-1/`. The other repositories use their local ignored `build/e4-1/` trees. E.0–E.4 reference artifacts, branches and release state were preserved.
+
+## Maintainer correction · scan and final stages
+
+The correction started with SALSA `main` at `6176ff9`, SSDDR
+`unified-noise-estimation` at `86f2cdd`, Desktop `es-ist-gut` at
+`7f2a9bc` and Online `unified-noise-estimation` at `7401a7d` with its
+existing E.4.1 working-tree changes. Those branches, revisions and Online
+changes were preserved. A local SALSA manifest version edit was also preserved.
+SSDDR's existing SALSA pin was kept for maintainer release review.
+Verification uses the corrected SALSA source on `PYTHONPATH`.
+
+| Scientific stage | Correction |
+| --- | --- |
+| Individual scan and contribution | SALSA owns historical whole-residual RMS and historical peak SNR. Folded and unfolded rows keep their original interpretation, sample masks, arithmetic order and nonfinite behavior. |
+| Running stack during scan review | SALSA owns historical peak/edge-RMS SNR on the stack mean. SSDDR uses this fixed default and the scan review selector is removed. |
+| Final reduced spectrum | SALSA's explicit final APIs, `FinalReduction` and `ProductPolarization` default to pooled standard deviation. Final SSDDR review reports it in the current amplitude units. Historical final RMS and SNR are available as `.legacy_rms` and `.legacy_snr`. |
+| Reduced FITS viewers | Desktop and Online keep the accepted E.4.1 defaults, legacy modes and native region policies. No viewer code changed for this correction. |
+
+The historical SNR fixture was captured with the pre-E.4.1 SALSA source at
+`f68ea4c5e3d05420b35ca39b388b2f452aa71cfb` using the SHA-256-identified
+frozen S.6A frequency-switch, on-off and short contributions and stacks.
+Its hexadecimal outputs and the existing residual RMS values compare exactly.
+Frozen final polarization rows are checked independently by pooling
+extended-precision regional sample variances, alongside the original legacy
+RMS/SNR and FITS serialization checks. [Historical SNR fixture](../../ncu-salsa-rt4/tests/reference/ssddr/scan-snr-pre-e4.json) · [Canonical stage contract](../../ncu-salsa-rt4/docs/noise-estimation.md).
+
+Correction verification passed 188 SALSA tests with two skips, including the
+historical and independent final-noise references, frozen FITS serialization,
+native FITS loading and scientific streaming. The full SSDDR suite passed
+423 tests with one skip, including real frequency-switch and on-off manual and
+automatic reductions, model and decision checks, calibration, review and
+serialization. Both SSDDR themes passed the scan and final diagnostics checks
+at 150% scaling. Online passed 60 API and export tests against the corrected
+SALSA source. Desktop remained at version 2.20 and passed its 26 shared
+pooled-noise references. [SALSA](../../ncu-salsa-rt4/build/e4-1-scan-correction/reduced-reader.log) · [SSDDR](../../simpleSingleDishDataReductor/build/e4-1-scan-correction/suite-final.log) · [SSDDR at 150%](../../simpleSingleDishDataReductor/build/e4-1-scan-correction/fractional.log) · [Online](../../rt4-simple-fits-viewer/build/e4-1-scan-correction/suite.log).
+
+### Fixed reduction RMS
+
+Algorithmic RMS used around polynomial baseline processing or as a scale
+factor retains the caller's samples and masks, including any central window,
+and the exact about-zero evaluation `sqrt((1.0 / N) * sequential_sum(x²))`.
+Sample dtype, accumulation order, zero and nonfinite behavior, and placement
+in the reduction sequence are part of the contract. The audited checkouts
+expose the historical RMS kernel and caller-supplied window semantics. No
+separate RMS-based central-window scaling routine was found in the checked-in
+SALSA or SSDDR workflows.
+
+The executable definitions of the fit mask, polynomial fit, scan residual,
+fit RMS, fold and final baseline processing match pre-E.4.1 SALSA
+`f68ea4c`. New Float32 and Float64 reference checks preserve the result bits
+on forward and reversed slices. The SALSA scientific suite passed 144 tests.
+The SSDDR scan replay matched 1,342 arrays exactly across four real cases.
+The five final replays matched the frozen science and FITS payloads with the
+existing producer-version and solar-LSR header allowances. The verifier
+uses the explicit legacy final RMS/SNR fields for the historical comparisons.
+[Operational RMS contract](../../ncu-salsa-rt4/docs/noise-estimation.md#fixed-rms-operations-in-reduction) · [SALSA](../../ncu-salsa-rt4/build/e4-1-reduction-rms/scientific.log) · [Scan replay](../../simpleSingleDishDataReductor/build/e4-1-reduction-rms/scan-replay.log) · [Final FITS replay](../../simpleSingleDishDataReductor/build/e4-1-reduction-rms/final-replay.log).

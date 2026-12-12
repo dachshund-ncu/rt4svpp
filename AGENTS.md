@@ -2232,3 +2232,6 @@ provide explicit reproduction. Changing the estimator or windows refreshes the
 noise revision and dependent uncertainty cache. Existing collected curves are
 immutable snapshots and retain their captured estimator and windows. Version
 `2.20` and earlier artifacts are preserved.
+
+The E.4.1 scan-stage correction applies to SALSA and SSDDR reduction. RT4SV++
+analyzes reduced products and keeps pooled noise as its default.
