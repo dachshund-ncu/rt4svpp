@@ -94,8 +94,8 @@ Automatically check for updates** to turn this off, or **Advanced → Check for
 updates…** to check on demand. Manual checks report the outcome. Startup checks
 only notify you when a newer stable release is available.
 
-The notification shows both versions. **Open release page** opens GitHub in
-your default browser. **Skip this release** hides future startup notifications
+The notification lists the installed and available versions. **Open release page** opens GitHub in
+your default browser. **Copy release URL** copies the address for manual use. **Skip this release** hides future startup notifications
 for that version, and you can still find it with a manual check. RT4SV++ leaves
 downloads and installation to you. Headless commands run without update checks.
 
@@ -136,6 +136,21 @@ Opening a recent session reads from disk and prompts before discarding pending
 spectrum edits. A failed opening leaves the active dataset available to resume.
 
 Use **Advanced → Export settings…** to choose fixed-width text (`.txt`) or CSV (`.csv`) with a comma or semicolon delimiter. **Include ISO time** adds a timestamp column to velocity averages, extracted light curves, integrated flux, and dynamic spectrum exports. The application saves these settings. New GUI configurations default to fixed-width text. Headless averaging defaults to historical fixed-width `.dat` files and accepts explicit TXT/CSV export options independently of GUI preferences.
+
+**Automatic export destination** is off by default. Individual exports open a
+Save dialog at the generated path. Variability and **Export all of the above**
+in RMS diagnostics show all three proposed filenames together. Choose a directory,
+edit the filenames and confirm any replacements before saving. Cancelling the
+group leaves existing files intact. If a write fails, the app lists the completed
+files and the destination that failed. **Export all spectra** opens a directory
+and filename-prefix form, and collected light curves retain their batch
+directory chooser.
+
+With **Automatic export destination** enabled, the generated paths are used
+directly. The status bar reports completion for grouped diagnostic exports,
+collected light curves and Time Series Analysis data and PNGs. Plotted Single
+Spectrum exports use the epochs represented in the plot. **Export all spectra**
+uses the complete loaded dataset.
 
 Open **Help → Shortcuts** for keyboard shortcuts or **Help → About** for the application version.
 

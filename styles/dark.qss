@@ -14,6 +14,10 @@ QDialog {
     background-color: #121212;
 }
 
+QTextEdit#updateMessage {
+    background-color: #121212;
+}
+
 QWidget[appSurface="view"],
 QTabBar#viewTabs::tab:selected {
     background-color: rgba(42, 42, 42, 85);

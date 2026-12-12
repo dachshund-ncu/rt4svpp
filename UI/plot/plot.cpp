@@ -425,10 +425,70 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
 void paintSoftware(QPainter&p,const Scene&s,const Viewport&v,Range color,std::size_t scratch,const AxisLayout* layout,double* geometryMs){
     p.fillRect(QRectF(QPointF(),QSizeF(v.logical)),s.background);
     if(s.map){auto image=softwareMap(s,v,color,scratch,geometryMs);if(!v.physicalPlot.isEmpty()&&image.isNull())throw std::bad_alloc();p.drawImage(v.logicalPlot(),image);}
-    else if(s.source){p.save();p.setClipRect(v.logicalPlot());for(const auto&t:s.traces){if(!t.validFor(*s.source))continue;auto&o=s.source->record(t.epoch);p.setPen(QPen(t.color,0,t.style));QPolygonF line;line.reserve(2049);
-      for(std::size_t i=0;i<o.channels.size();++i){auto q=v.pixel(s.camera,{o.velocityKmPerSecond[i],s.source->sample(t.epoch,i,t.pol,s.normalized)});if(!std::isfinite(q.x())||!std::isfinite(q.y())){if(line.size()>1)p.drawPolyline(line);line.clear();continue;}line<<q;if(line.size()==2049){p.drawPolyline(line);auto last=line.back();line.clear();line<<last;}}
-      if(line.size()>1)p.drawPolyline(line);}
-      p.restore();}
+    else if(s.source){
+        p.save();
+        p.setClipRect(v.logicalPlot());
+        for(const auto& trace:s.traces){
+            if(!trace.validFor(*s.source))continue;
+            const auto& observation=s.source->record(trace.epoch);
+            const bool thick=trace.width>1;
+            QPen pen(trace.color,thick?trace.width:0,trace.style);
+            const bool dashed=thick&&trace.style!=Qt::SolidLine;
+            const double period=trace.style==Qt::DashLine?6.:9.;
+            if(thick){
+                pen.setCapStyle(dashed?Qt::FlatCap:Qt::RoundCap);
+                pen.setJoinStyle(Qt::RoundJoin);
+                if(dashed){
+                    const double unit=1./trace.width;
+                    pen.setDashPattern(trace.style==Qt::DashLine?QList<qreal>{4*unit,2*unit}:
+                                                                 QList<qreal>{4*unit,2*unit,unit,2*unit});
+                }
+            }
+            p.setRenderHint(QPainter::Antialiasing,thick);
+            p.setPen(pen);
+            std::size_t first=0,last=observation.channels.size();
+            if(thick){
+                VelocityGrid grid(observation.velocityKmPerSecond);
+                const auto bounds=grid.overlap(s.camera.x.range.lower,s.camera.x.range.upper);
+                if(bounds.first==bounds.second)continue;
+                const auto a=grid.channel(bounds.first),b=grid.channel(bounds.second-1);
+                first=std::min(a,b);
+                last=std::min(last,std::max(a,b)+2);
+                if(first)--first;
+            }
+            QPolygonF line;
+            line.reserve(2049);
+            double phase=0.,nextPhase=0.;
+            auto draw=[&]{
+                if(line.size()<2)return;
+                if(dashed){pen.setDashOffset(phase/trace.width);p.setPen(pen);}
+                p.drawPolyline(line);
+            };
+            for(std::size_t i=first;i<last;++i){
+                const auto point=v.pixel(s.camera,{observation.velocityKmPerSecond[i],s.source->sample(trace.epoch,i,trace.pol,s.normalized)});
+                if(!std::isfinite(point.x())||!std::isfinite(point.y())){
+                    draw();
+                    line.clear();
+                    phase=nextPhase=0.;
+                    continue;
+                }
+                if(dashed&&!line.empty()){
+                    const auto delta=point-line.back();
+                    const double distance=std::hypot(delta.x(),delta.y());
+                    nextPhase=std::isfinite(distance)?std::fmod(nextPhase+distance,period):0.;
+                }
+                line<<point;
+                if(line.size()==2049){
+                    draw();
+                    line.clear();
+                    line<<point;
+                    phase=nextPhase;
+                }
+            }
+            draw();
+        }
+        p.restore();
+    }
     paintAxesAndOverlay(p,s,v,color,layout,scratch);
 }
 } // namespace rt4plot

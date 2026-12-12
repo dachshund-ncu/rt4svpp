@@ -46,6 +46,10 @@ QWidget[appSurface="dialog"] {
     background-color: #F5E9EE;
 }
 
+QTextEdit#updateMessage {
+    background-color: #F5E9EE;
+}
+
 QWidget[appSurface="dialog"] {
     border-color: #D6C4CC;
 }

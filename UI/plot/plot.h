@@ -151,6 +151,7 @@ struct Trace {
     std::size_t epoch; Polarization pol; QColor color;
     Id generation=0,owner=0; // bound by host on first use
     Qt::PenStyle style=Qt::SolidLine;
+    double width=1; // logical pixels above one, with the original hairline fast path at one
     bool validFor(const DatasetView& d)const{return epoch<d.size()&&(!generation||(generation==d.generation()&&owner==d.revisions()->owner));}
 };
 // Immutable analysis snapshots can be adapted without owning a plotted copy.

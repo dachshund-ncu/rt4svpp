@@ -1,3 +1,4 @@
+#include "scientific_stroke.h"
 #include "UI/plot_backend_choice.h"
 #include "export_destination.h"
 #include "single_spec_widget.h"
@@ -141,11 +142,10 @@ void single_spec_widget::styleSpectrum(rt4plot::Series* graph, std::size_t index
     };
     static constexpr std::array styles = {Qt::SolidLine, Qt::DashLine, Qt::DashDotLine};
     QPen pen(QColor::fromRgb((darkMode ? dark : light)[index % light.size()]));
-    // rt4plot::Chart can draw a one-pixel stroke through Qt's fast cosmetic pen path.
-    pen.setWidthF(1.0);
+    pen.setWidthF(scientific_stroke::ordinary);
     pen.setStyle(styles[(index / light.size()) % styles.size()]);
     graph->setPen(pen);
-    pen.setWidthF(2.5);
+    pen.setWidthF(scientific_stroke::selectionMarker);
     graph->selectionPen=pen;
     graph->setSelectable(true);
 }

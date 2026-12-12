@@ -176,8 +176,8 @@ void Chart::rebuildScene(){
     scene_.source=nullptr;scene_.traces.clear();scene_.polylines.clear();scene_.segments.clear();scene_.markers.clear();scene_.text.clear();scene_.legendEntries.clear();scene_.legend=legend->style;
     for(auto* g:graphs_)if(g->visible()&&!g->data()->empty()){
         auto* data=g->data();auto native=g->native();bool gpuLine=false;
-        if(native&&native->trace.validFor(*native->view)&&g->lineStyle()==Series::Connected&&g->pen().widthF()<=1&&(g->pen().style()==Qt::SolidLine||g->pen().style()==Qt::DashLine||g->pen().style()==Qt::DashDotLine)&&(!scene_.source||(scene_.source==native->view&&scene_.normalized==native->normalized))){
-            scene_.source=native->view;scene_.normalized=native->normalized;auto t=native->trace;t.color=g->pen().color();t.style=g->pen().style();scene_.traces.push_back(t);gpuLine=true;
+        if(native&&native->trace.validFor(*native->view)&&g->lineStyle()==Series::Connected&&(g->pen().style()==Qt::SolidLine||g->pen().style()==Qt::DashLine||g->pen().style()==Qt::DashDotLine)&&(!scene_.source||(scene_.source==native->view&&scene_.normalized==native->normalized))){
+            scene_.source=native->view;scene_.normalized=native->normalized;auto t=native->trace;t.color=g->pen().color();t.style=g->pen().style();t.width=std::max(1.,g->pen().widthF());scene_.traces.push_back(t);gpuLine=true;
         }
         Polyline p;p.count=data->size();p.revision=data->revision();p.persistent=data->persistent();p.point=[data=*data](std::size_t i){auto pt=data.at(i);return QPointF(pt.key,pt.value);};
         p.sorted=data->sorted();p.connected=!gpuLine&&g->lineStyle()==Series::Connected;p.color=g->pen().color();p.width=std::max(1.,g->pen().widthF());p.style=g->pen().style();

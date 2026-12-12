@@ -26,6 +26,8 @@
 #include <deque>
 #include <set>
 #include <map>
+#include <tuple>
+#include <cstddef>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -69,7 +71,7 @@ struct Group {
 };
 struct MapInstance {float x0,x1,y0,y1;float slot,grid,first,divisor;};
 struct MapRun {int x0,x1,e,grid;};
-struct LineInstance {float sampleSlot,axisSlot,count,divisor;float shift,scale,pad1,pad2;float r,g,b,a;};
+struct LineInstance {float sampleSlot,axisSlot,count,divisor;float shift,scale,pattern,phaseRow;float r,g,b,a;float width;};
 struct GridRun {int y0,y1,part;};
 struct Mapping {std::vector<MapRun> runs;std::vector<int> columns;std::vector<std::vector<GridRun>> ranges;int grids=0;};
 struct Pending:std::exception{};
@@ -110,26 +112,80 @@ uniform sampler2D samples, axisData, dashPhases;
 layout(location=0) in vec4 address;
 layout(location=1) in vec4 transform;
 layout(location=2) in vec4 ink;
+layout(location=3) in float width;
 uniform float yLower,ySpan;
 uniform vec2 logicalSize;
 flat out vec4 lineColor;
 flat out int pattern;
 noperspective out float dashCoord;
+flat out float strokeWidth;
+flat out int validSegment;
 void main(){
   int a=gl_VertexID/2, b=a+1, i=a+(gl_VertexID&1);
-  lineColor=ink;pattern=int(transform.z);dashCoord=0.0;
+  lineColor=ink;pattern=int(transform.z);dashCoord=0.0;strokeWidth=width;validSegment=0;
   if(b>=int(address.z)){gl_Position=vec4(2,2,0,1);return;}
   float va=texelFetch(samples,ivec2(a,int(address.x)),0).r/address.w;
   float vb=texelFetch(samples,ivec2(b,int(address.x)),0).r/address.w;
   if(isnan(va)||isnan(vb)||isinf(va)||isinf(vb)){gl_Position=vec4(2,2,0,1);return;}
   float xa=transform.x+transform.y*texelFetch(axisData,ivec2(a,int(address.y)),0).r;
   float xb=transform.x+transform.y*texelFetch(axisData,ivec2(b,int(address.y)),0).r;
+  validSegment=1;
   if(pattern!=0){
     dashCoord=texelFetch(dashPhases,ivec2(a,int(transform.w)),0).r;
     if(i==b)dashCoord+=length(vec2((xb-xa)*logicalSize.x,(vb-va)/ySpan*logicalSize.y));
   }
   float x=i==a?xa:xb,y=i==a?va:vb;
   gl_Position=vec4(2*x-1,2*(y-yLower)/ySpan-1,0,1);
+})GLSL";
+// Expand only rasterized native segments. No persistent triangle mesh, and
+// the same resident sample, axis and dash textures feed both width paths.
+const char* strokeGeom=R"GLSL(#version 330 core
+layout(lines) in;
+layout(triangle_strip,max_vertices=4) out;
+uniform vec2 physicalSize;
+uniform float dpr;
+flat in vec4 lineColor[];
+flat in int pattern[],validSegment[];
+noperspective in float dashCoord[];
+flat in float strokeWidth[];
+flat out vec4 strokeColor;
+flat out int strokePattern;
+flat out float segmentLength, radius;
+noperspective out vec2 local;
+noperspective out float phase;
+void main() {
+    if(validSegment[0]==0)return;
+    vec2 a=gl_in[0].gl_Position.xy, b=gl_in[1].gl_Position.xy;
+    vec2 delta=(b-a)*physicalSize*0.5;
+    float lengthPx=length(delta);
+    vec2 direction=lengthPx>0.0?delta/lengthPx:vec2(1.0,0.0);
+    vec2 normal=vec2(-direction.y,direction.x);
+    float halfWidth=0.5*strokeWidth[0]*dpr, extent=halfWidth+0.5;
+    for(int vertex=0;vertex<4;++vertex){
+        bool end=vertex>=2;
+        float side=(vertex%2==0?-1.0:1.0)*extent;
+        float along=end?extent:-extent;
+        local=vec2((end?lengthPx:0.0)+along,side);
+        phase=dashCoord[end?1:0]+along/dpr;
+        strokeColor=lineColor[0];strokePattern=pattern[0];segmentLength=lengthPx;radius=halfWidth;
+        gl_Position=vec4((end?b:a)+2.0*(direction*along+normal*side)/physicalSize,0.0,1.0);
+        EmitVertex();
+    }
+    EndPrimitive();
+})GLSL";
+const char* strokeFrag=R"GLSL(#version 330 core
+flat in vec4 strokeColor;
+flat in int strokePattern;
+flat in float segmentLength,radius;
+noperspective in vec2 local;
+noperspective in float phase;
+out vec4 color;
+void main() {
+    if(strokePattern==1&&mod(phase,6.0)>=4.0)discard;
+    if(strokePattern==2){float p=mod(phase,9.0);if((p>=4.0&&p<6.0)||p>=7.0)discard;}
+    float outside=max(max(-local.x,local.x-segmentLength),0.0);
+    float coverage=clamp(radius+0.5-length(vec2(outside,local.y)),0.0,1.0);
+    color=vec4(strokeColor.rgb,strokeColor.a*coverage);
 })GLSL";
 const char* lineFrag=R"GLSL(#version 330 core
 flat in vec4 lineColor;
@@ -586,7 +642,7 @@ class GLCanvas final:public QOpenGLWidget{
     RenderHost& h_;
     GL* gl_=nullptr;QOpenGLContextGroup* group_=nullptr;
     GLuint vao_=0,instance_=0,mapping_=0,palette_=0,dashPhase_=0,activeQuery_=0;
-    std::unique_ptr<QOpenGLShaderProgram> map_,line_;
+    std::unique_ptr<QOpenGLShaderProgram> map_,line_,stroke_;
     bool attached_=false,ready_=false;
     struct Query {std::array<GLuint,2> names{};int count=0;Id frame=0,epoch=0;};
     Query frameQueries_;bool queryIncomplete_=false;
@@ -618,20 +674,22 @@ class GLCanvas final:public QOpenGLWidget{
         disconnect(destroyConnection_);makeCurrent();
         if(gl_&&context()&&QOpenGLContext::currentContext()==context()&&context()->isValid()){
             for(auto q:queries_)gl_->glDeleteQueries(q.count,q.names.data());
-            map_.reset();line_.reset();primitive_.reset();
+            map_.reset();line_.reset();stroke_.reset();primitive_.reset();
             for(auto& b:primitiveBuffers_)if(b.name)gl_->glDeleteBuffers(1,&b.name);
             if(vao_)gl_->glDeleteVertexArrays(1,&vao_);
             if(instance_)gl_->glDeleteBuffers(1,&instance_);
             GLuint t[]={mapping_,palette_,dashPhase_};gl_->glDeleteTextures(3,t);
             if(attached_)cache().detach(*gl_,group_);
             doneCurrent();
-        }else{if(attached_)cache().abandon(group_);map_.reset();line_.reset();}
+        }else{if(attached_)cache().abandon(group_);map_.reset();line_.reset();stroke_.reset();}
         primitiveBuffers_.clear();overlayKey_.reset();primitiveBytes_=0;primitive_.reset();cache().releaseSurface(state().id);surface_={};pendingRaster_={};queries_.clear();vao_=instance_=mapping_=palette_=dashPhase_=0;dashKey_.reset();dashTextureRows_=0;mappingSize_={};mapGeometry_={};geometryKey_={};geometryRangeBytes_=0;mappingTextureValid_=false;paletteIndex_=-1;group_=nullptr;attached_=ready_=false;gl_=nullptr;
     }
     void fail(QString reason){state().caps.reason=reason;if(!state().caps.version.isEmpty())cache().lastGpu=state().caps;ready_=false;QPointer<GLCanvas> self(this);QTimer::singleShot(0,&h_,[self,reason]{if(self&&self->h_.canvas()==self)self->h_.forceSoftware(reason);});}
-    bool program(std::unique_ptr<QOpenGLShaderProgram>&p,const char*v,const char*f){
+    bool program(std::unique_ptr<QOpenGLShaderProgram>&p,const char*v,const char*f,const char* geometry=nullptr){
         p=std::make_unique<QOpenGLShaderProgram>();
-        return p->addShaderFromSourceCode(QOpenGLShader::Vertex,h_.forceShaderFailure?"invalid shader":v)&&p->addShaderFromSourceCode(QOpenGLShader::Fragment,f)&&p->link();
+        return p->addShaderFromSourceCode(QOpenGLShader::Vertex,h_.forceShaderFailure?"invalid shader":v)&&
+            (!geometry||p->addShaderFromSourceCode(QOpenGLShader::Geometry,geometry))&&
+            p->addShaderFromSourceCode(QOpenGLShader::Fragment,f)&&p->link();
     }
     void bindTexture(GLenum unit,GLuint name){gl_->glActiveTexture(unit);gl_->glBindTexture(GL_TEXTURE_2D,name);}
     void checkError(const char* label){if(gl_->glGetError()!=GL_NO_ERROR)throw Unavailable(label);}
@@ -1051,7 +1109,7 @@ class GLCanvas final:public QOpenGLWidget{
         if(s.camera.x.logarithmic||s.camera.y.logarithmic)throw Unavailable("Log coordinate lines use exact software");
         const auto&d=*s.source;auto xr=s.camera.x.range,yr=s.camera.y.range;
         if(!usableFloat(yr.lower)||!usableFloat(yr.span()))throw Unavailable("Line amplitude precision requires software");
-        std::map<std::pair<GLuint,GLuint>,std::vector<LineInstance>> draws;
+        std::map<std::tuple<bool,GLuint,GLuint>,std::vector<LineInstance>> draws;
         std::size_t count=0,phaseCount=0;
         DashKey signature{xr,yr,v.logicalPlot().size().toSize(),d.displayRevision(),s.normalized,{}};
         auto pattern=[](Qt::PenStyle style){return style==Qt::DashLine?1:style==Qt::DashDotLine?2:0;};
@@ -1131,21 +1189,45 @@ class GLCanvas final:public QOpenGLWidget{
                     }
                     ++phaseRow;
                 }
-                draws[{row.texture,axis.texture}].push_back({float(row.slot),float(axis.slot),float(n),float(divisor),float(shift),float(scale),float(style),float(dashRow),float(t.color.redF()),float(t.color.greenF()),float(t.color.blueF()),float(t.color.alphaF())});
+                draws[{t.width>1,row.texture,axis.texture}].push_back({float(row.slot),float(axis.slot),float(n),float(divisor),float(shift),float(scale),float(style),float(dashRow),float(t.color.redF()),float(t.color.greenF()),float(t.color.blueF()),float(t.color.alphaF()),float(t.width)});
             }
         }
         if(newPhase){uploadPhase();dashKey_=std::move(signature);}
-        line_->bind();line_->setUniformValue("samples",0);line_->setUniformValue("axisData",1);line_->setUniformValue("dashPhases",2);
-        line_->setUniformValue("logicalSize",QVector2D(v.logicalPlot().width(),v.logicalPlot().height()));
-        line_->setUniformValue("yLower",float(yr.lower));line_->setUniformValue("ySpan",float(yr.span()));
+        auto setup=[&](QOpenGLShaderProgram& shader){
+            shader.bind();shader.setUniformValue("samples",0);shader.setUniformValue("axisData",1);shader.setUniformValue("dashPhases",2);
+            shader.setUniformValue("logicalSize",QVector2D(v.logicalPlot().width(),v.logicalPlot().height()));
+            shader.setUniformValue("yLower",float(yr.lower));shader.setUniformValue("ySpan",float(yr.span()));
+        };
+        if(!draws.empty()&&std::get<0>(draws.rbegin()->first)&&!stroke_&&
+           !program(stroke_,lineVert,strokeFrag,strokeGeom)){
+            stroke_.reset();
+            throw Unavailable("Native stroke shader failed");
+        }
         bindTexture(GL_TEXTURE2,dashPhase_);gl_->glBindVertexArray(vao_);
         gl_->glBindBuffer(GL_ARRAY_BUFFER,instance_);
         for(int attr=0;attr<3;++attr){gl_->glEnableVertexAttribArray(attr);gl_->glVertexAttribPointer(attr,4,GL_FLOAT,GL_FALSE,sizeof(LineInstance),reinterpret_cast<void*>(std::size_t(attr)*4*sizeof(float)));gl_->glVertexAttribDivisor(attr,1);}
-        beginTimer();for(auto&[pair,items]:draws){bindTexture(GL_TEXTURE0,pair.first);bindTexture(GL_TEXTURE1,pair.second);
+        gl_->glEnableVertexAttribArray(3);
+        gl_->glVertexAttribPointer(3,1,GL_FLOAT,GL_FALSE,sizeof(LineInstance),reinterpret_cast<void*>(offsetof(LineInstance,width)));
+        gl_->glVertexAttribDivisor(3,1);
+        setup(*line_);
+        bool thickActive=false;
+        beginTimer();for(auto&[route,items]:draws){
+            const auto [thick,samples,axes]=route;
+            if(thick&&!thickActive){
+                setup(*stroke_);
+                stroke_->setUniformValue("physicalSize",QVector2D(v.physicalPlot.width(),v.physicalPlot.height()));
+                stroke_->setUniformValue("dpr",float(v.dpr));
+                gl_->glEnable(GL_BLEND);
+                gl_->glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+                thickActive=true;
+            }
+            bindTexture(GL_TEXTURE0,samples);bindTexture(GL_TEXTURE1,axes);
             auto bytes=items.size()*sizeof(LineInstance);gl_->glBufferData(GL_ARRAY_BUFFER,bytes,items.data(),GL_STREAM_DRAW);cache().stats.otherBytes+=bytes;
             gl_->glDrawArraysInstanced(GL_LINES,0,chunk*2,int(items.size()));}
-        for(int attr=0;attr<3;++attr)gl_->glDisableVertexAttribArray(attr);
-        line_->release();checkError("Native line draw failed");
+        for(int attr=0;attr<4;++attr)gl_->glDisableVertexAttribArray(attr);
+        if(thickActive){gl_->glDisable(GL_BLEND);stroke_->release();}
+        else line_->release();
+        checkError("Native line draw failed");
     }
 public:
     explicit GLCanvas(RenderHost&h):QOpenGLWidget(&h),h_(h){setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);QSurfaceFormat f=QSurfaceFormat::defaultFormat();f.setRenderableType(QSurfaceFormat::OpenGL);f.setVersion(3,3);f.setProfile(QSurfaceFormat::CoreProfile);f.setSamples(0);setFormat(f);}

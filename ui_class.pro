@@ -96,6 +96,7 @@ HEADERS += \
     UI/export_destination.h \
     UI/rms_sec_widget.h \
     UI/rms_selector.h \
+    UI/scientific_stroke.h \
     UI/contentviewer.h \
     interface/cli.h \
     interface/cli_runner.h \
@@ -133,6 +134,7 @@ unix:!macx {
 CONFIG += c++17
 CONFIG += release
 CONFIG -= debug
+contains(CONFIG, scientific_stroke_prototype): DEFINES += RT4SVPP_SCIENTIFIC_STROKE_PROTOTYPE
 QMAKE_CXXFLAGS_RELEASE += -O3
 unix:!macx {
     # Preserve explicit Qt module linkage for cross-platform package audits.

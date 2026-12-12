@@ -2,6 +2,7 @@
 // Standalone G.1 renderer verification and hardware benchmark. No production
 // widgets, settings, or on-disk synthetic FITS files are needed.
 #include "UI/plot/renderer.h"
+#include "UI/plot/chart.h"
 #include "data/velocity_grid.h"
 #include <QApplication>
 #include <QCommandLineParser>
@@ -145,6 +146,115 @@ void saveCsv(const QString&path,const QJsonArray&frames){
     QSaveFile f(path);require(f.open(QIODevice::WriteOnly),"Cannot open CSV");
     const QStringList columns={"id","scenario","gpu","usable","first_usable_ms","reason","stats_ms","stats_hits","stats_misses","stats_invalidated","stats_block_hits","stats_blocks_built","stats_blocks_invalidated","stats_scanned_cells","stats_retries","stats_workers","stats_cache_bytes","stats_scratch_bytes","stats_lookup_ms","stats_invalidation_ms","layout_ms","upload_ms","cpu_ms","gpu_ms","changed_ms","swap_ms","lookup_ms","sample_uploads","sample_bytes","axis_bytes","other_bytes","hits","misses","evictions","cache_bytes","surface_bytes","framebuffer_bytes","geometry_bytes","overlay_bytes","software_raster_bytes","rss_bytes","peak_rss_bytes"};
     QTextStream out(&f);out<<columns.join(',')<<'\n';for(auto v:frames){auto o=v.toObject();QStringList row;for(auto key:columns){auto value=o[key];QString x=value.isString()?value.toString():value.isBool()?QString::number(value.toBool()):QString::number(value.toDouble(),'g',16);x.replace("\"","");row<<("\""+x+"\"");}out<<row.join(',')<<'\n';}out.flush();require(f.commit(),"Cannot write CSV");
+}
+QJsonObject strokeBenchmark(const QCommandLineParser& args, BackendChoice backend)
+{
+    const int observations = args.value("observations").toInt();
+    const int channels = args.value("channels").toInt();
+    const int repetitions = args.value("frames").toInt();
+    require(observations > 0 && channels >= 128 && repetitions > 0, "Invalid stroke workload");
+    const auto estimate = qint64(observations) * channels * 24;
+    require(availableMemory() < 0 || availableMemory() > estimate + qint64(768 * MiB), "Insufficient measured memory for stroke workload");
+    auto data = synthetic(observations, channels, args.isSet("heterogeneous"), 726141, 1, true);
+    DatasetView view;
+    view.publish(data);
+    std::vector<std::size_t> epochs;
+    for (std::size_t i = 0; i < data.size() && epochs.size() < 48; ++i) {
+        const auto epoch = (i + data.size() / 2) % data.size();
+        if (view.channelAt(epoch, 1.) >= 0) epochs.push_back(epoch);
+    }
+    require(epochs.size() >= 2, "Stroke workload needs two covered epochs");
+    QJsonArray cases;
+    const QStringList routes = args.value("stroke-workload").split(',');
+    for (const auto& route : routes) {
+        require(route == "thin" || route == "native" || route == "generic", "Unknown stroke route");
+        for (const int count : {2, int(epochs.size())}) {
+            ResourceManager resources;
+            resources.setDetailedProfiling(true);
+            Chart chart(nullptr, &resources, nullptr, backend);
+            chart.setWindowTitle("RT4SV++ stroke benchmark");
+            chart.resize(1050, 620);
+            const Range homeX(-38., 38.);
+            chart.xAxis->setRange(homeX);
+            chart.yAxis->setRange(-.4, 8.5);
+            auto setPolarization = [&](Polarization pol) {
+                for (int i = 0; i < count; ++i) {
+                    auto* series = chart.graph(i);
+                    const auto epoch = epochs[i];
+                    if (route == "generic") {
+                        const auto& row = view.record(epoch);
+                        series->setStableSource(row.channels.size(), [&,epoch,pol](std::size_t channel) {
+                            return Point{view.record(epoch).velocityKmPerSecond[channel], view.sample(epoch,channel,pol,false)};
+                        }, row.velocityKmPerSecond.front() < row.velocityKmPerSecond.back());
+                    } else series->setNative(view, epoch, pol);
+                }
+            };
+            const std::array<QColor,4> colors{QColor("#73BDF3"), QColor("#FAC070"), QColor("#67D69C"), QColor("#F45B97")};
+            for (int i = 0; i < count; ++i) {
+                auto* series = chart.addGraph();
+                series->setPen(QPen(colors[i % colors.size()], route == "thin" ? 1. : (i == 0 ? 2.5 : 1.5),
+                                     i % 3 == 0 ? Qt::SolidLine : i % 3 == 1 ? Qt::DashLine : Qt::DashDotLine));
+                series->setLineStyle(Series::Connected);
+            }
+            setPolarization(StokesI);
+            chart.graph(0)->setSelection(SelectedPoint{16});
+            QJsonArray frames;
+            auto* host = chart.host();
+            std::map<Id,double> gpuTimes;
+            auto collectGpuTime = [&] {
+                const auto timing = host->diagnostics().gpuTiming;
+                if (timing.ms >= 0) gpuTimes[timing.frame] = timing.ms;
+            };
+            auto measure = [&](const QString& name, const std::function<void()>& action) {
+                const auto before = resources.counters();
+                const auto frame = waitAction(*host, action);
+                require(frame.usable, "Stroke frame unusable");
+                if (args.isSet("require-gpu") && !frame.gpu)
+                    throw std::runtime_error(("Stroke draw fell back: " + frame.reason).toStdString());
+                require(chart.scene().traces.size() == (route == "generic" ? 0u : std::size_t(count)),
+                        "Unexpected native stroke route");
+                auto row = frameJson(frame, before, resources.counters(), name, -1, 0);
+                row["pss_bytes"] = statusValue("/proc/self/smaps_rollup", "Pss");
+                frames.append(row);
+                collectGpuTime();
+            };
+            measure("activation", [&] { chart.show(); chart.replot(); });
+            for (int i = 0; i < repetitions; ++i) {
+                measure("warm", [&] { host->requestFrame(); });
+                measure("zoom", [&] { chart.xAxis->setRange(-16. + i*.01, 16. - i*.01); chart.replot(); });
+                measure("pan", [&] { chart.xAxis->moveRange(i%2 ? -.4 : .4); chart.replot(); });
+                measure("polarization", [&] { setPolarization(i%2 ? StokesI : StokesV); chart.replot(); });
+                chart.xAxis->setRange(homeX);
+                measure("return", [&] { chart.replot(); });
+            }
+            if (backend != BackendChoice::Software) {
+                for (int i = 0; i < 3; ++i) {
+                    waitFrame(*host);
+                    collectGpuTime();
+                }
+                for (int i = 0; i < frames.size(); ++i) {
+                    auto row = frames[i].toObject();
+                    const auto timing = gpuTimes.find(Id(row["id"].toInteger()));
+                    if (timing != gpuTimes.end()) {
+                        row["gpu_ms"] = timing->second;
+                        frames[i] = row;
+                    }
+                }
+            }
+            const auto directory = args.value("capture");
+            const auto capture = directory.isEmpty() ? QString{} : directory + "-" + route + "-" + QString::number(count);
+            if (!capture.isEmpty()) require(host->capture().save(capture + "-screen.png"), "Stroke screen capture failed");
+            QElapsedTimer png;
+            png.start();
+            const auto image = args.isSet("stroke-no-png") ? QImage{} : chart.renderImage(chart.size(), 2.);
+            if (!capture.isEmpty() && !image.isNull()) require(image.save(capture + "-export.png"), "Stroke PNG capture failed");
+            cases.append(QJsonObject{{"route", route}, {"overlay_count", count}, {"frames", frames},
+                {"png_render_ms", image.isNull() ? -1. : ms(png)}, {"viewport", viewportJson(host->viewport())},
+                {"capabilities", caps(host->capabilities())}, {"resources", counters(resources.counters())}});
+        }
+    }
+    return {{"status", "completed"}, {"observations", observations}, {"channels", channels},
+            {"heterogeneous", args.isSet("heterogeneous")}, {"platform", QApplication::platformName()}, {"cases", cases}};
 }
 QString digest(const spectral_container&data){
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -422,11 +532,14 @@ int main(int argc,char**argv){
     option("seed","N","Deterministic data seed","20261209");option("traces","N","Number of simultaneous native spectra","128");option("vsync","mode","on or off","on");
     option("fits","path","Actual FITS observation/list path (repeatable)","");option("output","path","JSON output path (stdout default)","");option("csv","path","Per-frame CSV output","");option("capture","path","Explicit post-timing PNG capture (verification only)","");args.addOption(QCommandLineOption("heterogeneous","Native ragged grids (1024,2048,8192,16384,22000)"));
     for(auto name:{"render-only","no-axes","share-contexts","require-gpu","self-test","demo"})args.addOption(QCommandLineOption(name,name));
+    option("stroke-workload","routes","Paired spectrum overlays using thin, native or generic routes (comma-separated)","");
+    args.addOption(QCommandLineOption("stroke-no-png","Skip high-DPI PNG rendering in the stroke workload"));
     args.process(app);
     try{
         QString b=args.value("backend");require(b=="auto"||b=="gl"||b=="software","Unknown backend choice");
         BackendChoice backend=b=="gl"?BackendChoice::OpenGL:b=="software"?BackendChoice::Software:BackendChoice::Auto;
-        QJsonObject result=args.isSet("self-test")?verify(args.isSet("require-gpu"),backend,args.value("output")):benchmark(args,backend);
+        QJsonObject result=args.isSet("self-test")?verify(args.isSet("require-gpu"),backend,args.value("output")):
+            args.isSet("stroke-workload")?strokeBenchmark(args,backend):benchmark(args,backend);
         saveJson(args.value("output"),result);return result["status"]=="unavailable"?3:0;
     }catch(const std::exception&e){QJsonObject failure{{"schema_version",1},{"status","failed"},{"reason",QString::fromUtf8(e.what())}};saveJson(args.value("output"),failure);std::cerr<<e.what()<<'\n';return 1;}
 }

@@ -24,9 +24,10 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 | `data/export_table.h` | Shared export stream with checked open, write, and close. The row writer handles fixed-width text and CSV. CSV uses the classic locale and quotes fields that contain the delimiter, quotes, or line breaks. |
 | `UI/heat_map_widget.*` | Application-side native nonuniform Dynamic Spectrum camera, color policy, native sample selection, linked previews and separate Material panels. |
 | `UI/plot/` | Shared QPlotOC infrastructure: QWidget Chart and RenderHost, native GL 3.3/software canvases, indexed non-owning series, exact statistics, shared bounded ResourceManager with runtime backend control and generic renderer telemetry, separately embeddable ColorScaleWidget and authoritative ColorMapping. |
+| `UI/scientific_stroke.h` | Shared application stroke roles. The normal Desktop build uses the established widths. `CONFIG+=scientific_stroke_prototype` enables the 1.5 logical px ordinary and 2.5 px emphasized experiment for developer comparisons. |
 | `UI/rendering_diagnostics.*` | RT4SV++ rendering preferences, permanent status-bar controls and modeless Material diagnostics. QSettings, platform process RSS and JSON export stay outside QPlotOC. |
 | `UI/light_curve_widget.*`, `UI/time_series_widget.*` | Compact collected-curve list with immutable shared snapshots and closable independent Time Series Analysis tabs, one bounded shared computation queue. Ordinary collection keeps duplicates; analysis only retains first valid exact MJD after epoch/validity filtering. |
-| `UI/export_destination.*` | Native single-file chooser and compact batch directory/prefix form; persisted automatic destination preference. |
+| `UI/export_destination.*` | Native single-file chooser, batch directory/prefix form and shared grouped diagnostics/variability preflight. The grouped form validates all paths and replacements before writing, and reports completed outputs if a later write fails. The automatic destination preference defaults to false. |
 | `resources.qrc`, `styles/`, `images/` | Compiled stylesheets at `:/styles/...` and Lucide action icons at `:/images/lucide/...`. `:/images/deathstaradder.svg` is the application and welcome-screen icon. `:/images/logo-umk-en.png` is the institutional logo. [Icon mapping and packaging](README-PACKAGING.md#ui-icon-source). |
 | `sample_data/`, `tests/` | Cepheus A FITS observations, a list (`lista`), two flag files, and standalone parser, numerical, and observation lifecycle regression tests. The `_AVR.fits` files contain FITS binary tables. |
 
@@ -2157,3 +2158,14 @@ Raw per-action science, Chart/geometry preparation, scheduling/paint, uploaded b
 - The standalone Integrate / Integrated Flux Export form now opens in explicit physical velocity interval mode. Capture the current Dynamic Spectrum Y-camera bounds directly in km/s (including fractional/bin-edge positions), using 17 significant digits for exact double round-trip; do not derive them from channel indices or the MJD camera.
 - **Use current viewport** explicitly replaces both bounds and selects velocity interval mode, including from full-native or reference-channel mode. There is no camera-change connection, so subsequent navigation never changes the captured integration selection or triggers integration. All observation epochs remain included. Full-native and reference-channel alternatives remain available; the diagnostic dashboard still defaults to full native range.
 - Focused production and session C++17 builds passed. Offscreen Qt checks: 6 passed, zero failures/skips (new `integrationExportViewportDefaults`, existing native integration workflow, lazy diagnostic activation and integration cache lifecycle, init/cleanup). The new test verifies exact double bounds, independence of later velocity-camera changes, explicit refresh, reopening from latest camera, no computation until export, exact selection cache key and byte-equivalent export of every observation despite a restricted time viewport. Artifacts in `build/integration-viewport/`. No science, cache, async, renderer, other export form, version or release changes in this correction.
+
+### Es ist gut E.1
+
+The [E.1 verification report](docs/es-ist-gut-e1-report.md) records the notification
+layout fix, grouped export behavior and native stroke experiment. Thick native
+lines expand resident sample/axis segments in screen space on OpenGL 3.3 and
+retain a separate QPainter fallback. The established production widths remain
+the default pending CPU/PNG performance acceptance. Use
+`gpu-benchmark --stroke-workload thin,native,generic` to compare renderer paths
+and keep the exact sample and coordinate oracles unchanged. Mean-centered RMS is
+an E.4 scientific investigation with its own acceptance gate.

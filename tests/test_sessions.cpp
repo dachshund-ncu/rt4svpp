@@ -33,6 +33,9 @@
 #include <QTabBar>
 #include <QTest>
 #include <QTimer>
+#include <QTextEdit>
+#include <QTextDocument>
+#include <QTranslator>
 #include <QToolButton>
 #include <QTreeWidget>
 
@@ -2840,32 +2843,101 @@ private slots:
         const QUrl url("https://github.com/dachshund-ncu/rt4svpp/releases/tag/v9.1.2");
         QUrl received;int calls=0;bool succeeds=true;
         UpdateNotifications notification(window,menu,"2.0.1",[&](const QUrl& page){received=page;++calls;return succeeds;});
-        auto dialogButton=[](QMessageBox* dlg,const QString& text)->QAbstractButton*{
-            for(auto* button:dlg->buttons())if(button->text()==text)return button;
-            return nullptr;
-        };
         auto launch=[&](){
             notification.showResult({UpdateResult::Available,"9.1.2",url,{}});
-            auto* dlg=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-            if(!dlg)dlg=window.findChild<QMessageBox*>();
-            QVERIFY(dlg);auto* release=dialogButton(dlg,"Open release page");QVERIFY(release);release->click();
+            auto* dialog=window.findChild<QDialog*>("updateAvailable");
+            QVERIFY(dialog);
+            auto* release=dialog->findChild<QPushButton*>("updateOpen");
+            QVERIFY(release);
+            release->setFocus();
+            QTest::keyClick(release,Qt::Key_Return);
         };
         launch();QTRY_COMPARE(calls,1);QCOMPARE(received,url);
-        QVERIFY(!window.findChild<QMessageBox*>("releaseUrlFallback"));
+        QVERIFY(!window.findChild<QDialog*>("releaseUrlFallback"));
         succeeds=false;launch();QTRY_COMPARE(calls,2);
-        auto* fallback=window.findChild<QMessageBox*>("releaseUrlFallback");
-        QVERIFY(fallback);QVERIFY(fallback->text().contains(url.toString()));
+        auto* fallback=window.findChild<QDialog*>("releaseUrlFallback");
+        QVERIFY(fallback);
+        QVERIFY(fallback->findChild<QTextEdit*>("updateMessage")->toPlainText().contains(url.toString()));
         auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
         if(!screenshots.isEmpty()){
             QDir().mkpath(screenshots);
             for(bool dark:{true,false}){window.set_dark_mode(dark);QCoreApplication::processEvents();QVERIFY(fallback->grab().save(QDir(screenshots).filePath(dark?"update-fallback-dark.png":"update-fallback-light.png")));}
         }
-        auto* copy=dialogButton(fallback,"Copy release URL");QVERIFY(copy);copy->click();QCOMPARE(QApplication::clipboard()->text(),url.toString());
+        auto* copy=fallback->findChild<QPushButton*>("updateCopy");
+        QVERIFY(copy);copy->click();QCOMPARE(QApplication::clipboard()->text(),url.toString());
         QCoreApplication::processEvents();
         notification.showResult({UpdateResult::Available,"9.1.2",QUrl("file:///tmp/release"),{}});
-        auto* invalid=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if(!invalid)invalid=window.findChild<QMessageBox*>();
-        QVERIFY(invalid);QVERIFY(invalid->text().contains("Invalid or unsupported"));QCOMPARE(calls,2);invalid->close();
+        auto* invalid=window.findChild<QDialog*>("updateNotice",Qt::FindDirectChildrenOnly);
+        QVERIFY(invalid);QVERIFY(invalid->findChild<QTextEdit*>("updateMessage")->toPlainText().contains("Invalid or unsupported"));
+        QCOMPARE(calls,2);invalid->close();
+    }
+
+    void updateDialogLayout()
+    {
+        class LongLabels : public QTranslator {
+            bool isEmpty() const override { return false; }
+            QString translate(const char* context, const char* text, const char*, int) const override
+            {
+                if (qstrcmp(context,"UpdateNotifications")==0 && qstrcmp(text,"Open release page")==0)
+                    return QStringLiteral("Open the release page in your browser");
+                return {};
+            }
+        } translation;
+        body theme;
+        QWidget window;
+        window.resize(280, 400);
+        window.show();
+        QMenu menu;
+        const QString installed="2.20.1234567890123456789012345678901234567890";
+        const QString version="9.123456789012345678901234567890123456789012345678901234567890.3";
+        const QUrl url("https://github.com/dachshund-ncu/rt4svpp/releases/tag/v9.1.2");
+        UpdateNotifications notification(window, menu, installed, [](const QUrl&) { return true; });
+        qApp->installTranslator(&translation);
+        auto remove=qScopeGuard([&] { qApp->removeTranslator(&translation); });
+        for (bool dark : {true,false}) {
+            theme.set_dark_mode(dark);
+            notification.showResult({UpdateResult::Available,version,url,{}});
+            auto* dialog=window.findChild<QDialog*>("updateAvailable");
+            QVERIFY(dialog);
+            QCoreApplication::processEvents();
+            const auto* message=dialog->findChild<QTextEdit*>("updateMessage");
+            QVERIFY(message->toPlainText().contains("Installed version "+installed));
+            QVERIFY(message->toPlainText().contains("Available version "+version));
+            QVERIFY(message->document()->size().width()<=message->viewport()->width()+1);
+            QVERIFY(message->document()->size().height()<=message->viewport()->height()+1);
+            const auto ink=message->viewport()->grab().toImage();
+            const auto background=qGray(ink.pixel(ink.width()-2,ink.height()-2));
+            QVERIFY(dark ? background<80 : background>170);
+            int strongPixels=0;
+            for (int y=0;y<ink.height();++y)
+                for (int x=0;x<ink.width();++x)
+                    if (std::abs(qGray(ink.pixel(x,y))-background)>100) ++strongPixels;
+            QVERIFY(strongPixels>80);
+            for (auto* button:dialog->findChildren<QPushButton*>()) {
+                QVERIFY(button->width()>=button->fontMetrics().horizontalAdvance(button->text())+32);
+                QVERIFY(dialog->rect().contains(button->geometry()));
+            }
+            auto* open=dialog->findChild<QPushButton*>("updateOpen");
+            auto* copy=dialog->findChild<QPushButton*>("updateCopy");
+            QCOMPARE(open->text(),QString("Open the release page in your browser"));
+            QVERIFY(copy->y()>open->y());
+            QCOMPARE(open->property("buttonRole").toString(),QString("primary"));
+            QVERIFY(dialog->findChild<QPushButton*>("updateClose")->isDefault());
+            const QString screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+            if (!screenshots.isEmpty()) {
+                QDir().mkpath(screenshots);
+                QVERIFY(dialog->grab().save(QDir(screenshots).filePath(dark?"update-long-dark.png":"update-long-light.png")));
+            }
+            if (dark) {
+                QTest::keyClick(dialog,Qt::Key_Escape);
+                QTRY_VERIFY(!window.findChild<QDialog*>("updateAvailable"));
+                QVERIFY(QSettings("NCU","RT4SV++").value("Updates/skippedVersion").toString().isEmpty());
+            } else {
+                dialog->findChild<QPushButton*>("updateSkip")->click();
+                QTRY_VERIFY(!window.findChild<QDialog*>("updateAvailable"));
+                QCOMPARE(QSettings("NCU","RT4SV++").value("Updates/skippedVersion").toString(), version);
+            }
+        }
     }
 
     void timeSeriesAnalysisWorkflow()
@@ -2957,6 +3029,33 @@ private slots:
         QCOMPARE(analysis->phasePlot->graph(0)->data()->at(0)->key,shifted.front().phase);
         const auto fittedModel=time_series::fit(analysis->result()->input,1/17.3);
         QCOMPARE(analysis->phasePlot->graph(1)->data()->at(0)->value,fittedModel.evaluatePhase(0,effectiveReference));
+        auto* pngButton=analysis->findChild<QPushButton*>("exportAnalysisPng");
+        QVERIFY(pngButton);
+        const QString chooserSentinel=root.filePath("preserve.txt");
+        QVERIFY(put(chooserSentinel,"original"));
+        for (const auto format : {spectral_container::ExportFormat::Text,spectral_container::ExportFormat::Csv}) {
+            window.dynspecWidget->dataTable->setExportFormat(format, ';');
+            const QString dataSuffix=format==spectral_container::ExportFormat::Csv?"csv":"txt";
+            for (const auto& name : {QString("periodogram"),QString("window"),QString("folded"),QString("plots")}) {
+                bool offered=false;
+                const QString suffix=name=="plots"?"png":dataSuffix;
+                QTimer::singleShot(0,analysis,[&] {
+                    if (auto* chooser=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                        offered=chooser->selectedFiles().value(0).endsWith("_"+name+"."+suffix)
+                             && chooser->nameFilters().join(" ").contains("*."+suffix);
+                        chooser->reject();
+                    }
+                });
+                if (name=="plots") pngButton->click();
+                else if(name=="periodogram") analysis->exportPeriodogram();
+                else if(name=="window") analysis->exportWindow();
+                else analysis->exportFolded();
+                QVERIFY(offered);
+                QVERIFY(QDir(root.path()).entryList({"*_analysis_*."+suffix},QDir::Files).isEmpty());
+                QCOMPARE(contents(chooserSentinel),QByteArray("original"));
+                QCOMPARE(&*analysis->result(),stableResult);
+            }
+        }
         QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
         auto* phaseData=window.dynspecWidget->dataTable;
         phaseData->setExportFormat(spectral_container::ExportFormat::Csv,';');
@@ -2964,6 +3063,14 @@ private slots:
         QFileInfo offsetBase(QString::fromStdString(phaseData->getVelocityAverageFileName(*analysis->source())));
         auto offsetExport=contents(offsetBase.absolutePath()+"/"+offsetBase.completeBaseName()+"_analysis_1_folded.csv");
         QVERIFY(offsetExport.contains(("reference_MJD = "+QString::number(effectiveReference,'g',17)).toUtf8()));
+        QVERIFY(window.statusBar()->currentMessage().endsWith("_analysis_1_folded.csv"));
+        collection->tabs->setCurrentWidget(analysis);
+        QCoreApplication::processEvents();
+        pngButton->click();
+        const auto pngPath=offsetBase.absolutePath()+"/"+offsetBase.completeBaseName()+"_analysis_1_plots.png";
+        QVERIFY(!QImage(pngPath).isNull());
+        QVERIFY(window.statusBar()->currentMessage().endsWith("_analysis_1_plots.png"));
+        QCOMPARE(&*analysis->result(),stableResult);
         const auto phaseScreens=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
         if(!phaseScreens.isEmpty()){
             QDir().mkpath(phaseScreens);collection->tabs->setCurrentWidget(analysis);
@@ -3755,6 +3862,338 @@ private slots:
         window.dynspecWidget->makeLCS();
         automatic.stop();
         QVERIFY(QFileInfo::exists(QString::fromStdString(data->getAverOverVelFileName(1,1))));
+    }
+
+    void individualExportCancellation()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("first.fits"));
+        copyFixture(nextFixture,root.filePath("second.fits"));
+        body window;
+        window.show();
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(definition(root.path(),InputType::Files,{"first.fits","second.fits"}));
+        auto* data=window.dynspecWidget->dataTable;
+        QTRY_COMPARE(data->size(),std::size_t(2));
+        auto check=[&](const std::string& path, const std::function<void()>& action) {
+            const QString expected=QString::fromStdString(path);
+            QVERIFY(put(expected,"original export"));
+            bool prefilled=false;
+            QTimer::singleShot(0,&window,[&] {
+                if (auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                    prefilled=dialog->selectedFiles().value(0)==expected;
+                    dialog->reject();
+                }
+            });
+            action();
+            QVERIFY(prefilled);
+            QCOMPARE(contents(expected),QByteArray("original export"));
+        };
+        auto* dynamic=window.dynspecWidget;
+        check(data->getAverOverTimeFileName(1,1),[&] { dynamic->makeSpectrum(); });
+        window.openAOTSection();
+        window.averOverTimeWidget->startingChannelInt->setValue(1);
+        window.averOverTimeWidget->endingChannelInt->setValue(2);
+        check(data->getAverOverTimeFileName(1,2),[&] { window.calculate_aver_over_time(); });
+
+        window.openAOVSection();
+        window.aovMode->setCurrentIndex(0);
+        window.aovLower->setText("-1");
+        window.aovUpper->setText("1");
+        const auto averaged=data->averageVelocityInterval(-1,1);
+        check(data->getVelocityAverageFileName(averaged),[&] { window.calculate_aver_over_velocity(); });
+
+        window.openWDSection();
+        window.exDynspWidget->startEpochSpinBox->setValue(1);
+        window.exDynspWidget->endEpochSpinBox->setValue(2);
+        check(data->getDynSpecFileName(1,2),[&] { window.export_file_for_dynamic_spectrum(); });
+        window.closeWDSection();
+
+        window.lcsExtractorWidget->startingChannelInt->setRange(1,2048);
+        window.lcsExtractorWidget->endingChannelInt->setRange(1,2048);
+        window.lcsExtractorWidget->startingChannelInt->setValue(100);
+        window.lcsExtractorWidget->endingChannelInt->setValue(110);
+        check(data->getExtractedFileName(100,110),[&] { window.performExtraction(); });
+
+        window.ssWidget->addSpectrumToPlot(0,StokesV);
+        window.display_single_spectrum();
+        check(data->getFileNameForAsciiSave(1),[&] { window.exportSpectraFromGraphA->trigger(); });
+        QVERIFY(!QFileInfo::exists(QString::fromStdString(data->getFileNameForAsciiSave(2))));
+
+        window.open_rms_section_slot();
+        auto* rms=window.rms_sec_w;
+        QTRY_VERIFY(rms->displayedIntegration());
+        check(data->getFileNameForExportedRms(),[&] { rms->exportRmsVsTme->click(); });
+        check(data->getFileNameForExportedTsys(),[&] { rms->exportTsysVsTme->click(); });
+        check(data->getIntegrationFileName(rms->displayedIntegration()->selection),[&] { rms->exportTintVsTme->click(); });
+        window.openIntegrateSection();
+        window.integrationExportMode->setCurrentIndex(0);
+        check(data->getIntegrationFileName(spectral_container::IntegrationSelection::full()),[&] { window.intWidget->make->click(); });
+
+        auto* curves=window.lightCurveWidget;
+        curves->addCurve(data->averageVelocityInterval(-2,2),StokesI,false);
+        const auto curvePath=data->getVelocityAverageFileName(data->averageVelocityInterval(-2,2));
+        check(curvePath,[&] { curves->exportCurves(); });
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        curves->exportCurves();
+        QVERIFY(contents(QString::fromStdString(curvePath))!="original export");
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 1"));
+        curves->addCurve(data->averageVelocityInterval(-2,2),StokesV,false);
+        QTimer::singleShot(0,&window,[&] {
+            auto* confirmation=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (confirmation) confirmation->button(QMessageBox::Yes)->click();
+        });
+        curves->exportCurves();
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 2"));
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",false);
+        bool directory=false;
+        QTimer::singleShot(0,&window,[&] {
+            if (auto* choice=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                directory=choice->fileMode()==QFileDialog::Directory;
+                choice->reject();
+            }
+        });
+        const auto before=contents(QString::fromStdString(curvePath));
+        curves->exportCurves();
+        QVERIFY(directory);
+        QCOMPARE(contents(QString::fromStdString(curvePath)),before);
+    }
+
+    void groupedExportDestinations()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("first.fits"));
+        copyFixture(nextFixture,root.filePath("second.fits"));
+        QVERIFY(QDir(root.path()).mkdir("selected"));
+        body window;
+        window.show();
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(definition(root.path(),InputType::Files,{"first.fits","second.fits"}));
+        auto* data=window.dynspecWidget->dataTable;
+        QTRY_COMPARE(data->size(),std::size_t(2));
+        auto* range=window.SpectralIndexWidget;
+        range->startingChannelInt->setRange(1,2);
+        range->endingChannelInt->setRange(1,2);
+        range->startingChannelInt->setValue(1);
+        range->endingChannelInt->setValue(2);
+        const auto relativeError=range->relativeErrorBox->value();
+        const QString sentinel=root.filePath("selected/VI.txt");
+        QVERIFY(put(sentinel,"sentinel"));
+        const auto automaticVI=QString::fromStdString(data->getVIFileName(1,2));
+        bool seen=false;
+        QTimer::singleShot(0,&window,[&] {
+            auto* dialog=window.findChild<QDialog*>("groupedExportDestinations");
+            if (!dialog) return;
+            seen=dialog->findChild<QLineEdit*>("exportFilename0")->text()==QFileInfo(automaticVI).fileName();
+            dialog->reject();
+        });
+        window.calculate_spectral_index();
+        QVERIFY(seen);
+        QCOMPARE(contents(sentinel),QByteArray("sentinel"));
+        QVERIFY(!QFileInfo::exists(automaticVI));
+
+        auto select=[&](const QString& directory, const QStringList& names) {
+            QTimer::singleShot(0,&window,[&,directory,names] {
+                auto* dialog=window.findChild<QDialog*>("groupedExportDestinations");
+                if (!dialog) return;
+                dialog->findChild<QLineEdit*>("outputDirectory")->setText(directory);
+                for (int i=0;i<names.size();++i)
+                    dialog->findChild<QLineEdit*>(QStringLiteral("exportFilename%1").arg(i))->setText(names[i]);
+                dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+            });
+        };
+        bool gotError=false,gotOverwrite=false;
+        QTimer response;
+        connect(&response,&QTimer::timeout,&window,[&] {
+            auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!box) return;
+            if (box->windowTitle()=="Invalid destinations") {
+                gotError=true;
+                box->accept();
+                auto* dialog=window.findChild<QDialog*>("groupedExportDestinations");
+                QTimer::singleShot(0,dialog,&QDialog::reject);
+            } else if (box->windowTitle()=="Overwrite exports?") {
+                gotOverwrite=true;
+                box->button(QMessageBox::Cancel)->click();
+            }
+        });
+        response.start(5);
+        for (const auto& names : {QStringList{"VI.txt","VI.txt","chi.txt"},
+                                 QStringList{"VI.txt","FI.csv","chi.txt"},
+                                 QStringList{"VI.txt","../FI.txt","chi.txt"}}) {
+            gotError=false;
+            select(root.filePath("selected"),names);
+            window.calculate_spectral_index();
+            QVERIFY(gotError);
+            QCOMPARE(contents(sentinel),QByteArray("sentinel"));
+        }
+        gotError=false;
+        select(root.filePath("unknown"),{"VI.txt","FI.txt","chi.txt"});
+        window.calculate_spectral_index();
+        QVERIFY(gotError);
+        select(root.filePath("selected"),{"VI.txt","FI.txt","chi.txt"});
+        window.calculate_spectral_index();
+        QVERIFY(gotOverwrite);
+        response.stop();
+        QCOMPARE(contents(sentinel),QByteArray("sentinel"));
+        QVERIFY(!QFileInfo::exists(root.filePath("selected/FI.txt")));
+
+        QTimer allow;
+        connect(&allow,&QTimer::timeout,&window, [] {
+            if (auto* message=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                if (auto* yes=message->button(QMessageBox::Yes)) yes->click();
+        });
+        allow.start(5);
+        select(root.filePath("selected"),{"VI.txt","FI.txt","chi.txt"});
+        window.calculate_spectral_index();
+        allow.stop();
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 3"));
+        QVERIFY(!QFileInfo::exists(automaticVI));
+        data->spectralIndex4Pol(1,2,relativeError);
+        QCOMPARE(contents(sentinel),contents(automaticVI));
+        QCOMPARE(contents(root.filePath("selected/FI.txt")),contents(QString::fromStdString(data->getFIFileName(1,2))));
+        QCOMPARE(contents(root.filePath("selected/chi.txt")),contents(QString::fromStdString(data->getChi2RedFileName(1,2))));
+
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        QVERIFY(put(automaticVI,"older export"));
+        window.calculate_spectral_index();
+        QCOMPARE(contents(automaticVI),contents(sentinel));
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 3"));
+
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",false);
+        window.open_rms_section_slot();
+        auto* rms=window.rms_sec_w;
+        QTRY_VERIFY(rms->displayedIntegration());
+        const auto selection=rms->displayedIntegration()->selection;
+        QVERIFY(put(root.filePath("selected/RMS.txt"),"diagnostic sentinel"));
+        QTimer::singleShot(0,&window,[&] {
+            if (auto* dialog=window.findChild<QDialog*>("groupedExportDestinations")) dialog->reject();
+        });
+        rms->exportAllVSTme->click();
+        QCOMPARE(contents(root.filePath("selected/RMS.txt")),QByteArray("diagnostic sentinel"));
+        QVERIFY(!QFileInfo::exists(QString::fromStdString(data->getFileNameForExportedRms())));
+        allow.start(5);
+        select(root.filePath("selected"),{"RMS.txt","Tsys.txt","integral.txt"});
+        rms->exportAllVSTme->click();
+        allow.stop();
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 3"));
+        data->exportRmsData();
+        data->exportTsysData();
+        data->exportIntegration(*rms->displayedIntegration(),data->includesIsoTime());
+        QCOMPARE(contents(root.filePath("selected/RMS.txt")),contents(QString::fromStdString(data->getFileNameForExportedRms())));
+        QCOMPARE(contents(root.filePath("selected/Tsys.txt")),contents(QString::fromStdString(data->getFileNameForExportedTsys())));
+        QCOMPARE(contents(root.filePath("selected/integral.txt")),contents(QString::fromStdString(data->getIntegrationFileName(selection))));
+
+        bool failed=false;
+        QTimer failure;
+        connect(&failure,&QTimer::timeout,&window,[&] {
+            if (auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                failed=box->windowTitle()=="Export failed" && box->text().contains("1 of 3")
+                     && box->detailedText().contains("done.txt");
+                box->accept();
+            }
+        });
+        failure.start(5);
+        const auto done=root.filePath("done.txt"),missing=root.filePath("absent/fail.txt"),untouched=root.filePath("untouched.txt");
+        QVERIFY(put(untouched,"untouched"));
+        window.statusBar()->clearMessage();
+        QVERIFY(!writeGroupedExports(&window,{done.toStdString(),missing.toStdString(),untouched.toStdString()},
+            [&](std::size_t, const std::string& path) {
+                if (!put(QString::fromStdString(path),"new")) throw std::runtime_error("File write failed");
+            }));
+        failure.stop();
+        QVERIFY(failed);
+        QCOMPARE(contents(done),QByteArray("new"));
+        QCOMPARE(contents(untouched),QByteArray("untouched"));
+        QVERIFY(window.statusBar()->currentMessage().isEmpty());
+        window.statusBar()->showMessage("Amplitude unit warning");
+        showExportComplete(&window,{done.toStdString()});
+        showExportComplete(&window,{sentinel.toStdString()});
+        auto* feedback=window.statusBar()->findChild<QTimer*>("exportFeedback");
+        QVERIFY(feedback);
+        QVERIFY(QMetaObject::invokeMethod(feedback,"timeout"));
+        QCOMPARE(window.statusBar()->currentMessage(),QString("Amplitude unit warning"));
+    }
+
+    void nativeStrokeWidths()
+    {
+        using namespace rt4plot;
+        auto sampleRow=[](bool descending) {
+            Observation record;
+            record.mjd=descending?60001.:60000.;
+            std::vector<double> axis(4096), channels(4096), samples(4096);
+            for (std::size_t i=0;i<axis.size();++i) {
+                const double position=double(i)/4095.;
+                axis[i]=descending?2.-4.*position:-2.+4.*position;
+                channels[i]=double(i+1);
+                samples[i]=descending?-.5:std::abs(axis[i])<.15?NAN:.25;
+            }
+            record.channels=std::move(channels);
+            record.velocityKmPerSecond=std::move(axis);
+            for (auto& row:record.flux) row=samples;
+            record.rms.fill(.1);
+            return record;
+        };
+        spectral_container dataset({sampleRow(false),sampleRow(true)});
+        DatasetView view;
+        view.publish(dataset);
+        ResourceManager resources;
+        const bool gpu=qEnvironmentVariable("RT4SVPP_G2_NATIVE_BACKEND")=="auto";
+        Chart chart(nullptr,&resources,nullptr,gpu?BackendChoice::Auto:BackendChoice::Software);
+        chart.resize(720,440);
+        chart.xAxis->setRange(-1,1);
+        chart.yAxis->setRange(-1,1);
+        chart.setBackground(Qt::black);
+        auto* solid=chart.addGraph();
+        solid->setNative(view,0,StokesI);
+        auto* dashed=chart.addGraph();
+        dashed->setNative(view,1,StokesV);
+        dashed->setPen(QPen(Qt::cyan,2.5,Qt::DashDotLine));
+        dashed->setName("Descending · V");
+        const auto captures=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        chart.show();
+        for (double width:{1.,1.5,2.5}) {
+            solid->setPen(QPen(Qt::red,width));
+            solid->setName("Ascending · I");
+            solid->setSelection({1024});
+            const auto prior=chart.host()->lastFrame().frame;
+            chart.replot();
+            QTRY_VERIFY(chart.host()->lastFrame().frame!=prior && chart.host()->lastFrame().complete);
+            if (gpu) QVERIFY2(chart.host()->lastFrame().gpu,qPrintable(chart.host()->lastFrame().reason));
+            QCOMPARE(chart.scene().traces.size(),std::size_t(2));
+            QCOMPARE(chart.scene().traces.front().width,width);
+            QCOMPARE(chart.scene().markers.size(),std::size_t(1));
+            const auto image=chart.host()->capture();
+            const auto viewport=chart.host()->viewport();
+            const auto on=viewport.pixel(chart.scene().camera,{-.55,.25})*viewport.dpr;
+            const auto gap=viewport.pixel(chart.scene().camera,{0.,.25})*viewport.dpr;
+            bool lineDrawn=false;
+            for (int dy=-3;dy<=3;++dy) {
+                QColor line=image.pixelColor(qRound(on.x()),qRound(on.y())+dy);
+                lineDrawn|=line.red()>100 && line.green()<80;
+                const QColor missing=image.pixelColor(qRound(gap.x()),qRound(gap.y())+dy);
+                QVERIFY(missing.red()<=100 || missing.green()>=80);
+            }
+            QVERIFY(lineDrawn);
+            const auto resumed=resources.counters().sampleBytes;
+            const auto frame=chart.host()->lastFrame().frame;
+            chart.host()->requestFrame();
+            QTRY_VERIFY(chart.host()->lastFrame().frame!=frame && chart.host()->lastFrame().complete);
+            QCOMPARE(resources.counters().sampleBytes,resumed);
+            if (!captures.isEmpty()) {
+                QDir().mkpath(captures);
+                QVERIFY(image.save(QDir(captures).filePath(QString("native-stroke-%1.png").arg(width))));
+                QVERIFY(chart.renderImage(chart.size(),2.).save(QDir(captures).filePath(QString("native-stroke-%1-export.png").arg(width))));
+            }
+        }
+        chart.host()->forceSoftware("test GPU fallback");
+        QTRY_VERIFY(chart.host()->lastFrame().complete);
+        QVERIFY(!chart.host()->lastFrame().gpu);
+        QCOMPARE(chart.xAxis->range(),Range(-1,1));
+        QCOMPARE(chart.yAxis->range(),Range(-1,1));
+        QCOMPARE(solid->selection().index,1024);
+        QCOMPARE(view.sample(0,1024,StokesI,false),.25);
+        QVERIFY(std::isnan(view.sample(0,2048,StokesI,false)));
     }
 
     void initialSpectrumGeometry_data()

@@ -1,3 +1,4 @@
+#include "scientific_stroke.h"
 #include "UI/plot_backend_choice.h"
 #include "decimal_year_axis.h"
 #include "data/velocity_grid.h"
@@ -371,12 +372,14 @@ void heat_map_widget::managePlottables()
     // dane
     QPen pendane;
     pendane.setColor(QColor(0,0,255));
+    pendane.setWidthF(scientific_stroke::ordinary);
 
     QPen penkropka;
     penkropka.setColor(QColor(182,26,26));
 
     QPen penerrory;
     penerrory.setColor(QColor(105,105,105));
+    penerrory.setWidthF(scientific_stroke::errorBar);
 
     // teraz widmo singlowe
     // -- dodajemy podpis --
@@ -1245,6 +1248,8 @@ void heat_map_widget::setLogScale_slot()
 
 void heat_map_widget::colorGraphs(QPen dataPen, QPen errorPen, QPen dotPen)
 {
+    dataPen.setWidthF(scientific_stroke::ordinary);
+    errorPen.setWidthF(scientific_stroke::errorBar);
     spectrumPlot->graph(0)->setPen(dataPen);
     spectrumPlot->graph(1)->setPen(dotPen);
     lcsPlot->graph(0)->setPen(dataPen);

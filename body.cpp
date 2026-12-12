@@ -1711,30 +1711,22 @@ void body::calculate_spectral_index()
     const int max = minmax[1];
 
     const double relativeError = SpectralIndexWidget->relativeErrorBox->value();
-    try {
-        dataTable.spectralIndex4Pol(min, max, relativeError);
-    } catch (const std::exception& error) {
-        popupMessage("Variability calculation error", error.what());
-        return;
-    }
+    using Product = spectral_container::VariabilityProduct;
+    const std::array products{Product::VI, Product::FI, Product::ReducedChiSquared};
+    const auto paths = chooseGroupedExportPaths(this, tr("Export variability spectra"), {
+        {tr("Variability index (VI)"), dataTable.getVIFileName(min, max)},
+        {tr("Fluctuation index (FI)"), dataTable.getFIFileName(min, max)},
+        {tr("Reduced chi-squared"), dataTable.getChi2RedFileName(min, max)}
+    });
+    if (!paths) return;
 
-    // Build output message
-    std::string message =
-        "Spectral-indexed over epochs: " +
-        std::to_string(min) + " -> " +
-        std::to_string(max) + "\n";
-
-    message += "VI Saved to " +
-        dataTable.getVIFileName(min, max) + "\n";
-
-    message += "FI Saved to " +
-        dataTable.getFIFileName(min, max) + "\n";
-
-    message += "Chi2Red Saved to " +
-        dataTable.getChi2RedFileName(min, max) + "\n";
-
-    closeSPINDSection();
-    popupMessage("Message to you", message);
+    spectral_analysis::VariabilitySpectra result;
+    if (!runDataAction(this, tr("Variability calculation error"), [&] {
+            result = dataTable.variabilitySpectra(min, max, relativeError);
+        })) return;
+    if (writeGroupedExports(this, *paths, [&](std::size_t index, const std::string& path) {
+        dataTable.exportVariabilitySpectrum(products[index], min, max, relativeError, result, path);
+    })) closeSPINDSection();
 }
 
 void body::save_all_to_gnuplot_slot()

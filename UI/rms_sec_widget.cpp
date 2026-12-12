@@ -1,3 +1,4 @@
+#include "scientific_stroke.h"
 #include <QElapsedTimer>
 #include <QSignalBlocker>
 #include <QLocale>
@@ -254,9 +255,9 @@ void Rms_sec_widget::setUpPlottables()
         spectrumOnPopupWindow->graph(i)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
         // -- selected pens --
         // -- setting pens --
-        RmsVsTime->graph(i)->setPen(pensForGraphs[i]);
-        intVsTime->graph(i)->setPen(pensForGraphs[i]);
-        spectrumOnPopupWindow->graph(i)->setPen(pensForGraphs[i]);
+        RmsVsTime->graph(i)->setPen(scientific_stroke::trace(pensForGraphs[i].color()));
+        intVsTime->graph(i)->setPen(scientific_stroke::trace(pensForGraphs[i].color()));
+        spectrumOnPopupWindow->graph(i)->setPen(scientific_stroke::trace(pensForGraphs[i].color()));
         // -- setting visibilities --
         if (i != 0)
         {
@@ -278,7 +279,7 @@ void Rms_sec_widget::setUpPlottables()
     tsysVsTime->addGraph();
     tsysVsTime->graph(0)->setLineStyle(rt4plot::Series::Disconnected);
     tsysVsTime->graph(0)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
-    tsysVsTime->graph(0)->setPen(pensForGraphs[0]);
+    tsysVsTime->graph(0)->setPen(scientific_stroke::trace(pensForGraphs[0].color()));
     tsysVsTime->graph(0)->setSelectable(true);
     connect(RmsVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnRms() ) );
     connect(tsysVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnTsys() ) );
@@ -708,17 +709,17 @@ QPen spinesPen(Qt::white);
 QPen background(Qt::transparent);
 colorCanvas(background, spinesPen);
     // -- dane --
-QPen dataPen(QColor(135,206,250));
+const auto dataPen=scientific_stroke::trace(QColor(135,206,250));
     RmsVsTime->graph(0)->setPen(dataPen);
-    RmsVsTime->graph(1)->setPen(QPen(Qt::white));
+    RmsVsTime->graph(1)->setPen(scientific_stroke::trace(Qt::white));
     intVsTime->graph(0)->setPen(dataPen);
-    intVsTime->graph(1)->setPen(QPen(Qt::white));
+    intVsTime->graph(1)->setPen(scientific_stroke::trace(Qt::white));
     tsysVsTime->graph(0)->setPen(dataPen);
     spectrumOnPopupWindow->graph(0)->setPen(dataPen);
-    spectrumOnPopupWindow->graph(1)->setPen(QPen(Qt::white));
+    spectrumOnPopupWindow->graph(1)->setPen(scientific_stroke::trace(Qt::white));
     for (auto* plot : {RmsVsTime, intVsTime, spectrumOnPopupWindow}) {
-        plot->graph(2)->setPen(QPen(Qt::red));
-        plot->graph(3)->setPen(QPen(Qt::green));
+        plot->graph(2)->setPen(scientific_stroke::trace(Qt::red));
+        plot->graph(3)->setPen(scientific_stroke::trace(Qt::green));
     }
     // -- crosshair --
 QPen crossPen(Qt::white);
@@ -745,9 +746,9 @@ void Rms_sec_widget::setLightMode()
                                      QPen(QColor("#9C3D53")), QPen(QColor("#286B55"))};
     for (auto* plot : {RmsVsTime, intVsTime, spectrumOnPopupWindow}) {
         for (int index = 0; index < 4; ++index)
-            plot->graph(index)->setPen(polarizationPens[index]);
+            plot->graph(index)->setPen(scientific_stroke::trace(polarizationPens[index].color()));
     }
-    tsysVsTime->graph(0)->setPen(polarizationPens[0]);
+    tsysVsTime->graph(0)->setPen(scientific_stroke::trace(polarizationPens[0].color()));
 
     QPen crossPen(foreground);
     crossPen.setStyle(Qt::DashLine);
@@ -993,9 +994,22 @@ QString::fromStdString(message));
 
 void Rms_sec_widget::exportAllAboveSlot()
 {
-exportRmsVsTimeSlot();
-exportTsysVsTimeSlot();
-exportTintVsTimeSlot();
+    const auto result = displayedIntegration_;
+    if (!result || result->revision != dataTable->dataRevision()) return;
+    const auto paths = chooseGroupedExportPaths(this, tr("Export RMS diagnostics"), {
+        {tr("RMS"), dataTable->getFileNameForExportedRms()},
+        {tr("System temperature"), dataTable->getFileNameForExportedTsys()},
+        {tr("Integrated flux"), dataTable->getIntegrationFileName(result->selection)}
+    });
+    if (!paths || result->revision != dataTable->dataRevision()) return;
+
+    writeGroupedExports(this, *paths, [&](std::size_t index, const std::string& path) {
+        switch (index) {
+        case 0: dataTable->exportRmsData(path); break;
+        case 1: dataTable->exportTsysData(path); break;
+        case 2: dataTable->exportIntegration(*result, dataTable->includesIsoTime(), path); break;
+        }
+    });
 }
 
 void Rms_sec_widget::recalculateIntegrationSlot()

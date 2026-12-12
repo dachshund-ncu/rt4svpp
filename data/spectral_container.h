@@ -196,6 +196,10 @@ public:
                                    bool includeIsoTime, const std::string& path = {}) const;
     std::string getDynSpecFileName(int first, int last) const;
     void spectralIndex4Pol(int first, int last, double relativeError = 0.0) const;
+    enum class VariabilityProduct { VI, FI, ReducedChiSquared };
+    spectral_analysis::VariabilitySpectra variabilitySpectra(int first, int last, double relativeError) const;
+    void exportVariabilitySpectrum(VariabilityProduct product, int first, int last, double relativeError,
+                                   const spectral_analysis::VariabilitySpectra& result, const std::string& path) const;
     std::string getVIFileName(int first, int last) const;
     std::string getFIFileName(int first, int last) const;
     std::string getChi2RedFileName(int first, int last) const;
