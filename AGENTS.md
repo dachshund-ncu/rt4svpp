@@ -24,7 +24,8 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 | `data/export_table.h` | Shared export stream with checked open, write, and close. The row writer handles fixed-width text and CSV. CSV uses the classic locale and quotes fields that contain the delimiter, quotes, or line breaks. |
 | `UI/heat_map_widget.*` | Application-side native nonuniform Dynamic Spectrum camera, color policy, native sample selection, linked previews and separate Material panels. |
 | `UI/plot/` | Shared QPlotOC infrastructure: QWidget Chart and RenderHost, native GL 3.3/software canvases, indexed non-owning series, exact statistics, shared bounded ResourceManager with runtime backend control and generic renderer telemetry, separately embeddable ColorScaleWidget and authoritative ColorMapping. |
-| `UI/scientific_stroke.h` | Shared application stroke roles. The normal Desktop build uses the established widths. `CONFIG+=scientific_stroke_prototype` enables the 1.5 logical px ordinary and 2.5 px emphasized experiment for developer comparisons. |
+| `UI/plot/software_strokes.*` | Antialiased wide native spectra and connected solid curves for the independent software canvas and PNG export. Visible plot data feed bounded pixel bands. Dash-phase scratch preserves native continuity across parallel stripes. |
+| `UI/scientific_stroke.h` | Shared application stroke roles. Ordinary traces are 1.5 logical px and the existing emphasis role is 2.5 logical px. |
 | `UI/rendering_diagnostics.*` | RT4SV++ rendering preferences, permanent status-bar controls and modeless Material diagnostics. QSettings, platform process RSS and JSON export stay outside QPlotOC. |
 | `UI/light_curve_widget.*`, `UI/time_series_widget.*` | Compact collected-curve list with immutable shared snapshots and closable independent Time Series Analysis tabs, one bounded shared computation queue. Ordinary collection keeps duplicates; analysis only retains first valid exact MJD after epoch/validity filtering. |
 | `UI/export_destination.*` | Native single-file chooser, batch directory/prefix form and shared grouped diagnostics/variability preflight. The grouped form validates all paths and replacements before writing, and reports completed outputs if a later write fails. The automatic destination preference defaults to false. |
@@ -79,7 +80,7 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 ### Plot updates
 
 - All production plots use the shared QPlotOC infrastructure. The controller owns the ResourceManager and Dynamic Spectrum's borrowed DatasetView; native spectral traces share generation and row revision keys. Separate Material map/color-scale QWidget panels hold the generic Chart and ColorScaleWidget. ColorMapping is authoritative; drag/wheel changes only thresholds; navigation, reset, polarization, log-scale and display metadata restore exact automatic thresholds. Palette and selection preserve manual thresholds. Independent software is available for unsupported surfaces or with `RT4SVPP_MAP_BACKEND=software`; unset/auto selects the supported native path. Linked cameras refit horizontal ranges and finite amplitude/error extent; explicit selection refits both. Rotation and write-back invalidate affected sample rows; RMS and normalization invalidate display statistics, not raw samples.
-- Single Spectrum uses native one-pixel spectral strokes, shared GPU sample/axis chunks and bounded dashed stroke viewport geometry while retaining exact full channel data. Wheel zoom updates the axes directly. Wheel zoom, resizes, and visible trace changes queue redraws so multiple updates can share a replot. Changes while hidden defer rendering and any requested fit to the full range until activation. On activation, the view applies the pending fit, synchronizes the viewport and buffer device pixel ratio, and completes a single replot if content, geometry, scale, or a queued update requires one. An unchanged brief view switch preserves resident sample resources and camera; inactive chart surfaces are retired after a short grace period.
+- Single Spectrum uses 1.5 logical px native spectral strokes, shared GPU sample/axis chunks and bounded dashed stroke viewport geometry while retaining exact full channel data. Wheel zoom updates the axes directly. Wheel zoom, resizes, and visible trace changes queue redraws so multiple updates can share a replot. Changes while hidden defer rendering and any requested fit to the full range until activation. On activation, the view applies the pending fit, synchronizes the viewport and buffer device pixel ratio, and completes a single replot if content, geometry, scale, or a queued update requires one. An unchanged brief view switch preserves resident sample resources and camera; inactive chart surfaces are retired after a short grace period.
 - During view switches, the main window updates navigation and menus before showing the incoming view. RenderHost prepares the current logical and physical viewport in its paint pass. The current device pixel ratio and camera determine layout; repaint requests are coalesced by Qt. These changes leave native data, axis ranges, and color normalization intact.
 
 ## Build and verification
@@ -2159,13 +2160,14 @@ Raw per-action science, Chart/geometry preparation, scheduling/paint, uploaded b
 - **Use current viewport** explicitly replaces both bounds and selects velocity interval mode, including from full-native or reference-channel mode. There is no camera-change connection, so subsequent navigation never changes the captured integration selection or triggers integration. All observation epochs remain included. Full-native and reference-channel alternatives remain available; the diagnostic dashboard still defaults to full native range.
 - Focused production and session C++17 builds passed. Offscreen Qt checks: 6 passed, zero failures/skips (new `integrationExportViewportDefaults`, existing native integration workflow, lazy diagnostic activation and integration cache lifecycle, init/cleanup). The new test verifies exact double bounds, independence of later velocity-camera changes, explicit refresh, reopening from latest camera, no computation until export, exact selection cache key and byte-equivalent export of every observation despite a restricted time viewport. Artifacts in `build/integration-viewport/`. No science, cache, async, renderer, other export form, version or release changes in this correction.
 
-### Es ist gut E.1
+### Es ist gut E.1 and E.1.1
 
 The [E.1 verification report](docs/es-ist-gut-e1-report.md) records the notification
-layout fix, grouped export behavior and native stroke experiment. Thick native
-lines expand resident sample/axis segments in screen space on OpenGL 3.3 and
-retain a separate QPainter fallback. The established production widths remain
-the default pending CPU/PNG performance acceptance. Use
-`gpu-benchmark --stroke-workload thin,native,generic` to compare renderer paths
-and keep the exact sample and coordinate oracles unchanged. Mean-centered RMS is
-an E.4 scientific investigation with its own acceptance gate.
+layout fix, grouped export behavior and native stroke experiment. The
+[E.1.1 report](docs/es-ist-gut-e11-report.md) records the software and PNG acceptance
+for 1.5 and 2.5 logical px. OpenGL 3.3 expands resident native sample/axis segments.
+The software canvas and PNG use the bounded stroke rasterizer. Compare native
+widths with `gpu-benchmark --stroke-workload thin,native` and connected solid curves
+with `--stroke-workload generic-thin,generic --stroke-style solid`. Keep the exact
+sample and coordinate oracles unchanged. Mean-centered RMS is an E.4 scientific
+investigation with its own acceptance gate.

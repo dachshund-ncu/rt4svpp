@@ -13,6 +13,7 @@ LIBS += -lCCfits
 }
 SOURCES += $$PWD/test_plot_native.cpp \
     $$PWD/../UI/plot/plot.cpp \
+    $$PWD/../UI/plot/software_strokes.cpp \
     $$PWD/../UI/plot/statistics.cpp \
     $$files($$PWD/../data/*.cpp)
 HEADERS += $$PWD/../UI/plot/plot.h $$PWD/g1_statistics_reference.h

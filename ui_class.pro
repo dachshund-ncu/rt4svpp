@@ -134,7 +134,6 @@ unix:!macx {
 CONFIG += c++17
 CONFIG += release
 CONFIG -= debug
-contains(CONFIG, scientific_stroke_prototype): DEFINES += RT4SVPP_SCIENTIFIC_STROKE_PROTOTYPE
 QMAKE_CXXFLAGS_RELEASE += -O3
 unix:!macx {
     # Preserve explicit Qt module linkage for cross-platform package audits.

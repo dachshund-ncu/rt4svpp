@@ -5,6 +5,7 @@
 #include "UI/plot/chart.h"
 #include "data/velocity_grid.h"
 #include <QApplication>
+#include <QBuffer>
 #include <QCommandLineParser>
 #include <QCryptographicHash>
 #include <QElapsedTimer>
@@ -166,8 +167,16 @@ QJsonObject strokeBenchmark(const QCommandLineParser& args, BackendChoice backen
     require(epochs.size() >= 2, "Stroke workload needs two covered epochs");
     QJsonArray cases;
     const QStringList routes = args.value("stroke-workload").split(',');
+    const auto style = args.value("stroke-style");
+    require(style=="mixed"||style=="solid"||style=="dash"||style=="dash-dot","Unknown stroke style");
+    const auto fixedStyle = style=="solid" ? Qt::SolidLine : style=="dash" ? Qt::DashLine : Qt::DashDotLine;
+    const std::array styles{Qt::SolidLine,Qt::DashLine,Qt::DashDotLine};
+    const int pngRepetitions = args.value("stroke-png-repeats").toInt();
+    require(pngRepetitions>0,"Invalid PNG repetition count");
     for (const auto& route : routes) {
-        require(route == "thin" || route == "native" || route == "generic", "Unknown stroke route");
+        const bool generic=route=="generic"||route=="generic-thin";
+        const bool thin=route=="thin"||route=="generic-thin";
+        require(generic||thin||route=="native","Unknown stroke route");
         for (const int count : {2, int(epochs.size())}) {
             ResourceManager resources;
             resources.setDetailedProfiling(true);
@@ -181,7 +190,7 @@ QJsonObject strokeBenchmark(const QCommandLineParser& args, BackendChoice backen
                 for (int i = 0; i < count; ++i) {
                     auto* series = chart.graph(i);
                     const auto epoch = epochs[i];
-                    if (route == "generic") {
+                    if (generic) {
                         const auto& row = view.record(epoch);
                         series->setStableSource(row.channels.size(), [&,epoch,pol](std::size_t channel) {
                             return Point{view.record(epoch).velocityKmPerSecond[channel], view.sample(epoch,channel,pol,false)};
@@ -192,8 +201,8 @@ QJsonObject strokeBenchmark(const QCommandLineParser& args, BackendChoice backen
             const std::array<QColor,4> colors{QColor("#73BDF3"), QColor("#FAC070"), QColor("#67D69C"), QColor("#F45B97")};
             for (int i = 0; i < count; ++i) {
                 auto* series = chart.addGraph();
-                series->setPen(QPen(colors[i % colors.size()], route == "thin" ? 1. : (i == 0 ? 2.5 : 1.5),
-                                     i % 3 == 0 ? Qt::SolidLine : i % 3 == 1 ? Qt::DashLine : Qt::DashDotLine));
+                series->setPen(QPen(colors[i % colors.size()], thin ? 1. : (i == 0 ? 2.5 : 1.5),
+                                     style=="mixed"?styles[i%styles.size()]:fixedStyle));
                 series->setLineStyle(Series::Connected);
             }
             setPolarization(StokesI);
@@ -211,7 +220,7 @@ QJsonObject strokeBenchmark(const QCommandLineParser& args, BackendChoice backen
                 require(frame.usable, "Stroke frame unusable");
                 if (args.isSet("require-gpu") && !frame.gpu)
                     throw std::runtime_error(("Stroke draw fell back: " + frame.reason).toStdString());
-                require(chart.scene().traces.size() == (route == "generic" ? 0u : std::size_t(count)),
+                require(chart.scene().traces.size() == (generic ? 0u : std::size_t(count)),
                         "Unexpected native stroke route");
                 auto row = frameJson(frame, before, resources.counters(), name, -1, 0);
                 row["pss_bytes"] = statusValue("/proc/self/smaps_rollup", "Pss");
@@ -244,16 +253,36 @@ QJsonObject strokeBenchmark(const QCommandLineParser& args, BackendChoice backen
             const auto directory = args.value("capture");
             const auto capture = directory.isEmpty() ? QString{} : directory + "-" + route + "-" + QString::number(count);
             if (!capture.isEmpty()) require(host->capture().save(capture + "-screen.png"), "Stroke screen capture failed");
-            QElapsedTimer png;
-            png.start();
-            const auto image = args.isSet("stroke-no-png") ? QImage{} : chart.renderImage(chart.size(), 2.);
-            if (!capture.isEmpty() && !image.isNull()) require(image.save(capture + "-export.png"), "Stroke PNG capture failed");
+            QJsonArray pngFrames;
+            double firstRender2x = -1.;
+            if(!args.isSet("stroke-no-png")){
+                for(double scale:{1.,2.})for(int i=0;i<pngRepetitions;++i){
+                    QElapsedTimer png;
+                    png.start();
+                    const auto image=chart.renderImage(chart.size(),scale);
+                    const auto renderMs=ms(png);
+                    QByteArray encoded;
+                    QBuffer buffer(&encoded);
+                    buffer.open(QIODevice::WriteOnly);
+                    png.restart();
+                    require(image.save(&buffer,"PNG"),"Stroke PNG encoding failed");
+                    pngFrames.append(QJsonObject{{"dpr",scale},{"render_ms",renderMs},{"encode_ms",ms(png)},
+                        {"width",image.width()},{"height",image.height()},{"encoded_bytes",qint64(encoded.size())}});
+                    if(i==0){
+                        if(scale==2.)firstRender2x=renderMs;
+                        if(!capture.isEmpty()){
+                            const auto suffix=scale==2.?QStringLiteral("-export.png"):QStringLiteral("-export-1x.png");
+                            require(image.save(capture+suffix),"Stroke PNG capture failed");
+                        }
+                    }
+                }
+            }
             cases.append(QJsonObject{{"route", route}, {"overlay_count", count}, {"frames", frames},
-                {"png_render_ms", image.isNull() ? -1. : ms(png)}, {"viewport", viewportJson(host->viewport())},
+                {"png_render_ms",firstRender2x}, {"png_frames",pngFrames}, {"viewport", viewportJson(host->viewport())},
                 {"capabilities", caps(host->capabilities())}, {"resources", counters(resources.counters())}});
         }
     }
-    return {{"status", "completed"}, {"observations", observations}, {"channels", channels},
+    return {{"status", "completed"}, {"observations", observations}, {"channels", channels},{"style",style},
             {"heterogeneous", args.isSet("heterogeneous")}, {"platform", QApplication::platformName()}, {"cases", cases}};
 }
 QString digest(const spectral_container&data){
@@ -532,7 +561,9 @@ int main(int argc,char**argv){
     option("seed","N","Deterministic data seed","20261209");option("traces","N","Number of simultaneous native spectra","128");option("vsync","mode","on or off","on");
     option("fits","path","Actual FITS observation/list path (repeatable)","");option("output","path","JSON output path (stdout default)","");option("csv","path","Per-frame CSV output","");option("capture","path","Explicit post-timing PNG capture (verification only)","");args.addOption(QCommandLineOption("heterogeneous","Native ragged grids (1024,2048,8192,16384,22000)"));
     for(auto name:{"render-only","no-axes","share-contexts","require-gpu","self-test","demo"})args.addOption(QCommandLineOption(name,name));
-    option("stroke-workload","routes","Paired spectrum overlays using thin, native or generic routes (comma-separated)","");
+    option("stroke-workload","routes","Paired spectrum overlays using thin, native, generic-thin or generic routes (comma-separated)","");
+    option("stroke-style","name","Stroke workload pen style: mixed, solid, dash or dash-dot","mixed");
+    option("stroke-png-repeats","N","Record N image rendering and encoding times per export scale","1");
     args.addOption(QCommandLineOption("stroke-no-png","Skip high-DPI PNG rendering in the stroke workload"));
     args.process(app);
     try{

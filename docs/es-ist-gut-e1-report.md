@@ -2,6 +2,8 @@
 
 ## E.1 verification report
 
+This report records the E.1 revision. E.1.1 resolved the software and PNG performance blocker and promoted the wider strokes through its own acceptance gates. [E.1.1 verification](es-ist-gut-e11-report.md).
+
 **Recommendation.** Accept the update-dialog and export destination changes. Keep the existing production trace widths. The thicker renderer works on the native GPU path, reuses the bounded sample and axis cache, and retains an independent software path. It remains a developer prototype because dense dashed overlays are much slower on the CPU and in PNG output. E.4 now includes a separate mean-centered RMS investigation.
 
 ### Entry state and implementation

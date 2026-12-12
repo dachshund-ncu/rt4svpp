@@ -713,7 +713,20 @@ class GLCanvas final:public QOpenGLWidget{
     void clearPending(){pendingRaster_={};surface_.raster=0;cache().surface(state().id,surface_);}
     bool matches(const RasterKey&a,const RasterKey&b){return a.generation==b.generation&&a.display==b.display&&a.owner==b.owner&&a.camera.x.range==b.camera.x.range&&a.camera.y.range==b.camera.y.range&&a.camera.x.logarithmic==b.camera.x.logarithmic&&a.camera.y.logarithmic==b.camera.y.logarithmic&&a.color==b.color&&a.size==b.size&&a.dpr==b.dpr&&a.logicalWidgetRect==b.logicalWidgetRect&&a.pol==b.pol&&a.palette==b.palette&&a.normalized==b.normalized&&a.log==b.log;}
     void paintFallback(QPainter&p,const Scene&s,const Viewport&v,Range range){
-        if(!s.map){clearPending();cache().stage(std::min(cache().budget.staging,MiB));paintSoftware(p,s,v,range,cache().budget.staging/4,&state().axes);cache().stats.stagingBytes=0;return;}
+        if(!s.map){
+            clearPending();
+            auto& manager=cache();
+            const auto remaining=manager.budget.overall-manager.stats.cacheBytes-manager.stats.surfaceBytes;
+            const auto scratch=std::min(manager.budget.staging/4,remaining);
+            const bool wideNative=s.source&&std::any_of(s.traces.cbegin(),s.traces.cend(),
+                [](const Trace& trace){return trace.width>1;});
+            const bool wideConnected=std::any_of(s.polylines.cbegin(),s.polylines.cend(),
+                [](const Polyline& line){return line.connected&&line.width>1&&line.style==Qt::SolidLine;});
+            manager.stage(std::min(manager.budget.staging,wideNative||wideConnected?std::max(MiB,scratch):MiB));
+            const auto clear=qScopeGuard([&]{manager.stats.stagingBytes=0;});
+            paintSoftware(p,s,v,range,scratch,&state().axes);
+            return;
+        }
         if(!s.source){clearPending();paintSoftware(p,s,v,range,cache().budget.staging/4,&state().axes);return;}
         RasterKey key{s.source->generation(),s.source->displayRevision(),s.source->revisions()->owner,s.camera,range,v.physicalPlot.size(),v.dpr,v.logicalWidgetRect,s.pol,s.palette,s.normalized,s.logColor};
         if(!matches(key,pendingKey_)||pendingRaster_.isNull()){

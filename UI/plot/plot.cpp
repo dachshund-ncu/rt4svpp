@@ -1,4 +1,5 @@
 #include "plot.h"
+#include "software_strokes.h"
 #include <QPaintEngine>
 #include <QElapsedTimer>
 #include "data/velocity_grid.h"
@@ -251,35 +252,21 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
     auto rect=v.logicalPlot();p.save();p.setPen(s.foreground);p.setClipRect(rect);
     if(s.grid){QColor grid=s.foreground;grid.setAlpha(55);p.setPen(grid);for(auto t:layout->x) {auto q=v.pixel(s.camera,{t.value,s.camera.y.range.lower});p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));}for(auto t:layout->y){auto q=v.pixel(s.camera,{s.camera.x.range.lower,t.value});p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));}}
     if(paintData){
+    std::size_t rasterized=0;
     for(const auto& line:s.polylines){
         if(!line.point||!line.count)continue;
-        std::size_t first=0,last=line.count;
-        if(line.sorted){
-            auto bound=[&](double key,bool upper){
-                std::size_t a=0,b=line.count;while(a<b){auto mid=a+(b-a)/2;double x=line.point(mid).x();if(x<key||(upper&&x==key))a=mid+1;else b=mid;}return a;
-            };
-            first=bound(s.camera.x.range.lower,false);last=bound(s.camera.x.range.upper,true);
-            if(first) --first;if(last<line.count)++last;
+        if(!rasterized&&line.connected&&line.width>1&&line.style==Qt::SolidLine){
+            rasterized=paintSolidPolylines(p,s.camera,v,scratch,&line,s.polylines.data()+s.polylines.size());
         }
-        const bool dense=line.connected&&last-first>std::size_t(std::max(1,v.physicalPlot.width()))*4;
-        if(line.connected){
+        const auto [first,last]=visiblePolylinePoints(line,s.camera);
+        if(rasterized)--rasterized;
+        else if(line.connected){
             QPen pen(line.color,line.width,line.style);p.setPen(pen);
             QPolygonF points;points.reserve(2049);
             auto flush=[&](bool retain){if(points.size()>1)p.drawPolyline(points);auto end=points.isEmpty()?QPointF():points.back();points.clear();if(retain)points<<end;};
-            // Dense connected curves retain the first, last and extrema in
-            // original order within each physical pixel column. No scientific
-            // resampling or persistent plot array; gaps still break strokes.
-            int column=0;bool have=false;std::array<std::pair<std::size_t,QPointF>,4> envelope;
             auto push=[&](QPointF q){points<<q;if(points.size()==2049)flush(true);};
-            auto emitEnvelope=[&]{if(!have)return;std::sort(envelope.begin(),envelope.end(),[](auto a,auto b){return a.first<b.first;});std::size_t previous=std::numeric_limits<std::size_t>::max();for(auto e:envelope)if(e.first!=previous){push(e.second);previous=e.first;}have=false;};
-            for(std::size_t i=first;i<last;++i){
-                auto q=v.pixel(s.camera,line.point(i));if(!std::isfinite(q.x())||!std::isfinite(q.y())){emitEnvelope();flush(false);continue;}
-                if(!dense){push(q);continue;}
-                const int x=int(std::clamp(std::floor(q.x()*v.dpr),-1e8,1e8));
-                if(!have||x!=column){emitEnvelope();column=x;for(auto& e:envelope)e={i,q};have=true;}
-                else{envelope[3]={i,q};if(q.y()<envelope[1].second.y())envelope[1]={i,q};if(q.y()>envelope[2].second.y())envelope[2]={i,q};}
-            }
-            emitEnvelope();flush(false);
+            visitConnectedPoints(line,s.camera,v,first,last,push,[&]{flush(false);});
+            flush(false);
         }
         const bool densePoints=line.sorted&&last-first>std::size_t(std::max(1,v.physicalPlot.width()))*4;
         // Dense opaque points can be rasterized once into a bounded
@@ -428,7 +415,19 @@ void paintSoftware(QPainter&p,const Scene&s,const Viewport&v,Range color,std::si
     else if(s.source){
         p.save();
         p.setClipRect(v.logicalPlot());
-        for(const auto& trace:s.traces){
+        auto current=s.traces.cbegin();
+        const auto end=s.traces.cend();
+        bool tryRaster=true;
+        while(current!=end){
+            if(tryRaster&&current->width>1){
+                const auto next=std::find_if(current,end,[](const Trace& trace){return trace.width<=1;});
+                if(paintNativeStrokeBand(p,s,v,scratch,&*current,&*current+(next-current))){
+                    current=next;
+                    continue;
+                }
+                tryRaster=false;
+            }
+            const auto& trace=*current++;
             if(!trace.validFor(*s.source))continue;
             const auto& observation=s.source->record(trace.epoch);
             const bool thick=trace.width>1;
