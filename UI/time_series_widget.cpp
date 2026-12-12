@@ -252,6 +252,7 @@ void TimeSeriesWidget::compute()
         auto input=ts::prepare(source_,pol_,selection());auto grid=ts::makeGrid(input,read(periodMin),read(periodMax),read(samplesPerPeak));
         job_=std::make_shared<Job>();job_->count=grid.count;auto state=job_;
         stale_=true;foldValid_=false;computeButton->setEnabled(false);status->setText(result_?tr("Computing — previous result shown"):tr("Queued / computing…"));progressBar->setValue(0);updateButtons();
+        setProperty("glsScanRequests", property("glsScanRequests").toULongLong()+1);
         pool_->start([state,input=std::move(input),grid]() mutable {
             try {state->result=ts::scan(std::move(input),grid,0,[state]{return state->cancel.load();},[state](std::size_t done,std::size_t){state->progress=done;});}
             catch(const std::exception& e){state->error=e.what();}
@@ -356,6 +357,7 @@ void TimeSeriesWidget::updateFold()
         const double f=1/period;
         const bool periodChanged=modelPeriod_!=period;
         if (periodChanged) {
+            setProperty("selectedPeriodFits", property("selectedPeriodFits").toULongLong()+1);
             foldModel_=ts::fit(r.input,f);
             foldSignificance_=f>=r.grid.minimum&&f<=r.grid.maximum?ts::fap(r.input,foldModel_.power,r.grid.maximum):ts::missing;
             modelPeriod_=period;

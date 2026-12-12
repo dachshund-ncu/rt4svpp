@@ -183,6 +183,7 @@ struct Scene {
     std::vector<ErrorBar> errors;
     std::vector<Rectangle> rectangles;
     std::vector<TextAnnotation> text;
+    std::function<void(QPainter&,const Camera&,const Viewport&)> plotOverlay;
     std::vector<LegendEntry> legendEntries;
     LegendStyle legend;
     Interaction interaction;

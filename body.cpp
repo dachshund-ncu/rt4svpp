@@ -617,6 +617,21 @@ void body::makeActions()
     dynSpecM->addSeparator();
     dynSpecM->addMenu(colors);
     dynSpecM->addAction(logScale);
+    auto* observationGaps = dynSpecM->addAction(tr("Observation gaps…"));
+    observationGaps->setObjectName("dynamicSpectrumObservationGaps");
+    connect(observationGaps, &QAction::triggered, dynspecWidget, &heat_map_widget::configureObservationGaps);
+    auto* exportMapImage = dynSpecM->addAction(tr("Export plot as PNG…"));
+    exportMapImage->setObjectName("dynamicSpectrumExportPng");
+    connect(exportMapImage, &QAction::triggered, this, [this] {
+        if (dataTable.empty()) return;
+        const auto suggested = (std::filesystem::u8path(working_directory) / "dynamic-spectrum.png").u8string();
+        const auto destination = chooseExportPath(this, suggested);
+        if (!destination) return;
+        auto* chart = dynspecWidget->heatMapPlot;
+        if (!chart->exportRaster(QString::fromStdString(*destination), chart->size(), chart->devicePixelRatioF()))
+            QMessageBox::warning(this, tr("Export error"), tr("Could not save the Dynamic Spectrum PNG."));
+        else if (automaticExportDestination()) popupMessage("Dynamic Spectrum exported", "Saved PNG to " + *destination);
+    });
     dynSpecM->addSeparator();
     dynSpecM->addAction(normalize);
     dynSpecM->addAction(cancelNormalize);

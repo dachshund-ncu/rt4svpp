@@ -24,7 +24,8 @@ class Rms_sec_widget : public QWidget
     Q_OBJECT
 public:
     spectral_container * dataTable;
-    Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* = nullptr,const rt4plot::DatasetView* = nullptr);
+    Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* = nullptr,
+                   const rt4plot::DatasetView* = nullptr, std::function<rt4plot::Range()> velocityViewport = {});
     ~Rms_sec_widget() override;
     void clearData();
     void suspendIntegrationForExport(bool suspended);
@@ -123,7 +124,13 @@ private:
     std::optional<Revision> preparedRevision_,requestedRevision_;
     std::shared_ptr<const IntegrationResult> displayedIntegration_;
     using Selection=spectral_container::IntegrationSelection;
+    enum IntegrationMode { FullNative, ManualVelocity, ViewportSnapshot };
     Selection requestedSelection_;
+    std::function<rt4plot::Range()> velocityViewport_;
+    std::optional<rt4plot::Range> capturedViewport_;
+    QPushButton* captureViewport_ = new QPushButton(this);
+    void captureIntegrationViewport();
+    void showCapturedBounds();
     Selection selectedIntegration() const;
     void integrationControlsChanged();
     QString integralLabel_;

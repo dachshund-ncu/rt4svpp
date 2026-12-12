@@ -22,6 +22,9 @@ class heat_map_widget : public QWidget
     Q_OBJECT
 
 public:
+    void configureObservationGaps();
+    void setObservationGapThreshold(double days);
+    const std::vector<rt4plot::Range>& observationGaps() const { return observationGaps_; }
     // wskaźnik na kontener z danymi
     spectral_container* dataTable;
     // konstruktor
@@ -221,6 +224,10 @@ private:
     void applyBoundary(bool time, bool lower);
     void refreshSelection(unsigned long x, unsigned long y, bool refreshData);
     void selectVelocityAtEpoch(unsigned long epoch, bool force = false);
+    void rebuildObservationGaps();
+    void paintObservationGaps(QPainter&, const rt4plot::Camera&, const rt4plot::Viewport&) const;
+    double observationGapDays_ = 0.;
+    std::vector<rt4plot::Range> observationGaps_;
     double requestedVelocity_ = 0;
     bool selectedChannelAvailable_ = true;
     unsigned long referenceEpoch_ = 0, referenceChannel_ = 0;

@@ -10,8 +10,9 @@
 #include "export_destination.h"
 #include "rms_sec_widget.h"
 
-Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,const rt4plot::DatasetView* native)
-               : dataTable(dataTable),native_(native?native:&localView_)
+Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,
+                               const rt4plot::DatasetView* native, std::function<rt4plot::Range()> velocityViewport)
+               : dataTable(dataTable),native_(native?native:&localView_),velocityViewport_(std::move(velocityViewport))
 {
     RmsVsTime=new rt4plot::Chart(RmsVsTime_w,resources,nullptr,applicationPlotBackend());tsysVsTime=new rt4plot::Chart(tsysVsTime_w,resources,nullptr,applicationPlotBackend());intVsTime=new rt4plot::Chart(intVsTime_w,resources,nullptr,applicationPlotBackend());
     spectrumOnPopupWindow=new rt4plot::Chart(spectrumOnPopupWindow_w,resources,nullptr,applicationPlotBackend());
@@ -33,9 +34,17 @@ setUpPopupWindow();
     integrationTimer_.setInterval(5);
     connect(&integrationTimer_,&QTimer::timeout,this,&Rms_sec_widget::pollIntegration);
     connect(integrationMode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{
+        if (integrationMode->currentIndex() == ViewportSnapshot) {
+            if (!capturedViewport_) {
+                captureIntegrationViewport();
+                return;
+            }
+            showCapturedBounds();
+        }
         integrationControlsChanged();
         if(isVisible())startIntegration(true);
     });
+    connect(captureViewport_, &QPushButton::clicked, this, &Rms_sec_widget::captureIntegrationViewport);
     for(auto* edit:{integrationLower,integrationUpper}){
         connect(edit,&QLineEdit::textChanged,this,[this]{integrationControlsChanged();});
         connect(edit,&QLineEdit::returnPressed,this,[this]{startIntegration(true);});
@@ -45,6 +54,7 @@ setUpPopupWindow();
 
 Rms_sec_widget::~Rms_sec_widget(){stopIntegration();delete RmsVsTime;delete tsysVsTime;delete intVsTime;delete spectrumOnPopupWindow;}
 void Rms_sec_widget::clearData(){
+    capturedViewport_.reset();
     stopIntegration();preparedRevision_.reset();requestedRevision_.reset();displayedIntegration_.reset();integrationFailed_=false;
     for(auto* plot:{RmsVsTime,tsysVsTime,intVsTime,spectrumOnPopupWindow}){
         for(auto* graph:plot->graphs())graph->data()->clear();
@@ -71,7 +81,9 @@ void Rms_sec_widget::setUpButtons()
     // -- teksty --
     recalculateIntegration->setText("Recalculate integration");
     exportRmsVsTme->setText("Export rms vs time");
-    exportTintVsTme->setText("Export Integrated flux vs time");
+    exportTintVsTme->setText(tr("Export…"));
+    exportTintVsTme->setAccessibleName(tr("Export integrated flux"));
+    exportTintVsTme->setToolTip(tr("Export integrated flux for the displayed domain."));
     exportTsysVsTme->setText("Export Tsys vs time");
     exportAllVSTme->setText("Export all of the above");
     showSelectedSpectrum->setText("Show selected spectrum");
@@ -79,7 +91,12 @@ void Rms_sec_widget::setUpButtons()
     flagOnPopupWindow->setText("Flag");
     autoscaleGraphs->setText("Rescale");
     // -- text edity --
-    integrationMode->addItems({tr("Full native range"),tr("Velocity interval")});
+    integrationMode->addItems({tr("Full native velocity range"),tr("Manual velocity bounds")});
+    if (velocityViewport_) integrationMode->addItem(tr("Captured Dynamic Spectrum viewport"));
+    captureViewport_->setText(tr("Use current viewport"));
+    captureViewport_->setObjectName("diagnosticUseViewport");
+    captureViewport_->setToolTip(tr("Capture the Dynamic Spectrum velocity bounds for all observation times."));
+    captureViewport_->setVisible(bool(velocityViewport_));
     integrationMode->setObjectName("diagnosticIntegrationMode");
     integrationLower->setObjectName("diagnosticIntegrationLower");
     integrationUpper->setObjectName("diagnosticIntegrationUpper");
@@ -291,7 +308,10 @@ void Rms_sec_widget::placeOnGrid()
     RmsVsTime_layout->addWidget(RmsVsTime);
     tsysVsTime_layout->addWidget(tsysVsTime);
     intVsTime_layout->addWidget(intVsTime,1);
-    intVsTime_layout->addWidget(activeIntegration);
+    auto* integrationStatus = new QHBoxLayout;
+    integrationStatus->addWidget(activeIntegration,1);
+    integrationStatus->addWidget(exportTintVsTme);
+    intVsTime_layout->addLayout(integrationStatus);
     // -- grid ma szerokość 16x16 --
     // -- dodajemy trzy ploty --
     grid->addWidget(RmsVsTime_w, 0, 0, 8, 8);
@@ -314,7 +334,6 @@ void Rms_sec_widget::placeOnGrid()
     // -- data export --
     exportVbox->addWidget(exportRmsVsTme);
     exportVbox->addWidget(exportTsysVsTme);
-    exportVbox->addWidget(exportTintVsTme);
     exportVbox->addWidget(exportAllVSTme);
     dataExportGrid->addLayout(exportVbox, 0,0);
     // ---- row stretche ---
@@ -330,7 +349,8 @@ void Rms_sec_widget::placeOnGrid()
     otherToolsGrid->addWidget(endIntegrateLabel,3,0,1,2);
     otherToolsGrid->addWidget(integrationUpper,3,2,1,2);
     otherToolsGrid->addWidget(recalculateIntegration,4,0,1,4);
-    otherToolsGrid->setRowStretch(5,1);
+    otherToolsGrid->addWidget(captureViewport_,5,0,1,4);
+    otherToolsGrid->setRowStretch(6,1);
     tabTools->setObjectName("rmsTools");
     tabTools->addTab(plotSettings,tr("Plot settings"));
     tabTools->addTab(dataExport,tr("Data export"));
@@ -510,7 +530,8 @@ void Rms_sec_widget::fillWithData()
             low=std::min(low,std::min(axis.front(),axis.back()));
             high=std::max(high,std::max(axis.front(),axis.back()));
         }
-        integrationMode->setCurrentIndex(0);
+        integrationMode->setCurrentIndex(FullNative);
+        capturedViewport_.reset();
         integrationLower->setText(QString::number(low,'g',17));
         integrationUpper->setText(QString::number(high,'g',17));
         integrationControlsChanged();
@@ -642,7 +663,8 @@ void Rms_sec_widget::publishIntegration(std::shared_ptr<const IntegrationResult>
     displayedIntegration_=std::move(result);
     if(fluxChanged){
         intVsTime->yAxis->setLabel(integralLabel_);
-        intVsTime->setToolTip({});
+        const auto warning = dataTable->unitDiagnostic().warning();
+        intVsTime->setToolTip(QString::fromStdString(warning));
         const auto values=displayedIntegration_->flux;
         for(int pol=0;pol<4;++pol)intVsTime->graph(pol)->setStableSource((*values)[pol].size(),[this,values,pol](std::size_t i){
             if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
@@ -677,7 +699,11 @@ plot->yAxis->setRange(min_y - (0.05 * diffrence_y), max_y + (0.05 * diffrence_y)
 
 Rms_sec_widget::Selection Rms_sec_widget::selectedIntegration() const
 {
-    if(integrationMode->currentIndex()==0)return Selection::full();
+    if(integrationMode->currentIndex()==FullNative)return Selection::full();
+    if (integrationMode->currentIndex() == ViewportSnapshot) {
+        if (!capturedViewport_) throw std::invalid_argument("Capture a Dynamic Spectrum velocity viewport.");
+        return Selection::velocity(capturedViewport_->lower, capturedViewport_->upper);
+    }
     bool a=false,b=false;
     const auto lo=QLocale::c().toDouble(integrationLower->text(),&a);
     const auto hi=QLocale::c().toDouble(integrationUpper->text(),&b);
@@ -685,9 +711,33 @@ Rms_sec_widget::Selection Rms_sec_widget::selectedIntegration() const
         throw std::invalid_argument("Enter finite, ordered velocity bounds (lower <= upper).");
     return Selection::velocity(lo,hi);
 }
+void Rms_sec_widget::showCapturedBounds()
+{
+    const QSignalBlocker lower(integrationLower), upper(integrationUpper);
+    integrationLower->setText(QString::number(capturedViewport_->lower,'g',17));
+    integrationUpper->setText(QString::number(capturedViewport_->upper,'g',17));
+}
+
+void Rms_sec_widget::captureIntegrationViewport()
+{
+    if (!velocityViewport_ || dataTable->empty()) return;
+    const auto range = velocityViewport_();
+    if (!range.valid()) return;
+    capturedViewport_ = range;
+    const QSignalBlocker mode(integrationMode);
+    integrationMode->setCurrentIndex(ViewportSnapshot);
+    showCapturedBounds();
+    integrationControlsChanged();
+    startIntegration();
+}
+
 void Rms_sec_widget::integrationControlsChanged()
 {
-    const bool explicitRange=integrationMode->currentIndex()==1;
+    const bool explicitRange=integrationMode->currentIndex()!=FullNative;
+    const bool snapshot = integrationMode->currentIndex() == ViewportSnapshot;
+    integrationLower->setReadOnly(snapshot);
+    integrationUpper->setReadOnly(snapshot);
+    recalculateIntegration->setVisible(!snapshot);
     for(auto* field:{static_cast<QWidget*>(integrationLower),static_cast<QWidget*>(integrationUpper),static_cast<QWidget*>(startIntegrateLabel),static_cast<QWidget*>(endIntegrateLabel)})field->setVisible(explicitRange);
     stopIntegration();requestedRevision_.reset();integrationFailed_=false;
     // The plot continues to identify the last applied interval, not drafts.

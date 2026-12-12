@@ -111,6 +111,9 @@ void testIntegration(spectral_container& data)
     expectNear(data.getIntegrate(2, 3).at(0).at(1), 18.0, "integration subrange");
     expectNear(data.getIntegrate(2, 2).at(0).at(1), 0.0, "single-channel trapezoidal integral");
     expectNear(spectral_analysis::integrationNoise({0}, 2, 1, 1), 0.0, "single-channel uncertainty");
+    const SampleRow negative{0.,-4.,-4.};
+    expectNear(spectral_analysis::integrate({0.,1.,3.},negative,1,3),-10.,
+               "masked zero edge retains its trapezoid weight for a negative spectrum");
     expectNear(spectral_analysis::integrate({5, 2, 0}, {2, 10, 20}, 1, 3), 48.0,
                "descending-axis integral");
     expectInvalid([&] { spectral_analysis::integrate({0, 2}, {2, 4}, 1, 3); });

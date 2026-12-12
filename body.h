@@ -70,7 +70,8 @@ public:
     single_spec_widget * ssWidget = new single_spec_widget(&dataTable,dynspecWidget->nativeView(),&plotResources);
     // -- do RMS section --
     light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable,&plotResources);
-    Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView());
+    Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView(),
+        [this]{return dynspecWidget->heatMapPlot->yAxis->range();});
     QComboBox* integrationExportMode = nullptr;
     QSpinBox* integrationReference = nullptr;
     QLineEdit *integrationExportLower=nullptr,*integrationExportUpper=nullptr;

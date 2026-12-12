@@ -11,6 +11,9 @@
 #include <QElapsedTimer>
 #include <QScopeGuard>
 #include <QMessageBox>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QSettings>
 #include <QStyle>
 #include <QToolButton>
 #include <QToolTip>
@@ -158,6 +161,8 @@ void heat_map_widget::setupRenderer(rt4plot::ResourceManager& resources)
     heatMapPlot->host()->setDiagnosticName(tr("Dynamic Spectrum"));
     renderHost_=heatMapPlot->host();
     renderHost_->setObjectName("dynamicSpectrumRenderHost");
+    const double gapDays = QSettings("NCU","RT4SV++").value("DynamicSpectrum/gapThresholdDays").toDouble();
+    if (std::isfinite(gapDays) && gapDays > 0.) setObservationGapThreshold(gapDays);
     selectionBand=new QRubberBand(QRubberBand::Rectangle,heatMapPlot);
     nativeColorScale_=new rt4plot::ColorScaleWidget(colorMapping_,colorbarWidget_w);
     nativeColorScale_->setObjectName("dynamicSpectrumColorScale");
@@ -183,6 +188,84 @@ rt4plot::Range heat_map_widget::nativeCellRange(std::size_t epoch,std::size_t ch
     auto r=grid.row(channel);return {grid.edge(r),grid.edge(r+1)};
 }
 void heat_map_widget::requestMapFrame(){heatMapPlot->replot();}
+
+void heat_map_widget::configureObservationGaps()
+{
+    bool accepted = false;
+    const auto previous = observationGapDays_ > 0. ? QString::number(observationGapDays_,'g',17) : QString();
+    const auto text = QInputDialog::getText(this, tr("Observation gaps"),
+        tr("Mark gaps longer than this many days. Leave empty to turn off."),
+        QLineEdit::Normal, previous, &accepted).trimmed();
+    if (!accepted) return;
+    bool valid = false;
+    const double days = QLocale::c().toDouble(text, &valid);
+    if (!text.isEmpty() && (!valid || !std::isfinite(days) || days <= 0.)) {
+        QMessageBox::warning(this, tr("Observation gaps"), tr("Enter a positive number of days."));
+        return;
+    }
+    setObservationGapThreshold(text.isEmpty() ? 0. : days);
+    QSettings settings("NCU","RT4SV++");
+    settings.setValue("DynamicSpectrum/gapThresholdDays", observationGapDays_);
+}
+
+void heat_map_widget::setObservationGapThreshold(double days)
+{
+    if (!std::isfinite(days) || days < 0. || days == observationGapDays_) return;
+    observationGapDays_ = days;
+    rebuildObservationGaps();
+    if (days > 0.) {
+        scene_.plotOverlay = [this](QPainter& painter, const auto& camera, const auto& viewport) {
+            paintObservationGaps(painter, camera, viewport);
+        };
+    } else scene_.plotOverlay = {};
+    if (firstPlotDone) renderHost_->requestFrame();
+}
+
+void heat_map_widget::rebuildObservationGaps()
+{
+    // Replace the previous generation's geometry, including its allocation.
+    std::vector<rt4plot::Range> gaps;
+    if (observationGapDays_ > 0.) {
+        const auto& epochs = nativeView_.representatives();
+        for (std::size_t i = 1; i < epochs.size(); ++i) {
+            const double lower = nativeView_.record(epochs[i-1]).mjd;
+            const double upper = nativeView_.record(epochs[i]).mjd;
+            if (upper - lower > observationGapDays_) gaps.push_back({lower, upper});
+        }
+    }
+    observationGaps_ = std::move(gaps);
+}
+
+void heat_map_widget::paintObservationGaps(QPainter& painter, const rt4plot::Camera& camera,
+                                          const rt4plot::Viewport& viewport) const
+{
+    const auto range = camera.x.range;
+    auto it = std::lower_bound(observationGaps_.begin(), observationGaps_.end(), range.lower,
+        [](const auto& gap, double lower) { return gap.upper <= lower; });
+    const auto plot = viewport.logicalPlot();
+    const auto metrics = painter.fontMetrics();
+    painter.save();
+    for (; it != observationGaps_.end() && it->lower < range.upper; ++it) {
+        const auto x = [&](double mjd) {
+            return viewport.pixel(camera, {mjd, camera.y.range.upper}).x();
+        };
+        const double left = x(std::max(range.lower, it->lower));
+        const double right = x(std::min(range.upper, it->upper));
+        if (right - left < 1.) continue;
+        const double top = plot.top() + 2.;
+        const auto label = tr("Gap · %1 d").arg(it->upper-it->lower,0,'g',5);
+        const bool showLabel = right - left > metrics.horizontalAdvance(label) + 10;
+        const QRectF rail(left, top, right-left, showLabel ? metrics.height()+4. : 5.);
+        painter.fillRect(rail, QColor(22,22,25,220));
+        painter.setPen(QPen(QColor(246,236,191), 1.0, Qt::DashLine));
+        painter.drawLine(rail.bottomLeft(), rail.bottomRight());
+        if (showLabel) {
+            painter.setPen(QColor(255,249,228));
+            painter.drawText(rail, Qt::AlignCenter, label);
+        }
+    }
+    painter.restore();
+}
 void heat_map_widget::prepareMapFrame()
 {
     if (previewsDirty) fitLinkedPreviews(false);
@@ -443,6 +526,7 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     hiddenRebuildPending_=false;
     firstPlotDone = true;
     nativeView_.publish(*dataTable);
+    rebuildObservationGaps();
     if (renderHost_) renderHost_->collectObsolete();
     homogeneous_=true;
     for(std::size_t i=1;i<nativeView_.size();++i)if(nativeView_.axisId(i)!=nativeView_.axisId(0)){homogeneous_=false;break;}
@@ -1041,6 +1125,7 @@ void heat_map_widget::clearDataset()
     scene_.interaction.reset();
     scene_.segments.clear();
     nativeView_.clear();
+    observationGaps_ = std::vector<rt4plot::Range>{};
     if (renderHost_) renderHost_->collectObsolete();
     cv->setObservation(nullptr);
     for (auto* plot : {spectrumPlot, lcsPlot}) {

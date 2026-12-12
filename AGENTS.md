@@ -45,7 +45,7 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 - `UI/light_curve_widget.*` collects velocity-aligned and AOV curves independently of the live preview; markers, lines, RMS bars, legend, independent viewport, remove/clear/reset and export controls. AOV defaults to velocity bounds; reference channels identify a specific epoch and convert to its physical center interval. Queue multiple independent intervals, Export or Add to Light Curve View; exports use captured per-epoch native bounds and identity. Advanced export settings optionally append velocity provenance to TXT/CSV. Select a collected curve and use **Periodogram** from its context menu/button: an independent analysis tab uses its exact-MJD first-valid deduplicated input, not its plotted points or viewport; Search and Peaks / fold subpanels expose GLS/window/phase/export controls. Amplitude-unit declarations are diagnostic only; mixed-unit curves use all numerically valid samples within selected MJD bounds, with exact-MJD deduplication unchanged. Each tab has its own phase offset control, with the selected period and stable/manual reference anchor determining the effective MJD.
 - `UI/contentviewer.*` shows the selected observation's filename, absolute path, and grouped metadata in a read-only two-column table. Tooltips show exact values and available FITS keyword/HDU provenance. The Copy shortcut and context menu copy selected cells as tab-separated text at full precision. A closed panel defers formatting.
 - **Single Spectrum** receives one native trace at a time from the Dynamic Spectrum context menu, which uses the persistent observation selection and active polarization. The Traces tab lists only collected traces and controls visibility and removal. Repeated adds select or reveal the same generation/observation/polarization pair. The Compare tab reports the native bin covering a velocity entered numerically or selected with a plot click. Its rows distinguish uncovered velocities from nonfinite native amplitudes. **Export plotted observations** writes each represented observation once with all four native polarizations, including observations represented by hidden traces. **Export all observations** remains dataset-wide.
-- `UI/rms_sec_widget.*` displays RMS, Tsys, and integrated flux versus MJD, with synchronized selections and a spectrum popup. The diagnostic workspace defaults to full native velocity integration, with explicit inclusive physical bounds in its Integration tab. It lazily prepares providers and asynchronously computes missing results. Unchanged reactivation preserves the camera, selection and cached data. `UI/rms_selector.*` configures the two RMS windows.
+- `UI/rms_sec_widget.*` displays RMS, Tsys, and integrated flux versus MJD, with synchronized selections and a spectrum popup. The diagnostic workspace defaults to full native velocity integration, with manual inclusive physical bounds or a captured Dynamic Spectrum velocity viewport in its Integration tab. The plot-side Export button uses the displayed result and revision. It lazily prepares providers and asynchronously computes missing results. Unchanged reactivation preserves the camera, selection and cached data. `UI/rms_selector.*` configures the two RMS windows.
 - `UI/integrate_widget.*` supplies the reused two-bound form for integration, averaging, normalization, and light-curve extraction. The standalone integrated flux export defaults to a snapshot of the Dynamic Spectrum physical velocity camera and offers a Use current viewport button; full native range and reference-channel modes remain available, and all observation times are always included. `UI/varcoefscalcwidget.*` supplies the epoch bounds and fractional calibration uncertainty for variability coefficients. `UI/export_dynamic_spectrum_widget.*` supplies export bounds. `UI/calsection.*` implements legacy calibration controls whose menu entry is currently disabled.
 - **Advanced → Rendering settings…** and the permanent status-bar Auto/GPU/CPU selector, actual backend indicator and Diagnostics button control the shared renderer at runtime. Rendering preferences are stored as `Rendering/backend` (`auto`, `gpu`, `cpu`) and `Rendering/detailedProfiling` (default false). Existing and future plots inherit the shared choice without reloading or refitting the scientific model. The optional live FPS indicator (`Rendering/showFps`, default true) counts primary visible canvas swap/paint events, not physical display presentation. See the rendering diagnostics section at the end of this guide.
 - **Dynamic Spectrum → Color Scale** selects Jet, Grayscale, Thermal, Polar, Hot, or Cold. **Set log color scale** is in the Dynamic Spectrum menu. The application restores both preferences at startup. Advanced contains **Darth Mode** and **Export settings…**. The top-level **Help** menu is available in every view, including Welcome, and contains **Shortcuts** and **About**. `body::showShortcutHelp` reads the dynamic-spectrum key sequences from the view and lists the observation table's Copy shortcut. `body::showAbout` uses the version set by `main.cpp`.
@@ -2198,3 +2198,27 @@ mean. An explicit finite legacy `TSYS` supplies the incomplete-pair fallback.
 The diagnostic keeps unavailable epochs as gaps, with an empty CSV field or
 `NA` in fixed-width output. Use disposable files to test metadata and sample
 preservation during FITS write-back.
+
+
+### Es ist gut E.4
+
+The [E.4 report](docs/es-ist-gut-e4-report.md) records the integrated-flux
+dashboard controls and plot-side export. Its viewport snapshot stores physical
+bounds independently of later camera changes and covers all epoch rows.
+Use the same native integration worker and exporter for existing and new
+consumers. The dashboard starts with full native coverage. Standalone export
+starts with the current Dynamic Spectrum velocity viewport and retains explicit
+full-native and reference-channel alternatives.
+
+Dynamic Spectrum's optional Observation gaps setting is a user-defined
+threshold in days, persisted as `DynamicSpectrum/gapThresholdDays` and off
+by default. It draws a clipped time rail between distinct epoch centers
+through the shared plot overlay for CPU, GPU and plot PNG. The rail is
+independent of cells, selection, statistics and scientific exports. Phase
+offset refolds the existing result around the stable anchor and reuses the
+selected-period fit. The Qt regression checks GLS and fit dispatch counters.
+
+The [RMS audit](docs/es-ist-gut-e4-rms-audit.md) records the production kernels,
+cross-project differences and isolated experimental evidence. Estimator
+migration and changes to temporal-cell ownership need explicit maintainer
+approval. E.4 generated artifacts are under `build/es-ist-gut-e4/`.
