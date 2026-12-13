@@ -2304,10 +2304,13 @@ defaults on and persists under `Spectrum3D/synchronizeViewport`. The two
 workspaces exchange the accepted Float64 ranges. The 2D viewport publishes
 coalesced changes, and unchanged incoming ranges preserve the 3D mesh.
 When synchronization is off, **Use Dynamic Spectrum viewport** copies
-X/Y once. With the wheel selector set to a physical axis, the wheel changes
-that range. Ctrl+wheel uses the camera. **Axis ranges and scales…** sets and
-resets physical bounds and display proportions separately. Z remains local
-to 3D regardless of the synchronization setting.
+X/Y once. **Navigation axis** selects which axis the wheel zooms.
+Shift+wheel translates the selected physical interval by 10% of its width
+per notch. Shift+left-drag pans horizontally for velocity or MJD and
+vertically for amplitude. Velocity and MJD stop at the dataset boundaries
+with their displayed widths preserved. Ctrl+wheel uses the camera.
+**Axis ranges and scales…** sets and resets physical bounds and display
+proportions separately. Z remains local to 3D regardless of synchronization.
 
 `data/spectrum_mesh.*` prepares bounded geometry from shared immutable native
 row snapshots for the selected MJD interval and reads its native velocity

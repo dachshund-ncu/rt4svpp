@@ -1368,6 +1368,164 @@ private slots:
         QCOMPARE(restored.dynspecWidget->nativeView().temporalCoverage().threshold(),10.);
     }
 
+    void nativeSpectrumPhysicalPan()
+    {
+        body window;
+        window.resize(1250,830);
+        window.show();
+        auto* map=window.dynspecWidget;
+        *map->dataTable=gpu_test::synthetic(500,160,false,4382,1,true);
+        window.display_dynamic_spectrum();
+        const auto full=map->physicalViewport();
+        const auto middle=[](rt4plot::Range range){
+            return rt4plot::Range{range.lower+.4*range.size(),range.lower+.6*range.size()};
+        };
+        map->setPhysicalViewport(middle(full[0]),middle(full[1]));
+        window.displaySpectrum3D();
+        auto* view=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(view);
+        auto* axisControl=view->findChild<QComboBox*>("spectrum3DWheelAxis");
+        auto* sync=view->findChild<QCheckBox*>("spectrum3DSynchronize");
+        QVERIFY(axisControl && sync && sync->isChecked());
+        auto* host=view->renderHost();
+        const auto settled=[&]{
+            return view->display().mesh && !view->refinementPending() &&
+                host->lastFrame().usable && host->lastFrame().complete;
+        };
+        QTRY_VERIFY(settled());
+        if(qEnvironmentVariableIsSet("RT4SVPP_E61_PAN_REQUIRE_GPU"))QVERIFY(host->lastFrame().gpu);
+        else if(qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software")QVERIFY(!host->lastFrame().gpu);
+        const auto wheel=[&](int axis,QPoint angle,Qt::KeyboardModifiers modifiers){
+            axisControl->setCurrentIndex(axis+1);
+            auto* canvas=host->canvas();
+            const QPointF point=canvas->rect().center();
+            QWheelEvent event(point,point,{},angle,Qt::NoButton,modifiers,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(canvas,&event);
+        };
+        const auto mouse=[&](QEvent::Type type,QPointF offset){
+            auto* canvas=host->canvas();
+            const QPointF point=QPointF(canvas->rect().center())+offset;
+            const auto button=type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton;
+            const auto held=type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton;
+            QMouseEvent event(type,point,point,button,held,Qt::ShiftModifier);
+            QApplication::sendEvent(canvas,&event);
+        };
+        const auto width=[](spectrum3d::Extent range){return range.upper-range.lower;};
+        const auto close=[](double actual,double expected,spectrum3d::Extent scale){
+            const auto tolerance=8*std::numeric_limits<double>::epsilon()*
+                std::max({1.,std::abs(scale.lower),std::abs(scale.upper)});
+            return std::abs(actual-expected)<=tolerance;
+        };
+        const auto sameWidth=[&](spectrum3d::Extent actual,spectrum3d::Extent expected){
+            return close(width(actual),width(expected),expected);
+        };
+        const auto equalsMap=[&]{
+            const auto& ranges=view->physicalRanges();
+            const auto viewport=map->physicalViewport();
+            return viewport[0]==rt4plot::Range(ranges[0].lower,ranges[0].upper) &&
+                viewport[1]==rt4plot::Range(ranges[1].lower,ranges[1].upper);
+        };
+        const auto pose=view->display().camera.matrix(1.);
+        const auto automatic=view->display().bounds[2];
+        QVERIFY(!view->physicalRanges()[2].valid());
+        wheel(2,{0,120},Qt::ShiftModifier);
+        QVERIFY(view->physicalRanges()[2].lower>automatic.lower);
+        QVERIFY(sameWidth(view->physicalRanges()[2],automatic));
+        QTRY_VERIFY(settled());
+        for(int axis=0;axis<3;++axis) {
+            const auto initial=view->display().bounds;
+            wheel(axis,{0,240},Qt::NoModifier);
+            QTRY_VERIFY(settled());
+            const auto zoomed=view->physicalRanges();
+            QVERIFY(width(zoomed[axis])<width(initial[axis]));
+            const auto beforeMap=map->physicalViewport();
+            wheel(axis,axis==0?QPoint(120,0):QPoint(0,120),Qt::ShiftModifier);
+            const auto wheeled=view->physicalRanges();
+            QVERIFY(wheeled[axis].lower>zoomed[axis].lower);
+            QVERIFY(close(wheeled[axis].lower-zoomed[axis].lower,.1*width(zoomed[axis]),zoomed[axis]));
+            QVERIFY(sameWidth(wheeled[axis],zoomed[axis]));
+            QTRY_VERIFY(settled());
+            QSignalSpy notifications(map,&heat_map_widget::physicalViewportChanged);
+            const QPointF offset=axis==2?QPointF(0,55):QPointF(-55,0);
+            mouse(QEvent::MouseButtonPress,{});
+            mouse(QEvent::MouseMove,offset*.5);
+            QVERIFY(view->physicalRanges()[axis].lower>wheeled[axis].lower);
+            mouse(QEvent::MouseMove,offset);
+            mouse(QEvent::MouseButtonRelease,offset);
+            const auto dragged=view->physicalRanges();
+            QVERIFY(dragged[axis].lower>wheeled[axis].lower);
+            QVERIFY(sameWidth(dragged[axis],zoomed[axis]));
+            for(int other=0;other<3;++other)if(other!=axis)QCOMPARE(dragged[other],zoomed[other]);
+            QCOMPARE(view->display().camera.matrix(1.),pose);
+            QVERIFY(equalsMap());
+            if(axis==2)QCOMPARE(map->physicalViewport(),beforeMap);
+            QTRY_VERIFY(settled());
+            QCOMPARE(notifications.count(),axis==2?0:1);
+            QCOMPARE(view->display().mesh->bounds,dragged);
+        }
+
+        for(int axis=0;axis<2;++axis) {
+            const auto previous=view->physicalRanges()[axis];
+            wheel(axis,{0,12000},Qt::ShiftModifier);
+            auto panned=view->physicalRanges()[axis];
+            QCOMPARE(panned.upper,full[axis].upper);
+            QVERIFY(sameWidth(panned,previous));
+            QTRY_VERIFY(settled());
+            const auto finalMesh=view->display().mesh;
+            wheel(axis,{0,120},Qt::ShiftModifier);
+            QCOMPARE(view->physicalRanges()[axis],panned);
+            QCOMPARE(view->display().mesh,finalMesh);
+            QVERIFY(!view->refinementPending());
+            mouse(QEvent::MouseButtonPress,{});
+            mouse(QEvent::MouseMove,{-80,0});
+            QCOMPARE(view->physicalRanges()[axis],panned);
+            mouse(QEvent::MouseMove,{-55,0});
+            mouse(QEvent::MouseButtonRelease,{-55,0});
+            QVERIFY(view->physicalRanges()[axis].upper<panned.upper);
+            QVERIFY(sameWidth(view->physicalRanges()[axis],previous));
+            wheel(axis,{0,-12000},Qt::ShiftModifier);
+            panned=view->physicalRanges()[axis];
+            QCOMPARE(panned.lower,full[axis].lower);
+            QVERIFY(sameWidth(panned,previous));
+            wheel(axis,{0,120},Qt::ShiftModifier);
+            QVERIFY(view->physicalRanges()[axis].lower>panned.lower);
+            QVERIFY(sameWidth(view->physicalRanges()[axis],previous));
+            QVERIFY(equalsMap());
+        }
+
+        sync->setChecked(false);
+        const auto beforeMap=map->physicalViewport();
+        const auto independent=view->physicalRanges();
+        wheel(0,{0,120},Qt::ShiftModifier);
+        QCOMPARE(map->physicalViewport(),beforeMap);
+        QVERIFY(view->physicalRanges()[0].lower>independent[0].lower);
+        sync->setChecked(true);
+        QVERIFY(equalsMap());
+        QCOMPARE(view->physicalRanges()[2],independent[2]);
+        auto fullVelocity=view->physicalRanges();
+        fullVelocity[0]={full[0].lower,full[0].upper};
+        view->setPhysicalRanges(fullVelocity);
+        QTRY_VERIFY(settled());
+        const auto meshAtFull=view->display().mesh;
+        wheel(0,{0,120},Qt::ShiftModifier);
+        QCOMPARE(view->physicalRanges(),fullVelocity);
+        QCOMPARE(view->display().mesh,meshAtFull);
+        QVERIFY(!view->refinementPending());
+        const auto beforeCamera=view->physicalRanges();
+        wheel(2,{0,120},Qt::ControlModifier|Qt::ShiftModifier);
+        QCOMPARE(view->physicalRanges(),beforeCamera);
+        QVERIFY(view->display().camera.zoom>1.);
+        QTRY_VERIFY(settled());
+
+        const auto capture=qEnvironmentVariable("RT4SVPP_E61_PAN_SCREENSHOTS");
+        if(!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            axisControl->setCurrentIndex(1);
+            QCoreApplication::processEvents();
+            QVERIFY(window.grab().save(QDir(capture).filePath("physical-pan.png")));
+        }
+    }
+
     void nativeSpectrumViewport()
     {
         body window;

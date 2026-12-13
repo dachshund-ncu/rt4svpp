@@ -54,6 +54,7 @@ private:
     void applyDomain(spectrum3d::Domain);
     void resetCamera();
     void cameraMoved();
+    void panPhysicalAxis(int axis, double fraction);
     void configureAxes();
     void inspectObservation(int);
     bool input(QWidget*, QEvent*);
@@ -80,6 +81,7 @@ private:
     bool pending_=false, software_=false;
     int selectedEpoch_=-1, selectedChannel_=-1;
     Qt::MouseButton drag_=Qt::NoButton;
+    int physicalDragAxis_=-1;
     QPointF pressed_, previous_;
 };
 #endif

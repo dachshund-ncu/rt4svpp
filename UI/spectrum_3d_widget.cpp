@@ -125,7 +125,15 @@ Spectrum3DWidget::Spectrum3DWidget(heat_map_widget& map,rt4plot::ResourceManager
     options->addStretch();
     button(tr("Axis ranges and scales…"),*options,&Spectrum3DWidget::configureAxes);
     button(tr("Observation gaps…"),*options,&Spectrum3DWidget::gapSettingsRequested);
-    addField(*navigation,tr("&Wheel zoom"),*wheelAxis_);
+    addField(*navigation,tr("Navigation &axis"),*wheelAxis_);
+    wheelAxis_->setToolTip(tr("Wheel zooms the selected axis. Shift+wheel or Shift+left-drag pans a physical axis. "
+                             "Drag horizontally for velocity or MJD and vertically for amplitude. Ctrl+wheel zooms the camera."));
+    auto* panHint=new QLabel(tr("Shift+wheel or Shift+drag to pan"),this);
+    panHint->setToolTip(wheelAxis_->toolTip());
+    panHint->hide();
+    navigation->addWidget(panHint);
+    connect(wheelAxis_,qOverload<int>(&QComboBox::currentIndexChanged),panHint,
+            [panHint](int index){panHint->setVisible(index>0);});
     synchronize_=new QCheckBox(tr("Synchronize with Dynamic Spectrum"),this);
     synchronize_->setObjectName("spectrum3DSynchronize");
     synchronize_->setChecked(settings.value(key("synchronizeViewport"),true).toBool());
@@ -319,6 +327,7 @@ void Spectrum3DWidget::hideEvent(QHideEvent* event)
     if(worker_){job_->cancel.store(true);pending_=true;}
     buildTimer_.stop();
     drag_=Qt::NoButton;
+    physicalDragAxis_=-1;
     QWidget::hideEvent(event);
 }
 
@@ -663,12 +672,44 @@ bool Spectrum3DWidget::exportPng(const QString& path)
     return image.save(path,"PNG");
 }
 
+void Spectrum3DWidget::panPhysicalAxis(int axis,double fraction)
+{
+    const auto range=display_.bounds[axis];
+    if(!range.valid() || range.lower>=range.upper || !std::isfinite(fraction) || fraction==0.)return;
+    auto domain=domain_;
+    spectrum3d::Extent next;
+    if(axis<2) {
+        const auto limit=axis==0?native_.velocityRange():native_.timeRange();
+        const double width=range.upper-range.lower;
+        if(width>=limit.size())return;
+        const double shift=width*fraction;
+        if(shift<=limit.lower-range.lower)next={limit.lower,limit.lower+width};
+        else if(shift>=limit.upper-range.upper)next={limit.upper-width,limit.upper};
+        else next={range.lower+shift,range.upper+shift};
+    }else{
+        // A signed amplitude interval can have finite endpoints even when
+        // its full span overflows. Apply the same shift to both endpoints.
+        const double halfWidth=range.upper*.5-range.lower*.5;
+        next={std::fma(fraction*2.,halfWidth,range.lower),std::fma(fraction*2.,halfWidth,range.upper)};
+    }
+    if(!next.valid() || next.lower>=next.upper || next==range)return;
+    domain[axis]=next;
+    setPhysicalRanges(domain);
+}
+
 bool Spectrum3DWidget::input(QWidget* canvas,QEvent* event)
 {
     auto& camera=display_.camera;
     if(event->type()==QEvent::Wheel){
         const auto* wheel=static_cast<QWheelEvent*>(event);
         const int axis=(wheel->modifiers()&Qt::ControlModifier) ? -1 : wheelAxis_->currentIndex()-1;
+        if(axis>=0 && (wheel->modifiers()&Qt::ShiftModifier)){
+            const auto angle=wheel->angleDelta(), pixels=wheel->pixelDelta();
+            const auto component=[](QPoint delta){return delta.y()?delta.y():delta.x();};
+            const double steps=angle.isNull()?component(pixels)/40.:component(angle)/120.;
+            panPhysicalAxis(axis,steps*.1);
+            return true;
+        }
         const double factor=std::pow(1.13,wheel->angleDelta().y()/120.);
         if(axis<0) {
             camera.zoom=std::clamp(camera.zoom*factor,.42,8.);
@@ -689,10 +730,20 @@ bool Spectrum3DWidget::input(QWidget* canvas,QEvent* event)
     if(event->type()==QEvent::MouseButtonPress){
         const auto* mouse=static_cast<QMouseEvent*>(event);
         drag_=mouse->button();pressed_=previous_=mouse->position();
+        physicalDragAxis_=drag_==Qt::LeftButton && (mouse->modifiers()&Qt::ShiftModifier) &&
+            !(mouse->modifiers()&Qt::ControlModifier) ? wheelAxis_->currentIndex()-1 : -1;
         return true;
     }
     if(event->type()==QEvent::MouseMove && drag_!=Qt::NoButton){
         const auto* mouse=static_cast<QMouseEvent*>(event);
+        if(physicalDragAxis_>=0){
+            const auto delta=mouse->position()-previous_;
+            previous_=mouse->position();
+            const double fraction=physicalDragAxis_==2 ? delta.y()/std::max(canvas->height(),1) :
+                -delta.x()/std::max(canvas->width(),1);
+            panPhysicalAxis(physicalDragAxis_,fraction);
+            return true;
+        }
         if(drag_==Qt::LeftButton && QLineF(pressed_,mouse->position()).length()<4.)return true;
         const auto delta=mouse->position()-previous_;previous_=mouse->position();
         if(drag_==Qt::LeftButton){
@@ -707,14 +758,18 @@ bool Spectrum3DWidget::input(QWidget* canvas,QEvent* event)
     }
     if(event->type()==QEvent::MouseButtonRelease){
         const auto* mouse=static_cast<QMouseEvent*>(event);
-        const bool click=drag_==Qt::LeftButton && QLineF(pressed_,mouse->position()).length()<4.;
+        const bool click=physicalDragAxis_<0 && drag_==Qt::LeftButton && QLineF(pressed_,mouse->position()).length()<4.;
         drag_=Qt::NoButton;
+        physicalDragAxis_=-1;
         if(click && generation_==native_.generation()){
             const auto pick=rt4plot::pickSpectrum(display_,canvas->size(),mouse->position());
             if(pick){selectNative(int(pick->observation),int(pick->channel));emit nativeSelected(selectedEpoch_,selectedChannel_);}
         }
         return true;
     }
-    if(event->type()==QEvent::UngrabMouse || event->type()==QEvent::Hide)drag_=Qt::NoButton;
+    if(event->type()==QEvent::UngrabMouse || event->type()==QEvent::Hide){
+        drag_=Qt::NoButton;
+        physicalDragAxis_=-1;
+    }
     return false;
 }
