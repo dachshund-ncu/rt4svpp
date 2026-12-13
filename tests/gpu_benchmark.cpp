@@ -378,6 +378,113 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
       host.forceSoftware();require(!waitFrame(host).gpu,"Independent software fallback");++cases;
     }
     require(manager.counters().cacheBytes==0&&manager.counters().surfaceBytes==0&&manager.counters().entries==0,"Final resource ownership");++cases;
+    std::cerr<<"masked temporal coverage on CPU and GPU"<<std::endl;
+    for (auto storage : {ExactStorage::Lazy, ExactStorage::Full}) {
+        std::vector<Observation> rows;
+        for (double t : {60000.,60001.,60002.,60042.,60043.}) {
+            Observation row;
+            row.mjd = t;
+            row.channels = {1,2,3,4,5};
+            row.velocityKmPerSecond = t == 60042. ? SharedAxis{2,1,0,-1,-2} : SharedAxis{-2,-1,0,1,2};
+            row.flux[Lhc] = SampleRow(std::vector<float>(5,2.F));
+            row.flux[Rhc] = SampleRow(std::vector<float>(5,4.F));
+            row.stokesStorage = storage;
+            spectral_analysis::deriveStokes(row);
+            rows.push_back(std::move(row));
+        }
+        spectral_container fixture(std::move(rows));
+        view.setTemporalCoverage(GapDisplayMode::Disabled, 0.);
+        view.publish(fixture);
+        scene=sceneFor(view,false);
+        scene.exactColor=false;
+        scene.fixedColor={.5,6.};
+        scene.camera.y.range={-2.,2.};
+        RenderHost host(scene,manager,backend);
+        host.resize(316,164);host.show();
+        for (unsigned p=0; p<polarizationCount; ++p) {
+            scene.pol=Polarization(p);
+            if(gpu) require(waitFrame(host).gpu,"Preloaded exact map uses GL");
+            else waitFrame(host);
+        }
+        const auto unmasked=host.capture();
+        const auto before=manager.counters();
+        const auto generation=view.generation();
+        const auto display=view.displayRevision();
+        StatisticsCache viewportStats;
+        StatisticsMetrics measurements;
+        require(viewportStats.calculate(view,{60008,60036},{-2,2},StokesI,false,measurements).finite==10,
+                "Historical exact viewport population");
+        view.setTemporalCoverage(GapDisplayMode::Markers,10.);
+        waitFrame(host);
+        require(unmasked==host.capture(),"Marker mode shares historical raster geometry");
+        view.setTemporalCoverage(GapDisplayMode::Masked,10.);
+        require(view.epochAt(60007.)==2 && view.epochAt(60037.)==3 &&
+                !hit(view,60022.,0.,StokesI,false),"Masked MJD hit and closed covered endpoints");
+        require(viewportStats.calculate(view,{60008,60036},{-2,2},StokesI,false,measurements).finite==0 &&
+                viewportStats.calculate(view,{60006,60008},{-2,2},StokesI,false,measurements).finite==5,
+                "Coverage revision separates exact viewport populations");
+        const auto originalCamera=scene.camera;
+        for (unsigned p=0; p<polarizationCount; ++p) {
+            scene.pol=Polarization(p);
+            scene.logColor=p%2;
+            scene.normalized=p>=2;
+            scene.palette=p%2 ? Palette::Thermal : Palette::Grayscale;
+            scene.background=p%2 ? QColor(249,249,249) : QColor(35,35,37);
+            const auto frame=waitFrame(host);
+            if(gpu) require(frame.gpu,"Covered runs stay on GL");
+            const auto screen=host.capture().convertToFormat(QImage::Format_ARGB32);
+            const auto vp=host.viewport();
+            const auto raster=softwareMap(scene,vp,scene.fixedColor);
+            const auto checkColor=[&](QRgb pixel, int idx) {
+                const auto& palette=paletteTable(scene.palette);
+                return pixel==palette[idx] || (idx>0 && pixel==palette[idx-1]) ||
+                    (idx<349 && pixel==palette[idx+1]);
+            };
+            const double amplitudes[]={3.,1.,2.,4.};
+            const int index=colorIndex(amplitudes[p],scene.fixedColor,scene.logColor);
+            for(int x=0;x<raster.width();++x) {
+                const double t=vp.physicalCenter(scene.camera,x,0).x();
+                const bool missingTime=t>60007. && t<60037.;
+                for(int y=0;y<raster.height();++y) {
+                    if (missingTime) {
+                        require(raster.pixel(x,y)==0 && screen.pixel(x,y)==scene.background.rgb(),
+                                "Analytical gap pixel is transparent on CPU and neutral on canvas");
+                    } else {
+                        require(raster.pixel(x,y)==paletteTable(scene.palette)[index] && checkColor(screen.pixel(x,y),index),
+                                "Analytical covered pixel preserves its spectral value");
+                    }
+                }
+            }
+        }
+        scene.interaction.selectNative(view,2,2,StokesI,false);
+        waitFrame(host);
+        const auto selectedFrame=host.capture().convertToFormat(QImage::Format_ARGB32);
+        const auto viewport=host.viewport();
+        for (int x=0;x<selectedFrame.width();++x) {
+            const double mjd=viewport.physicalCenter(scene.camera,x,0).x();
+            if (!(mjd>60007. && mjd<60037.)) continue;
+            for (int y=0;y<selectedFrame.height();++y)
+                require(selectedFrame.pixel(x,y)==scene.background.rgb(),"Crosshair and cell outline spare gap pixels");
+        }
+        scene.camera.x.range={60008,60036};
+        if(gpu) require(waitFrame(host).gpu,"Gap-only viewport still uses GL");
+        else waitFrame(host);
+        const auto empty=host.capture().convertToFormat(QImage::Format_ARGB32);
+        for(int y=0;y<empty.height();++y) for(int x=0;x<empty.width();++x)
+            require(empty.pixel(x,y)==scene.background.rgb(),"Selection ink stays out of an uncovered viewport");
+        scene.camera=originalCamera;
+        scene.interaction.reset();
+        view.setTemporalCoverage(GapDisplayMode::Masked,8.);
+        waitFrame(host);
+        view.setTemporalCoverage(GapDisplayMode::Disabled,10.);
+        waitFrame(host);
+        const auto after=manager.counters();
+        require(before.sampleBytes==after.sampleBytes && before.axisBytes==after.axisBytes &&
+                generation==view.generation() && display==view.displayRevision(),"Coverage changes keep resident payload and scientific revisions");
+        view.clear();host.collectObsolete();
+        require(view.temporalCoverage().capacityBytes()==0,"Temporal geometry is released on close");
+        ++cases;
+    }
     std::cerr<<"shared group, cache pressure, replacement and reparent"<<std::endl;
     // Wide irregular grid, real multi-surface share group and cache pressure.
     auto big=synthetic(84,2048,false,123);view.publish(big);scene=sceneFor(view,false);scene.exactColor=false;scene.fixedColor={-.5,7};

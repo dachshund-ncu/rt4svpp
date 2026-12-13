@@ -11,7 +11,9 @@
 #include <QElapsedTimer>
 #include <QScopeGuard>
 #include <QMessageBox>
-#include <QInputDialog>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QLineEdit>
 #include <QSettings>
 #include <QStyle>
@@ -23,6 +25,11 @@
 #include <limits>
 
 namespace {
+
+constexpr auto gapThresholdKey = "DynamicSpectrum/gapThresholdDays";
+constexpr auto gapModeKey = "DynamicSpectrum/gapDisplayMode";
+constexpr std::array gapModes{GapDisplayMode::Disabled, GapDisplayMode::Markers, GapDisplayMode::Masked};
+constexpr std::array gapModeIds{"disabled", "markers", "masked"};
 
 class SpectrumToolLayout final : public QLayout
 {
@@ -161,8 +168,14 @@ void heat_map_widget::setupRenderer(rt4plot::ResourceManager& resources)
     heatMapPlot->host()->setDiagnosticName(tr("Dynamic Spectrum"));
     renderHost_=heatMapPlot->host();
     renderHost_->setObjectName("dynamicSpectrumRenderHost");
-    const double gapDays = QSettings("NCU","RT4SV++").value("DynamicSpectrum/gapThresholdDays").toDouble();
-    if (std::isfinite(gapDays) && gapDays > 0.) setObservationGapThreshold(gapDays);
+    QSettings settings("NCU", "RT4SV++");
+    const double gapDays = settings.value(gapThresholdKey).toDouble();
+    if (TemporalCoverage::validThreshold(gapDays)) {
+        // E.4 encoded enabled markers as a positive threshold and off as zero.
+        const auto mode = settings.value(gapModeKey, "markers").toString();
+        setObservationGapDisplay(mode == "masked" ? GapDisplayMode::Masked :
+            mode == "markers" ? GapDisplayMode::Markers : GapDisplayMode::Disabled, gapDays);
+    }
     selectionBand=new QRubberBand(QRubberBand::Rectangle,heatMapPlot);
     nativeColorScale_=new rt4plot::ColorScaleWidget(colorMapping_,colorbarWidget_w);
     nativeColorScale_->setObjectName("dynamicSpectrumColorScale");
@@ -191,71 +204,93 @@ void heat_map_widget::requestMapFrame(){heatMapPlot->replot();}
 
 void heat_map_widget::configureObservationGaps()
 {
-    bool accepted = false;
-    const auto previous = observationGapDays_ > 0. ? QString::number(observationGapDays_,'g',17) : QString();
-    const auto text = QInputDialog::getText(this, tr("Observation gaps"),
-        tr("Mark gaps longer than this many days. Leave empty to turn off."),
-        QLineEdit::Normal, previous, &accepted).trimmed();
-    if (!accepted) return;
-    bool valid = false;
-    const double days = QLocale::c().toDouble(text, &valid);
-    if (!text.isEmpty() && (!valid || !std::isfinite(days) || days <= 0.)) {
-        QMessageBox::warning(this, tr("Observation gaps"), tr("Enter a positive number of days."));
-        return;
-    }
-    setObservationGapThreshold(text.isEmpty() ? 0. : days);
-    QSettings settings("NCU","RT4SV++");
-    settings.setValue("DynamicSpectrum/gapThresholdDays", observationGapDays_);
+    const auto& coverage = nativeView_.temporalCoverage();
+    QDialog panel(this);
+    panel.setObjectName("observationGapDialog");
+    panel.setWindowTitle(tr("Observation gaps"));
+    auto* layout = new QFormLayout(&panel);
+    auto* mode = new QComboBox(&panel);
+    mode->setObjectName("observationGapDisplayMode");
+    mode->addItems({tr("Disabled"), tr("Mark gaps"), tr("Mask gaps")});
+    mode->setCurrentIndex(int(std::find(gapModes.begin(), gapModes.end(), coverage.mode()) - gapModes.begin()));
+    auto* threshold = new QLineEdit(&panel);
+    threshold->setObjectName("observationGapThresholdDays");
+    if (TemporalCoverage::validThreshold(coverage.threshold()))
+        threshold->setText(QString::number(coverage.threshold(), 'g', 17));
+    const auto updateThreshold = [=] { threshold->setEnabled(mode->currentIndex() != 0); };
+    connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), &panel, updateThreshold);
+    updateThreshold();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &panel);
+    layout->addRow(tr("&Display"), mode);
+    layout->addRow(tr("&Threshold (days)"), threshold);
+    layout->addRow(buttons);
+    double days = coverage.threshold();
+    connect(buttons, &QDialogButtonBox::accepted, &panel, [&] {
+        if (mode->currentIndex() != 0) {
+            bool valid = false;
+            const double parsed = QLocale::c().toDouble(threshold->text().trimmed(), &valid);
+            if (!valid || !TemporalCoverage::validThreshold(parsed)) {
+                QMessageBox::warning(&panel, tr("Observation gaps"), tr("Enter a positive number of days."));
+                threshold->setFocus();
+                return;
+            }
+            days = parsed;
+        }
+        panel.accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &panel, &QDialog::reject);
+    if (panel.exec() != QDialog::Accepted) return;
+    const auto index = mode->currentIndex();
+    setObservationGapDisplay(gapModes[index], days);
+    QSettings settings("NCU", "RT4SV++");
+    settings.setValue(gapModeKey, QString::fromLatin1(gapModeIds[index]));
+    settings.setValue(gapThresholdKey, days);
 }
 
-void heat_map_widget::setObservationGapThreshold(double days)
+void heat_map_widget::setObservationGapDisplay(GapDisplayMode mode, double days)
 {
-    if (!std::isfinite(days) || days < 0. || days == observationGapDays_) return;
-    observationGapDays_ = days;
-    rebuildObservationGaps();
-    if (days > 0.) {
+    const bool coverageChanged = nativeView_.setTemporalCoverage(mode, days);
+    if (nativeView_.temporalCoverage().mode() != GapDisplayMode::Disabled) {
         scene_.plotOverlay = [this](QPainter& painter, const auto& camera, const auto& viewport) {
             paintObservationGaps(painter, camera, viewport);
         };
     } else scene_.plotOverlay = {};
-    if (firstPlotDone) renderHost_->requestFrame();
-}
-
-void heat_map_widget::rebuildObservationGaps()
-{
-    // Replace the previous generation's geometry, including its allocation.
-    std::vector<rt4plot::Range> gaps;
-    if (observationGapDays_ > 0.) {
-        const auto& epochs = nativeView_.representatives();
-        for (std::size_t i = 1; i < epochs.size(); ++i) {
-            const double lower = nativeView_.record(epochs[i-1]).mjd;
-            const double upper = nativeView_.record(epochs[i]).mjd;
-            if (upper - lower > observationGapDays_) gaps.push_back({lower, upper});
-        }
+    if (firstPlotDone) {
+        if (coverageChanged) {
+            if (!selectedChannelAvailable_) setCrosshair(xIndex, yIndex);
+            renderHost_->requestAutomaticColorRange();
+        } else renderHost_->requestFrame();
     }
-    observationGaps_ = std::move(gaps);
 }
 
 void heat_map_widget::paintObservationGaps(QPainter& painter, const rt4plot::Camera& camera,
                                           const rt4plot::Viewport& viewport) const
 {
     const auto range = camera.x.range;
-    auto it = std::lower_bound(observationGaps_.begin(), observationGaps_.end(), range.lower,
-        [](const auto& gap, double lower) { return gap.upper <= lower; });
+    const auto& coverage = nativeView_.temporalCoverage();
+    const auto& gaps = coverage.gaps();
+    const bool masked = coverage.mode() == GapDisplayMode::Masked;
+    const auto interval = [masked](const ObservationGap& gap) {
+        return masked ? gap.uncovered : gap.centers;
+    };
+    auto it = std::lower_bound(gaps.begin(), gaps.end(), range.lower,
+        [&](const auto& gap, double lower) { return interval(gap).upper <= lower; });
     const auto plot = viewport.logicalPlot();
     const auto metrics = painter.fontMetrics();
+    const auto x = [&](double mjd) { return plot.left() + plot.width() * camera.x.fraction(mjd); };
+    const double top = plot.top() + 2.;
     painter.save();
-    for (; it != observationGaps_.end() && it->lower < range.upper; ++it) {
-        const auto x = [&](double mjd) {
-            return viewport.pixel(camera, {mjd, camera.y.range.upper}).x();
-        };
-        const double left = x(std::max(range.lower, it->lower));
-        const double right = x(std::min(range.upper, it->upper));
-        if (right - left < 1.) continue;
-        const double top = plot.top() + 2.;
-        const auto label = tr("Gap · %1 d").arg(it->upper-it->lower,0,'g',5);
-        const bool showLabel = right - left > metrics.horizontalAdvance(label) + 10;
-        const QRectF rail(left, top, right-left, showLabel ? metrics.height()+4. : 5.);
+    for (; it != gaps.end(); ++it) {
+        const auto gap = interval(*it);
+        if (gap.lower >= range.upper) break;
+        const double left = x(std::max(range.lower, gap.lower));
+        const double right = x(std::min(range.upper, gap.upper));
+        const double width = right - left;
+        if (width < 1.) continue;
+        QString label;
+        if (width > 10.) label = tr("Gap · %1 d").arg(it->centers.upper-it->centers.lower,0,'g',5);
+        const bool showLabel = !label.isEmpty() && width > metrics.horizontalAdvance(label) + 10;
+        const QRectF rail(left, top, width, showLabel ? metrics.height()+4. : 5.);
         painter.fillRect(rail, QColor(22,22,25,220));
         painter.setPen(QPen(QColor(246,236,191), 1.0, Qt::DashLine));
         painter.drawLine(rail.bottomLeft(), rail.bottomRight());
@@ -526,7 +561,6 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     hiddenRebuildPending_=false;
     firstPlotDone = true;
     nativeView_.publish(*dataTable);
-    rebuildObservationGaps();
     if (renderHost_) renderHost_->collectObsolete();
     homogeneous_=true;
     for(std::size_t i=1;i<nativeView_.size();++i)if(nativeView_.axisId(i)!=nativeView_.axisId(0)){homogeneous_=false;break;}
@@ -640,8 +674,10 @@ bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
     case QEvent::ToolTip: {
         const auto* help = static_cast<QHelpEvent*>(event);
         if (rect.contains(help->pos()) && !panning && !selecting) {
-            const int epoch = nativeView_.epochAt(nativeCoordinate(help->pos()).x());
-            const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,nativeCoordinate(help->pos()).y());
+            const auto coordinate = nativeCoordinate(help->pos());
+            const int epoch = nativeView_.epochAt(coordinate.x());
+            if (epoch < 0 && showObservationGap(help->pos(), help->globalPos())) return true;
+            const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,coordinate.y());
             if (epoch >= 0 && channel >= 0) {
                 const auto& record = dataTable->observation(epoch);
                 static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};
@@ -761,16 +797,28 @@ void heat_map_widget::pressMap(QMouseEvent* event)
         !activePlotRect().contains(event->position().toPoint()))
         return;
 
-    const int epoch = nativeView_.epochAt(nativeCoordinate(event->position()).x());
-    const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,nativeCoordinate(event->position()).y());
+    const auto coordinate = nativeCoordinate(event->position());
+    const int epoch = nativeView_.epochAt(coordinate.x());
+    const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,coordinate.y());
     if(epoch>=0 && channel>=0) setMapPressed(epoch,channel);
     else if(epoch>=0) {
-        requestedVelocity_=nativeCoordinate(event->position()).y();
+        requestedVelocity_=coordinate.y();
         referenceEpoch_=epoch;
         referenceChannelAvailable_=false;
         velocityChanged_=true;
         selectVelocityAtEpoch(epoch);
-    }
+    } else showObservationGap(event->position().toPoint(), event->globalPosition().toPoint());
+}
+
+bool heat_map_widget::showObservationGap(const QPoint& position, const QPoint& globalPosition)
+{
+    const double mjd = nativeCoordinate(position).x();
+    const auto* gap = nativeView_.temporalCoverage().uncoveredAt(mjd);
+    if (!gap) return false;
+    QToolTip::showText(globalPosition, tr("No observation — gap: %1 days\nMJD %2")
+        .arg(gap->centers.upper - gap->centers.lower, 0, 'g', 6).arg(mjd, 0, 'f', 6),
+        activeCanvas(), activePlotRect());
+    return true;
 }
 
 void heat_map_widget::showSpectrumMenu(const QPoint& position)
@@ -778,12 +826,15 @@ void heat_map_widget::showSpectrumMenu(const QPoint& position)
     if (dataTable->empty() || !activePlotRect().contains(position))
         return;
 
+    const auto globalPosition = activeCanvas()->mapToGlobal(position);
+    if (showObservationGap(position, globalPosition)) return;
+
     const auto epoch = xIndex;
     const auto polarization = selectedPolarization();
     QMenu menu(this);
     auto* addSpectrum = menu.addAction(tr("Add to Single Spectrum View"));
     auto* addLightCurve = menu.addAction(tr("Add to Light Curve View"));
-    auto* chosen = menu.exec(activeCanvas()->mapToGlobal(position));
+    auto* chosen = menu.exec(globalPosition);
     if (chosen == addSpectrum)
         emit addSpectrumRequested(static_cast<int>(epoch), polarization);
     else if (chosen == addLightCurve)
@@ -855,9 +906,14 @@ void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
             scene_.interaction.selectNative(nativeView_,x,y,selectedPolarization(),normalizationB);
         } else {
             scene_.interaction.selection.reset();
-            const auto t=nativeView_.timeRange(),v=nativeView_.velocityRange();
-            scene_.segments={{{time,v.lower},{time,v.upper},Qt::white},
-                             {{t.lower,velocity},{t.upper,velocity},Qt::white}};
+            if (nativeView_.temporalCoverage().hasMaskedCoverage()) {
+                scene_.interaction.selectionWithoutChannel = QPointF(time, velocity);
+            } else {
+                scene_.interaction.selectionWithoutChannel.reset();
+                const auto t = nativeView_.timeRange(), v = nativeView_.velocityRange();
+                scene_.segments={{{time,v.lower},{time,v.upper},Qt::white},
+                                 {{t.lower,velocity},{t.upper,velocity},Qt::white}};
+            }
         }
     }
 
@@ -1126,7 +1182,6 @@ void heat_map_widget::clearDataset()
     scene_.interaction.reset();
     scene_.segments.clear();
     nativeView_.clear();
-    observationGaps_ = std::vector<rt4plot::Range>{};
     if (renderHost_) renderHost_->collectObsolete();
     cv->setObservation(nullptr);
     for (auto* plot : {spectrumPlot, lcsPlot}) {

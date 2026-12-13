@@ -14,6 +14,7 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 | `body.{h,cpp}` | `QMainWindow` controller. Builds menus and the central layout, manages view switching and theming, stages asynchronous loads and reloads on one orchestration QThread (bounded decoder workers where CFITSIO is reentrant), publishes on the GUI thread, and calls processing methods from slots. `QSettings` under `NCU` / `RT4SV++` stores geometry, dark mode, export format, CSV delimiter, optional ISO timestamps and `Export/includeVelocityInfo` (default false), `Export/automaticDestination` (default false), and the dynamic spectrum preferences `DynamicSpectrum/logScale` and `DynamicSpectrum/colorGradient`. |
 | `data/spectral_container.{h,cpp}`, `data/observation.{h,cpp}` | Qt-independent dataset and observation records. The dataset owns its records, coordinates bounded deterministic batch decoding with runtime fallback, validates and publishes loads, provides const access, and coordinates processing for both entry points. Observation properties are formatted on demand from typed declarations in the selected record. |
 | `data/velocity_grid.h` | Non-owning ascending physical bin geometry over native monotone SharedAxis, nearest covered native sample and inclusive center intervals. |
+| `data/temporal_coverage.h` | Float64 distinct-epoch geometry, stable duplicate representatives, shared gap detection and coverage, and an adjacency query that covers epochs skipped by visual LOD. |
 | `data/spectral_storage.h` | Lossless native circular rows, exact lazy or stored Float64 Stokes rows, independent overrides, and shared immutable double coordinate arrays. |
 | `data/storage_policy.*`, `data/system_memory.cpp`, `interface/storage_settings.h` | Qt-independent pre-load sizing and exact mode resolution, native memory probes, and the shared QSettings preference used by Desktop and CLI. |
 | `data/observation_io.*`, `data/observation_flags.*` | Local input classification, list resolution, per-record direct CFITSIO/AVR decoding, runtime reentrancy check, staged format-specific write-back, and flag-list I/O. Already decoded observations can also initialize a dataset directly. |
@@ -2268,3 +2269,19 @@ evaluation has separate reference outputs and requires maintainer approval
 before any production use.
 [Implementation and verification](docs/es-ist-gut-e5-1-report.md) ·
 [Float32 evaluation](docs/es-ist-gut-e5-1-float32-evaluation.md).
+
+### Es ist gut E.6.0
+
+**Dynamic Spectrum → Observation gaps…** applies Disabled, Mark gaps or
+Mask gaps immediately. `DynamicSpectrum/gapDisplayMode` stores `disabled`,
+`markers` or `masked` alongside the existing positive threshold in days.
+Legacy positive thresholds restore marker mode. Masking leaves the open
+interval between the two half-threshold cutoffs uncovered. The same
+`TemporalCoverage` provides the MJD owner to the software raster,
+OpenGL runs, PNG, statistics and hit testing. Keep the physical MJD axis
+and authoritative spectra intact. Change only the coverage revision on
+mask edits so resident samples, velocity arrays and scientific results
+remain reusable. Future surface patches must use `canConnect` on the
+authoritative distinct-epoch indices, including the range skipped by LOD.
+The E.8 bidirectional selection backlog remains pending.
+[E.6.0 verification and measurements](docs/es-ist-gut-e6-0-report.md).

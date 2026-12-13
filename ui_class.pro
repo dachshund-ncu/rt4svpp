@@ -78,6 +78,7 @@ HEADERS += \
     UI/time_series_widget.h \
     data/time_series_analysis.h \
     data/velocity_grid.h \
+    data/temporal_coverage.h \
     UI/custom_ui_elements.h \
     UI/varcoefscalcwidget.h \
     body.h \

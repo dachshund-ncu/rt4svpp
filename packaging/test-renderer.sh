@@ -35,6 +35,9 @@ build_target() {
   exit 1
 }
 
+"${CXX:-c++}" -std=c++17 -Wall -Wextra -I"$root" "$root/tests/test_temporal_coverage.cpp" -o "$work/test-temporal-coverage"
+"$work/test-temporal-coverage"
+
 build_target gpu_benchmark.pro gpu-benchmark
 # Force the independent backend even if this runner happens to have a
 # usable context. Offscreen Qt supplies the widget surface, not OpenGL.

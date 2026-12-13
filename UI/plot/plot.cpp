@@ -114,21 +114,19 @@ std::size_t KeyHash::operator()(const ResourceKey&k)const{
 DatasetView::DatasetView():thread_(QThread::currentThread()),book_(std::make_shared<RevisionBook>()){book_->owner=nextIdentity();clear();}
 DatasetView::~DatasetView(){clear();}
 void DatasetView::checkThread()const{if(thread_!=QThread::currentThread())throw std::logic_error("Plot data accessed outside owner thread");}
-void DatasetView::clear(){checkThread();data_=nullptr;book_->generation=nextIdentity();book_->display=nextIdentity();book_->payload=nextIdentity();book_->rows.clear();timeEdges_.clear();representatives_.clear();cells_.clear();axes_.clear();velocity_={};}
+void DatasetView::clear(){checkThread();data_=nullptr;book_->generation=nextIdentity();book_->display=nextIdentity();book_->payload=nextIdentity();book_->rows.clear();time_.clear();coverageRevision_=0;axes_.clear();velocity_={};}
 void DatasetView::publish(const spectral_container& d){
     checkThread();
-    std::vector<double> times,edges;std::vector<std::size_t> representatives,cells,axes;
+    TemporalCoverage time(d.size(),[&](std::size_t i){return d.observation(i).mjd;},time_.mode(),time_.threshold());
+    std::vector<std::size_t> axes;
     std::vector<std::array<Id,polarizationCount>> rows(d.size());
     std::unordered_map<const double*,std::size_t> ids;Range extent;
-    for(std::size_t i=0;i<d.size();++i){const auto&o=d.observation(i);if(times.empty()||o.mjd!=times.back()){times.push_back(o.mjd);representatives.push_back(i);}cells.push_back(times.size()-1);
+    for(std::size_t i=0;i<d.size();++i){const auto&o=d.observation(i);
         auto[it,_]=ids.emplace(o.velocityKmPerSecond.values().data(),ids.size());axes.push_back(it->second);
         VelocityGrid g(o.velocityKmPerSecond);if(!i)extent={g.edge(0),g.edge(g.size())};else{extent.lower=std::min(extent.lower,g.edge(0));extent.upper=std::max(extent.upper,g.edge(g.size()));}
     }
-    if(!times.empty()){edges.resize(times.size()+1);edges.front()=times.front()-(times.size()==1?.5:(times[1]-times[0])/2);
-        for(std::size_t i=1;i<times.size();++i)edges[i]=times[i-1]+(times[i]-times[i-1])/2;
-        edges.back()=times.back()+(times.size()==1?.5:(times.back()-times[times.size()-2])/2);}
     data_=&d;book_->generation=nextIdentity();book_->display=nextIdentity();book_->payload=nextIdentity();book_->rows=std::move(rows);
-    representatives_=std::move(representatives);cells_=std::move(cells);axes_=std::move(axes);timeEdges_=std::move(edges);velocity_=extent;
+    time_=std::move(time);coverageRevision_=time_.hasMaskedCoverage()?nextIdentity():0;axes_=std::move(axes);velocity_=extent;
 }
 void DatasetView::rowsChanged(std::size_t epoch,unsigned mask){checkThread();for(unsigned p=0;p<4;++p)if(mask&(1u<<p))book_->rows.at(epoch)[p]=nextIdentity();book_->payload=nextIdentity();displayChanged();}
 void DatasetView::displayChanged(){checkThread();book_->display=nextIdentity();}
@@ -136,17 +134,24 @@ const Observation& DatasetView::record(std::size_t i)const{checkThread();if(!dat
 ResourceKey DatasetView::sampleKey(std::size_t i,Polarization p,std::size_t c)const{return {book_->owner,book_->generation,book_->rows.at(i).at(p),i,c,p,ResourceKind::Sample};}
 ResourceKey DatasetView::axisKey(std::size_t i,std::size_t c)const{return {book_->owner,book_->generation,0,axes_.at(i),c,0,ResourceKind::Axis};}
 bool current(const ResourceKey&k,const RevisionBook&b){return k.owner==b.owner&&k.generation==b.generation&&(k.kind==ResourceKind::Axis||(k.index<b.rows.size()&&k.pol<4&&k.revision==b.rows[k.index][k.pol]));}
-Range DatasetView::timeRange()const{return timeEdges_.empty()?Range{}:Range{timeEdges_.front(),timeEdges_.back()};}
-Range DatasetView::timeCell(std::size_t e)const{auto i=cells_.at(e);return {timeEdges_[i],timeEdges_[i+1]};}
-int DatasetView::epochAt(double t)const{if(timeEdges_.empty()||!(t>=timeEdges_.front()&&t<=timeEdges_.back()))return -1;return int(representatives_[std::min(representatives_.size()-1,std::size_t(std::upper_bound(timeEdges_.begin(),timeEdges_.end(),t)-timeEdges_.begin()-1))]);}
+Range DatasetView::timeRange()const{const auto& edges=time_.edges();return edges.empty()?Range{}:Range{edges.front(),edges.back()};}
+Range DatasetView::timeCell(std::size_t e)const{auto cell=time_.cell(time_.distinctIndex(record(e).mjd));return {cell.lower,cell.upper};}
+Range DatasetView::visibleTimeCell(std::size_t e)const{auto cell=time_.visibleCell(time_.distinctIndex(record(e).mjd));return {cell.lower,cell.upper};}
+bool DatasetView::setTemporalCoverage(GapDisplayMode mode,double threshold){
+    checkThread();
+    if (!time_.configure(mode,threshold)) return false;
+    coverageRevision_=time_.hasMaskedCoverage()?nextIdentity():0;
+    return true;
+}
+int DatasetView::epochAt(double t)const{const auto epoch=time_.observationAt(t);return epoch?int(*epoch):-1;}
 int DatasetView::channelAt(std::size_t e,double v)const{return VelocityGrid(record(e).velocityKmPerSecond).nearest(v);}
 double DatasetView::sample(std::size_t e,std::size_t ch,Polarization p,bool n)const{
     const auto&o=record(e);double v=o.flux[p][ch],d=n?o.normalization[p]:1.;if(!std::isfinite(d)||d==0)return nan;v/=d;return std::isfinite(v)?v:nan;
 }
 std::optional<NativeHit> hit(const DatasetView&d,double t,double v,Polarization p,bool n){int e=d.epochAt(t);if(e<0)return {};int ch=d.channelAt(e,v);if(ch<0)return {};const auto&o=d.record(e);return NativeHit{std::size_t(e),std::size_t(ch),o.mjd,o.velocityKmPerSecond[ch],d.sample(e,ch,p,n),d.generation(),d.revisions()->owner};}
-void Interaction::select(const DatasetView&d,QPointF p,Polarization pol,bool n){selection=hit(d,p.x(),p.y(),pol,n);}
+void Interaction::select(const DatasetView&d,QPointF p,Polarization pol,bool n){selectionWithoutChannel.reset();selection=hit(d,p.x(),p.y(),pol,n);}
 void Interaction::move(const DatasetView&d,QPointF p,Polarization pol,bool n){hover=hit(d,p.x(),p.y(),pol,n);}
-void Interaction::selectNative(const DatasetView&d,std::size_t e,std::size_t c,Polarization p,bool n){if(e>=d.size()){selection.reset();return;}const auto&o=d.record(e);if(c>=o.channels.size()){selection.reset();return;}selection=NativeHit{e,c,o.mjd,o.velocityKmPerSecond[c],d.sample(e,c,p,n),d.generation(),d.revisions()->owner};}
+void Interaction::selectNative(const DatasetView&d,std::size_t e,std::size_t c,Polarization p,bool n){selectionWithoutChannel.reset();if(e>=d.size()){selection.reset();return;}const auto&o=d.record(e);if(c>=o.channels.size()){selection.reset();return;}selection=NativeHit{e,c,o.mjd,o.velocityKmPerSecond[c],d.sample(e,c,p,n),d.generation(),d.revisions()->owner};}
 void Interaction::refresh(const DatasetView&d,Polarization p,bool n){for(auto* h:{&selection,&hover}){if(!*h)continue;auto&v=**h;if(v.generation!=d.generation()||v.owner!=d.revisions()->owner||v.epoch>=d.size()||v.channel>=d.record(v.epoch).channels.size()){h->reset();continue;}v.value=d.sample(v.epoch,v.channel,p,n);}}
 Range ColorStats::range(bool log)const{
     if(!finite)return log?Range{.1,1}:Range{0,1};
@@ -296,6 +301,7 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
     AxisLayout local;if(!layout){local=prepareAxes(s,v,p.font());layout=&local;}
     auto rect=v.logicalPlot();p.save();p.setPen(s.foreground);p.setClipRect(rect);
     if(s.grid){QColor grid=s.foreground;grid.setAlpha(55);p.setPen(grid);for(auto t:layout->x) {auto q=v.pixel(s.camera,{t.value,s.camera.y.range.lower});p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));}for(auto t:layout->y){auto q=v.pixel(s.camera,{s.camera.x.range.lower,t.value});p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));}}
+    auto draw=[&](QPointF a,QPointF b,QColor c,Qt::PenStyle style=Qt::SolidLine,double width=1.){auto x=v.pixel(s.camera,a),y=v.pixel(s.camera,b);if(std::isfinite(x.x())&&std::isfinite(x.y())&&std::isfinite(y.x())&&std::isfinite(y.y())){p.setPen(QPen(c,width,style));p.drawLine(x,y);}};
     if(paintData){
     std::size_t rasterized=0;
     for(const auto& line:s.polylines){
@@ -411,14 +417,69 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
         }
         if(!density.isNull())p.drawImage(rect,density);
     }
-    auto draw=[&](QPointF a,QPointF b,QColor c,Qt::PenStyle style=Qt::SolidLine,double width=1.){auto x=v.pixel(s.camera,a),y=v.pixel(s.camera,b);if(std::isfinite(x.x())&&std::isfinite(x.y())&&std::isfinite(y.x())&&std::isfinite(y.y())){p.setPen(QPen(c,width,style));p.drawLine(x,y);}};
+
     for(auto l:s.segments)draw(l.a,l.b,l.color,l.style,l.width);
     for(auto b:s.errors){draw({b.center.x(),b.center.y()-b.minus},{b.center.x(),b.center.y()+b.plus},b.color);for(double y:{b.center.y()-b.minus,b.center.y()+b.plus}){auto q=v.pixel(s.camera,{b.center.x(),y});p.drawLine(q-QPointF(3,0),q+QPointF(3,0));}}
     for(auto a:s.markers){auto q=v.pixel(s.camera,a.center);p.setPen(a.color);p.setBrush(a.color);p.drawEllipse(q,a.radius,a.radius);p.setBrush(Qt::NoBrush);}
     for(auto a:s.rectangles){p.setPen(a.color);auto r=QRectF(v.pixel(s.camera,a.coords.topLeft()),v.pixel(s.camera,a.coords.bottomRight())).normalized();if(a.filled)p.fillRect(r,a.color);else p.drawRect(r);}}
     if(s.plotOverlay)s.plotOverlay(p,s.camera,v);
-    if(s.interaction.selection){auto h=*s.interaction.selection;auto q=v.pixel(s.camera,{h.mjd,h.velocity});p.setPen(s.selectionPen);p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));
-        if(s.map&&s.source&&h.epoch<s.source->size()&&h.channel<s.source->record(h.epoch).channels.size()){auto tr=s.source->timeCell(h.epoch);VelocityGrid g(s.source->record(h.epoch).velocityKmPerSecond);auto row=g.row(h.channel);p.drawRect(QRectF(v.pixel(s.camera,{tr.lower,g.edge(row)}),v.pixel(s.camera,{tr.upper,g.edge(row+1)})).normalized());}}
+    if(s.interaction.selection || s.interaction.selectionWithoutChannel) {
+        const auto& selection = s.interaction.selection;
+        const QPointF point = selection ? QPointF(selection->mjd, selection->velocity) :
+            *s.interaction.selectionWithoutChannel;
+        const auto q = v.pixel(s.camera,point);
+        const bool nativeMap = s.map && s.source && s.source->size();
+        const bool masked = nativeMap && s.source->temporalCoverage().hasMaskedCoverage();
+        const auto color = selection ? s.selectionPen : QPen(Qt::white);
+        QRectF outline;
+        if (selection && nativeMap && selection->epoch < s.source->size() &&
+            selection->channel < s.source->record(selection->epoch).channels.size()) {
+            const auto time = s.source->visibleTimeCell(selection->epoch);
+            const VelocityGrid grid(s.source->record(selection->epoch).velocityKmPerSecond);
+            const auto row = grid.row(selection->channel);
+            outline = QRectF(v.pixel(s.camera,{time.lower,grid.edge(row)}),
+                            v.pixel(s.camera,{time.upper,grid.edge(row+1)})).normalized();
+        }
+        p.save();
+        p.setPen(color);
+        if (!masked) {
+            p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));
+            p.drawLine(QPointF(rect.left(),q.y()),QPointF(rect.right(),q.y()));
+            if (!outline.isNull()) p.drawRect(outline);
+        } else {
+            // Use one short horizontal stroke per run of covered pixel
+            // centers. A complex full-height painter clip would turn this
+            // small overlay into a raster-sized operation for PNG exports.
+            const int width = v.physicalPlot.width();
+            int start = -1;
+            QRectF selectedRun;
+            std::vector<QLineF> horizontal;
+            for (int column = 0; column <= width; ++column) {
+                const bool present = column < width && s.source->epochAt(v.physicalCenter(s.camera,column,0).x()) >= 0;
+                if (present && start < 0) start = column;
+                if (!present && start >= 0) {
+                    const double left = (v.physicalPlot.left() + start) / v.dpr;
+                    const double right = (v.physicalPlot.left() + column) / v.dpr;
+                    horizontal.emplace_back(left,q.y(),right,q.y());
+                    if ((left <= q.x() && q.x() < right) ||
+                        (!outline.isNull() && outline.right() > left && outline.left() < right))
+                        selectedRun = QRectF(left,rect.top(),right-left,rect.height());
+                    start = -1;
+                }
+            }
+            QPen flat(color);
+            flat.setCapStyle(Qt::FlatCap);
+            p.setPen(flat);
+            if (!horizontal.empty()) p.drawLines(horizontal.data(),int(horizontal.size()));
+            if (!selectedRun.isEmpty()) {
+                p.setPen(color);
+                p.setClipRect(selectedRun,Qt::IntersectClip);
+                p.drawLine(QPointF(q.x(),rect.top()),QPointF(q.x(),rect.bottom()));
+                if (!outline.isNull()) p.drawRect(outline);
+            }
+        }
+        p.restore();
+    }
     for(const auto& t:s.text){auto q=v.pixel(s.camera,t.center);if(!std::isfinite(q.x())||!std::isfinite(q.y()))continue;p.setPen(t.color);auto bounds=p.fontMetrics().boundingRect(QRect(0,0,300,200),t.alignment,t.text);p.drawText(QRectF(q,QSizeF(bounds.size())),t.alignment,t.text);}
     p.restore();
     if(s.legend.visible&&!s.legendEntries.empty()){

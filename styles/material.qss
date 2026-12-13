@@ -302,6 +302,7 @@ QLineEdit#diagnosticIntegrationUpper,
 QLineEdit#integrationExportLower,
 QLineEdit#integrationExportUpper,
 QLineEdit#singleSpectrumReference,
+QLineEdit#observationGapThresholdDays,
 QDialog#sessionDialog QLineEdit,
 QDialog#sessionDialog QPlainTextEdit,
 QDialog#renderingDiagnosticsDialog QPlainTextEdit {
@@ -315,6 +316,7 @@ QLineEdit#diagnosticIntegrationUpper:focus,
 QLineEdit#integrationExportLower:focus,
 QLineEdit#integrationExportUpper:focus,
 QLineEdit#singleSpectrumReference:focus,
+QLineEdit#observationGapThresholdDays:focus,
 QDialog#sessionDialog QLineEdit:focus,
 QDialog#sessionDialog QPlainTextEdit:focus {
     border-color: #C2185B;

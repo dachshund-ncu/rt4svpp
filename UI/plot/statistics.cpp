@@ -23,11 +23,6 @@ using Interval=std::pair<std::size_t,std::size_t>;
 
 double milliseconds(const QElapsedTimer& t){return t.nsecsElapsed()/1e6;}
 
-Interval timeOverlap(const std::vector<double>& edges,Range r){
-    if(edges.size()<2||!r.valid()||r.upper<=edges.front()||r.lower>=edges.back())return {};
-    return {std::size_t(std::upper_bound(edges.begin(),edges.end(),r.lower)-edges.begin()-1),
-            std::size_t(std::lower_bound(edges.begin(),edges.end(),r.upper)-edges.begin())};
-}
 Interval nativeOverlap(const Observation& o,Range v){
     VelocityGrid grid(o.velocityKmPerSecond);
     auto [l,h]=grid.overlap(v.lower,v.upper);
@@ -260,7 +255,7 @@ std::optional<ColorStats> select(const std::vector<RowSlice>& rows,std::size_t k
 } // namespace
 
 struct StatisticsCache::Impl {
-    struct ViewResult {Range t,v;Polarization pol;bool normalized;ColorStats stats;};
+    struct ViewResult {Range t,v;Polarization pol;bool normalized;Id coverage;ColorStats stats;};
     Id owner=0,generation=0,display=0;
     std::vector<ViewResult> results;
     std::array<std::vector<RowSummary>,8> summaries;
@@ -327,10 +322,17 @@ struct StatisticsCache::Impl {
     ColorStats compute(const DatasetView& d,Range t,Range v,Polarization p,bool norm,StatisticsMetrics&m){
         const unsigned mode=unsigned(p)+4*unsigned(norm);
         if(!geometryValid||!(geometryRange==v)){geometry.clear();geometryRange=v;geometryValid=true;}
-        auto [a,b]=timeOverlap(d.timeEdges(),t);
+        if(!t.valid())return {};
+        const auto& coverage=d.temporalCoverage();
+        auto [a,b]=coverage.overlapping({t.lower,t.upper});
+        const bool masked=coverage.hasMaskedCoverage();
         std::vector<RowSlice> rows;rows.reserve(b-a);
         std::size_t count=0,validCells=0;
         for(auto i=a;i<b;++i){
+            if(masked){
+                const auto cell=coverage.visibleCell(i);
+                if(!(cell.lower<cell.upper))continue;
+            }
             auto e=d.representatives()[i];const auto& o=d.record(e);
             auto id=d.axisId(e);auto it=geometry.find(id);Interval interval;
             if(it==geometry.end()){
@@ -381,7 +383,7 @@ ColorStats StatisticsCache::calculate(const DatasetView& d,Range t,Range v,Polar
     d.checkThread();
     auto& cache=*impl_;QElapsedTimer lookup;lookup.start();
     cache.reset(d,m);
-    auto it=std::find_if(cache.results.begin(),cache.results.end(),[&](const Impl::ViewResult& e){return e.t==t&&e.v==v&&e.pol==p&&e.normalized==norm;});
+    auto it=std::find_if(cache.results.begin(),cache.results.end(),[&](const Impl::ViewResult& e){return e.t==t&&e.v==v&&e.pol==p&&e.normalized==norm&&e.coverage==d.coverageRevision();});
     m.lookupMs+=milliseconds(lookup);
     if(it!=cache.results.end()){
         ++m.hits;auto result=*it;std::rotate(it,it+1,cache.results.end());m.cacheBytes=cache.bytes();return result.stats;
@@ -389,7 +391,7 @@ ColorStats StatisticsCache::calculate(const DatasetView& d,Range t,Range v,Polar
     ++m.misses;
     auto result=cache.compute(d,t,v,p,norm,m);
     if(cache.results.size()==viewportLimit)cache.results.erase(cache.results.begin());
-    cache.results.push_back({t,v,p,norm,result});
+    cache.results.push_back({t,v,p,norm,d.coverageRevision(),result});
     m.cacheBytes=cache.bytes();return result;
 }
 ColorStats exactStatistics(const DatasetView& d,Range t,Range v,Polarization p,bool norm){

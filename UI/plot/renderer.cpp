@@ -675,7 +675,7 @@ class GLCanvas final:public QOpenGLWidget{
     QMetaObject::Connection destroyConnection_;
     SurfaceAccount surface_;
     QImage pendingRaster_;
-    struct RasterKey{Id generation=0,display=0,owner=0;Camera camera;Range color;QSize size;double dpr=1;std::optional<QRectF> logicalWidgetRect;Polarization pol=StokesI;Palette palette=Palette::Jet;bool normalized=false,log=false;};
+    struct RasterKey{Id generation=0,display=0,owner=0;Camera camera;Range color;QSize size;double dpr=1;std::optional<QRectF> logicalWidgetRect;Polarization pol=StokesI;Palette palette=Palette::Jet;bool normalized=false,log=false;Id coverage=0;};
     RasterKey pendingKey_;
     // One viewport-sized exact geometry mapping. Style, selection and row
     // mutations cannot change native cell ownership.
@@ -736,7 +736,7 @@ class GLCanvas final:public QOpenGLWidget{
         surface_=account;
     }
     void clearPending(){pendingRaster_={};surface_.raster=0;cache().surface(state().id,surface_);}
-    bool matches(const RasterKey&a,const RasterKey&b){return a.generation==b.generation&&a.display==b.display&&a.owner==b.owner&&a.camera.x.range==b.camera.x.range&&a.camera.y.range==b.camera.y.range&&a.camera.x.logarithmic==b.camera.x.logarithmic&&a.camera.y.logarithmic==b.camera.y.logarithmic&&a.color==b.color&&a.size==b.size&&a.dpr==b.dpr&&a.logicalWidgetRect==b.logicalWidgetRect&&a.pol==b.pol&&a.palette==b.palette&&a.normalized==b.normalized&&a.log==b.log;}
+    bool matches(const RasterKey&a,const RasterKey&b){return a.generation==b.generation&&a.display==b.display&&a.owner==b.owner&&a.coverage==b.coverage&&a.camera.x.range==b.camera.x.range&&a.camera.y.range==b.camera.y.range&&a.camera.x.logarithmic==b.camera.x.logarithmic&&a.camera.y.logarithmic==b.camera.y.logarithmic&&a.color==b.color&&a.size==b.size&&a.dpr==b.dpr&&a.logicalWidgetRect==b.logicalWidgetRect&&a.pol==b.pol&&a.palette==b.palette&&a.normalized==b.normalized&&a.log==b.log;}
     void paintFallback(QPainter&p,const Scene&s,const Viewport&v,Range range){
         if(!s.map){
             clearPending();
@@ -753,7 +753,7 @@ class GLCanvas final:public QOpenGLWidget{
             return;
         }
         if(!s.source){clearPending();paintSoftware(p,s,v,range,cache().budget.staging/4,&state().axes);return;}
-        RasterKey key{s.source->generation(),s.source->displayRevision(),s.source->revisions()->owner,s.camera,range,v.physicalPlot.size(),v.dpr,v.logicalWidgetRect,s.pol,s.palette,s.normalized,s.logColor};
+        RasterKey key{s.source->generation(),s.source->displayRevision(),s.source->revisions()->owner,s.camera,range,v.physicalPlot.size(),v.dpr,v.logicalWidgetRect,s.pol,s.palette,s.normalized,s.logColor,s.source->coverageRevision()};
         if(!matches(key,pendingKey_)||pendingRaster_.isNull()){
             clearPending();auto account=surface_;account.raster=std::size_t(v.physicalPlot.width())*v.physicalPlot.height()*4;
             if(!cache().surface(state().id,account))throw Unavailable("Software fallback requires independent surface");
@@ -1037,9 +1037,9 @@ class GLCanvas final:public QOpenGLWidget{
         auto&d=*s.source;const int w=v.physicalPlot.width(),height=v.physicalPlot.height();if(!w||!height)return;
         if(height>state().caps.maxTexture)throw Unavailable("Viewport lookup exceeds GL texture limit");
         const auto baseBytes=std::size_t(w)*(sizeof(MapRun)+sizeof(int)+64)+slotBytes;
-        RasterKey key;key.generation=d.generation();key.owner=d.revisions()->owner;key.camera=s.camera;
+        RasterKey key;key.generation=d.generation();key.owner=d.revisions()->owner;key.coverage=d.coverageRevision();key.camera=s.camera;
         key.size=v.physicalPlot.size();key.dpr=v.dpr;key.logicalWidgetRect=v.logicalWidgetRect;
-        const bool geometryChanged=!matches(key,geometryKey_)||mapGeometry_.columns.empty();
+        const bool geometryChanged=!matches(key,geometryKey_);
         if(geometryChanged){
             QElapsedTimer geometryTimer;geometryTimer.start();
             mapGeometry_={};mappingTextureValid_=false;geometryKey_={};

@@ -2,6 +2,7 @@
 #define RT4SV_PLOT_H
 
 #include "data/spectral_container.h"
+#include "data/temporal_coverage.h"
 #include <QColor>
 #include <QImage>
 #include <QPainter>
@@ -105,18 +106,23 @@ public:
     Range timeRange() const;
     Range velocityRange() const { return velocity_; }
     Range timeCell(std::size_t epoch) const;
+    Range visibleTimeCell(std::size_t epoch) const;
+    bool setTemporalCoverage(GapDisplayMode, double threshold);
+    const TemporalCoverage& temporalCoverage() const { return time_; }
+    Id coverageRevision() const { return coverageRevision_; }
     int epochAt(double mjd) const;
     int channelAt(std::size_t epoch,double velocity) const;
-    const std::vector<double>& timeEdges() const { return timeEdges_; }
-    const std::vector<std::size_t>& representatives() const { return representatives_; }
+    const std::vector<double>& timeEdges() const { return time_.edges(); }
+    const std::vector<std::size_t>& representatives() const { return time_.representatives(); }
     double sample(std::size_t epoch,std::size_t channel,Polarization pol,bool normalized) const;
     void checkThread() const;
 private:
     const spectral_container* data_=nullptr;
     QThread* thread_;
     std::shared_ptr<RevisionBook> book_;
-    std::vector<double> timeEdges_;
-    std::vector<std::size_t> representatives_,cells_,axes_;
+    TemporalCoverage time_;
+    Id coverageRevision_=0;
+    std::vector<std::size_t> axes_;
     Range velocity_;
 };
 bool current(const ResourceKey&,const RevisionBook&);
@@ -129,11 +135,12 @@ struct NativeHit { std::size_t epoch=0,channel=0; double mjd=0,velocity=0,value=
 std::optional<NativeHit> hit(const DatasetView&,double mjd,double velocity,Polarization,bool normalized);
 struct Interaction {
     std::optional<NativeHit> selection,hover;
+    std::optional<QPointF> selectionWithoutChannel;
     void select(const DatasetView&,QPointF coordinate,Polarization,bool);
     void move(const DatasetView&,QPointF coordinate,Polarization,bool);
     void selectNative(const DatasetView&,std::size_t epoch,std::size_t channel,Polarization,bool);
     void refresh(const DatasetView&,Polarization,bool);
-    void reset() {selection.reset();hover.reset();}
+    void reset() {selection.reset();hover.reset();selectionWithoutChannel.reset();}
 };
 struct ColorStats {
     double floor=0,percentile=0;

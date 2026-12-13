@@ -8,7 +8,7 @@
 #include <QClipboard>
 #include <fitsio.h>
 #include <QFileDialog>
-#include <QInputDialog>
+#include <QComboBox>
 #include <QProgressBar>
 #include <thread>
 #include <map>
@@ -1128,20 +1128,26 @@ private slots:
         const auto initial=map->heatMapPlot->renderImage(map->heatMapPlot->size(),1.5);
         auto& resources=map->heatMapPlot->resources();
         const auto before=resources.counters();
-        QVERIFY(map->observationGaps().empty());
+        QVERIFY(native.temporalCoverage().gaps().empty());
         auto frame=host->lastFrame().frame;
         auto* options=window.dynSpecM->findChild<QAction*>("dynamicSpectrumObservationGaps");
         QVERIFY(options);
         QTimer::singleShot(0,&window,[]{
-            if (auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
-                dialog->setTextValue("7");dialog->accept();
-            }
+            auto* dialog=QApplication::activeModalWidget();
+            dialog->findChild<QComboBox*>("observationGapDisplayMode")->setCurrentIndex(1);
+            dialog->findChild<QLineEdit*>("observationGapThresholdDays")->setText("7");
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });
         options->trigger();
         QCOMPARE(QSettings("NCU","RT4SV++").value("DynamicSpectrum/gapThresholdDays").toDouble(),7.);
-        QCOMPARE(map->observationGaps(),(std::vector<rt4plot::Range>{{60010,60035}}));
-        map->setObservationGapThreshold(3.);
-        QCOMPARE(map->observationGaps(),(std::vector<rt4plot::Range>{{60001,60008},{60010,60035}}));
+        const auto gaps = [&] {
+            std::vector<rt4plot::Range> intervals;
+            for (const auto& gap : native.temporalCoverage().gaps()) intervals.emplace_back(gap.centers.lower,gap.centers.upper);
+            return intervals;
+        };
+        QCOMPARE(gaps(),(std::vector<rt4plot::Range>{{60010,60035}}));
+        map->setObservationGapDisplay(GapDisplayMode::Markers,3.);
+        QCOMPARE(gaps(),(std::vector<rt4plot::Range>{{60001,60008},{60010,60035}}));
         QTRY_VERIFY(host->lastFrame().complete && host->lastFrame().frame!=frame);
         const auto after=resources.counters();
         QCOMPARE(after.sampleBytes,before.sampleBytes);
@@ -1201,10 +1207,164 @@ private slots:
             }
             QVERIFY(marked.save(QDir(captures).filePath("dynamic-spectrum-plot.png")));
         }
-        map->setObservationGapThreshold(0.);
-        QVERIFY(map->observationGaps().empty());
+        map->setObservationGapDisplay(GapDisplayMode::Disabled,0.);
+        QVERIFY(native.temporalCoverage().gaps().empty());
         map->clearDataset();
-        QVERIFY(map->observationGaps().empty());
+        QVERIFY(native.temporalCoverage().gaps().empty());
+    }
+
+    void temporalGapMasking()
+    {
+        using Mode = GapDisplayMode;
+        QSettings settings("NCU","RT4SV++");
+        settings.setValue("DynamicSpectrum/gapThresholdDays", 10.);
+        {
+            body migrated;
+            QCOMPARE(migrated.dynspecWidget->nativeView().temporalCoverage().mode(),Mode::Markers);
+        }
+        settings.setValue("DynamicSpectrum/gapThresholdDays", 0.);
+        {
+            body disabled;
+            QCOMPARE(disabled.dynspecWidget->nativeView().temporalCoverage().mode(),Mode::Disabled);
+        }
+        settings.setValue("DynamicSpectrum/gapThresholdDays", 10.);
+        settings.setValue("DynamicSpectrum/gapDisplayMode", "disabled");
+        body window;
+        window.resize(1440,900);
+        window.show();
+        auto* map = window.dynspecWidget;
+        auto* plot = map->heatMapPlot;
+        auto* host = map->renderHost();
+        auto& native = map->nativeView();
+        QCOMPARE(native.temporalCoverage().mode(),Mode::Disabled);
+        const double epochs[]={60000,60001,60002,60042,60043};
+        auto records = gpu_test::synthetic(5,256,false,146,1,true).observations();
+        for (std::size_t i=0;i<records.size();++i) records[i].mjd=epochs[i];
+        *map->dataTable=spectral_container(std::move(records));
+        window.display_dynamic_spectrum();
+        QTRY_VERIFY(host->lastFrame().complete && !host->hasPendingFrame());
+        if (qEnvironmentVariableIsSet("RT4SVPP_E60_REQUIRE_GPU")) QVERIFY(host->lastFrame().gpu);
+        map->setMapPressed(2,95);
+        const double velocity = native.record(2).velocityKmPerSecond[95];
+        const auto camera = plot->xAxis->range();
+        const auto gen = native.generation();
+        const auto raw = native.sampleKey(2,StokesI,0);
+        const auto position = [&] (double t) {
+            return QPoint(qRound(plot->xAxis->coordToPixel(t)),qRound(plot->yAxis->coordToPixel(velocity)));
+        };
+        const auto before = plot->renderImage(plot->size(),1.5);
+        auto* choices = window.dynSpecM->findChild<QAction*>("dynamicSpectrumObservationGaps");
+        const auto captures=qEnvironmentVariable("RT4SVPP_E60_SCREENSHOTS");
+        if (!captures.isEmpty()) QVERIFY(QDir().mkpath(captures));
+        QTimer::singleShot(0,&window,[&] {
+            auto* dialog = QApplication::activeModalWidget();
+            dialog->findChild<QComboBox*>("observationGapDisplayMode")->setCurrentIndex(2);
+            if (!captures.isEmpty()) QVERIFY(dialog->grab().save(QDir(captures).filePath("gap-settings.png")));
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        QVERIFY(choices);
+        choices->trigger();
+        QCOMPARE(native.temporalCoverage().mode(),Mode::Masked);
+        QCOMPARE(settings.value("DynamicSpectrum/gapDisplayMode").toString(),QString("masked"));
+        QCOMPARE(settings.value("DynamicSpectrum/gapThresholdDays").toDouble(),10.);
+        QCOMPARE(native.generation(),gen);
+        QVERIFY(native.sampleKey(2,StokesI,0)==raw);
+        QCOMPARE(plot->xAxis->range(),camera);
+        QCOMPARE(map->xIndex,2UL);
+        QCOMPARE(native.visibleTimeCell(2).upper,60007.);
+        QCOMPARE(native.visibleTimeCell(3).lower,60037.);
+        const auto checks = [&] {
+            QSignalSpy spectra(map,&heat_map_widget::addSpectrumRequested);
+            QSignalSpy curves(map,&heat_map_widget::addLightCurveRequested);
+            auto* canvas=host->canvas();
+            const auto inside = position(60022.);
+            QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,inside);
+            QCOMPARE(map->xIndex,2UL);
+            QContextMenuEvent menu(QContextMenuEvent::Mouse,inside,canvas->mapToGlobal(inside));
+            // Escape the old blocking menu if the regression resurfaces.
+            bool opened = false;
+            QTimer closeMenu;
+            closeMenu.setSingleShot(true);
+            connect(&closeMenu,&QTimer::timeout,&window,[&] {
+                if (auto* popup=QApplication::activePopupWidget()) { opened=true; popup->close(); }
+            });
+            closeMenu.start(0);
+            QApplication::sendEvent(plot,&menu);
+            closeMenu.stop();
+            QVERIFY(!opened);
+            QCOMPARE(spectra.count(),0);
+            QCOMPARE(curves.count(),0);
+            QHelpEvent tooltip(QEvent::ToolTip,inside,canvas->mapToGlobal(inside));
+            QApplication::sendEvent(plot,&tooltip);
+            QVERIFY(QToolTip::text().contains("No observation"));
+            QVERIFY(QToolTip::text().contains("40 days"));
+            QToolTip::hideText();
+            QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,position(60040.));
+            QCOMPARE(map->xIndex,3UL);
+        };
+        checks();
+        QVERIFY(plot->renderImage(plot->size(),1.5)!=before);
+        const auto frame = host->lastFrame().frame;
+        plot->xAxis->setRange(60009.,60035.);
+        plot->replot();
+        QTRY_VERIFY(host->lastFrame().complete && host->lastFrame().frame!=frame);
+        QCOMPARE(map->xIndex,3UL);
+        QCOMPARE(rt4plot::exactStatistics(native,{60009.,60035.},native.velocityRange(),StokesI,false).finite,std::size_t(0));
+        plot->xAxis->setRange(camera);
+        plot->replot();
+        {
+            QTemporaryDir output;
+            QVERIFY(output.isValid());
+            const auto priorDialogs = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+            QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+            const auto restore=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,priorDialogs);});
+            auto* png = window.dynSpecM->findChild<QAction*>("dynamicSpectrumExportPng");
+            QVERIFY(png);
+            QTimer::singleShot(0,&window,[&] {
+                if (auto* chooser=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                    chooser->setDirectory(output.path());
+                    chooser->selectFile("masked.png");
+                    QMetaObject::invokeMethod(chooser,"accept");
+                }
+            });
+            png->trigger();
+            QImage exported(output.filePath("masked.png"));
+            const auto expected = plot->renderImage(plot->size(),plot->devicePixelRatioF());
+            QVERIFY(!exported.isNull());
+            exported.setDevicePixelRatio(expected.devicePixelRatio());
+            QCOMPARE(exported.convertToFormat(QImage::Format_ARGB32), expected.convertToFormat(QImage::Format_ARGB32));
+        }
+        if (!captures.isEmpty()) {
+            const auto save = [&](const QString& name) {
+                for (bool dark : {false,true}) {
+                    window.set_dark_mode(dark);
+                    const auto previous = host->lastFrame().frame;
+                    plot->replot();
+                    QTRY_VERIFY(host->lastFrame().complete && host->lastFrame().frame!=previous);
+                    const auto stem=QString("%1-%2").arg(name,dark?"dark":"light");
+                    QVERIFY(window.grab().save(QDir(captures).filePath(stem+".png")));
+                    QVERIFY(plot->renderImage(plot->size(),1.5).save(QDir(captures).filePath(stem+"-plot.png")));
+                }
+            };
+            save("synthetic");
+            const auto list=qEnvironmentVariable("RT4SVPP_E60_OBSERVATIONS");
+            if (!list.isEmpty()) {
+                spectral_container observed;
+                observed.load({list.toStdString()});
+                map->clearDataset();
+                *map->dataTable=std::move(observed);
+                window.display_dynamic_spectrum();
+                map->setObservationGapDisplay(Mode::Masked,30.);
+                QVERIFY(!native.temporalCoverage().gaps().empty());
+                save("cepheus-a");
+            }
+        }
+        map->clearDataset();
+        QCOMPARE(native.temporalCoverage().capacityBytes(),std::size_t(0));
+        QCOMPARE(native.temporalCoverage().mode(),Mode::Masked);
+        body restored;
+        QCOMPARE(restored.dynspecWidget->nativeView().temporalCoverage().mode(),Mode::Masked);
+        QCOMPARE(restored.dynspecWidget->nativeView().temporalCoverage().threshold(),10.);
     }
 
     void liveFpsCounter()
@@ -1796,8 +1956,17 @@ private slots:
         QVERIFY(session_history::read().empty());
     }
 
+    void welcomeResumeAndFailure_data()
+    {
+        QTest::addColumn<QString>("storagePreference");
+        QTest::newRow("exact-lazy") << QString("exact_lazy");
+        QTest::newRow("exact-full") << QString("exact_full");
+    }
+
     void welcomeResumeAndFailure()
     {
+        QFETCH(QString,storagePreference);
+        QSettings("NCU","RT4SV++").setValue("Performance/spectralStorageMode",storagePreference);
         QTemporaryDir root;
         QVERIFY(root.isValid());
         copyFixture(earlyFixture, root.filePath("z-early.fits"));
@@ -1824,6 +1993,10 @@ private slots:
         QVERIFY(resume);
         QTRY_VERIFY(window.dynspecWidget->isVisible());
         QCOMPARE(window.dynspecWidget->maxObsNumber, 1UL);
+        window.dynspecWidget->setObservationGapDisplay(GapDisplayMode::Masked,.001);
+        const auto& activeCoverage = window.dynspecWidget->nativeView();
+        QVERIFY(activeCoverage.temporalCoverage().hasMaskedCoverage());
+        const auto gapRevision = activeCoverage.coverageRevision();
 
         window.display_single_spectrum();
         window.ssWidget->addSpectrumToPlot(0);
@@ -1882,6 +2055,8 @@ private slots:
             QVERIFY(QDir(root.path()).entryList({"*.dat"}, QDir::Files).isEmpty());
             QVERIFY(window.dynspecWidget->dataTable->hasEdits());
         }
+        QCOMPARE(activeCoverage.coverageRevision(),gapRevision);
+        QVERIFY(activeCoverage.temporalCoverage().hasMaskedCoverage());
         const auto unchanged = session_history::read();
         const auto failedEntry = std::find_if(unchanged.begin(), unchanged.end(), [&](const auto& entry) {
             return entry.id == bad.id;
@@ -1906,16 +2081,29 @@ private slots:
         }
     }
 
+    void cancelBackgroundLoad_data()
+    {
+        QTest::addColumn<QString>("storagePreference");
+        QTest::newRow("exact-lazy") << QString("exact_lazy");
+        QTest::newRow("exact-full") << QString("exact_full");
+    }
+
     void cancelBackgroundLoad()
     {
+        QFETCH(QString,storagePreference);
+        QSettings("NCU","RT4SV++").setValue("Performance/spectralStorageMode",storagePreference);
         QTemporaryDir root;
         QVERIFY(root.isValid());
         copyFixture(earlyFixture, root.filePath("early.fits"));
         copyFixture(nextFixture, root.filePath("next.fits"));
         body window;
         auto* welcome = window.findChild<WelcomeWidget*>();
-        emit welcome->sessionRequested(definition(root.path(), InputType::Files, {"early.fits"}));
-        QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(1));
+        emit welcome->sessionRequested(definition(root.path(), InputType::Files, {"early.fits","next.fits"}));
+        QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(2));
+        window.dynspecWidget->setObservationGapDisplay(GapDisplayMode::Masked,.001);
+        const auto& coverage = window.dynspecWidget->nativeView();
+        QVERIFY(coverage.temporalCoverage().hasMaskedCoverage());
+        const auto coverageRevision=coverage.coverageRevision();
         const auto generation=window.dynspecWidget->nativeView().generation();
         window.display_single_spectrum();
         auto* single=window.ssWidget;
@@ -1949,7 +2137,8 @@ private slots:
         timer.start(1);
         emit welcome->sessionRequested(replacement);
         QVERIFY(observedDialog && monotonic && previousProgress > 0);
-        QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(1));
+        QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(2));
+        QCOMPARE(coverage.coverageRevision(),coverageRevision);
         QCOMPARE(window.dynspecWidget->nativeView().generation(),generation);
         QCOMPARE(window.dynspecWidget->dataTable->observation(0).filename, std::string("early.fits"));
         auto* panel = window.dynspecWidget->cv;
@@ -1966,12 +2155,15 @@ private slots:
 
         emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"next.fits"}));
         QVERIFY(window.dynspecWidget->nativeView().generation()!=generation);
+        QVERIFY(coverage.temporalCoverage().gaps().empty());
+        QCOMPARE(coverage.temporalCoverage().mode(),GapDisplayMode::Masked);
         QCOMPARE(traces->rowCount(),0);
         QVERIFY(reference->text().isEmpty());
         window.display_single_spectrum();
         single->addSpectrumToPlot(0,Rhc);
         QCOMPARE(traces->rowCount(),1);
         window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QCOMPARE(coverage.temporalCoverage().capacityBytes(),std::size_t(0));
         QCOMPARE(traces->rowCount(),0);
         QCOMPARE(traces->rowCount(),0);
     }

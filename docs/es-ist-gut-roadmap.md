@@ -37,7 +37,7 @@ Four historical/SSDDR-SALSA FITS pairs and four full-width producer reference fi
 | C Observation metadata | **Implemented in E.3** | Typed FITS and AVR metadata, extension-scoped science requirements, unavailable Tsys diagnostics and grouped on-demand properties. [E.3 report](es-ist-gut-e3-report.md). |
 | D.1 Integrated flux export | **Already implemented** | `body::setupIntegrationForm`, `useIntegrationViewport` and `integrate_time_series` use the shared native integration with destination policy. RMS diagnostics use the same result and exporter. |
 | D.2 Phase-fold offset | **Already implemented** | `TimeSeriesWidget::syncPhaseReference`, `manualPhaseReference` and `updateFold` implement anchored per-tab offset, reset, period changes and fit reuse. |
-| D.3 Temporal gaps | **Requires scientific decision** | `DatasetView::publish` and `epochAt` use contiguous midpoint cells. There is no gap threshold or annotation. |
+| D.3 Temporal gaps | **Implemented in E.6.0** | Shared Float64 coverage keeps the MJD axis, with optional E.4 markers or actual uncovered intervals. [E.6.0 report](es-ist-gut-e6-0-report.md). |
 | D.4 Mean-centered RMS noise estimator | **Requires scientific decision** | Establish the estimator contract with NCU-SALSA, using the current implementations and unchanged references as the comparison baseline. |
 | E.1 Lazy derived I/V | **Not implemented** | `readFits` calls `deriveStokes` eagerly. Rotation, calibration, exports, exact statistics and renderer uploads consume materialized rows. |
 | E.2 Float32 I/V | **Requires scientific decision** | Current native circular storage is already losslessly compact where possible. Derived values are retained as double. The audit quantifies narrowing on representative samples. |
@@ -167,6 +167,15 @@ exceeded the proposed noise-relative screen and all-row narrowing failed
 range and repeated-operation stress cases. E.5.1 stops for maintainer review.
 [Implementation and verification](es-ist-gut-e5-1-report.md) ·
 [Precision evaluation](es-ist-gut-e5-1-float32-evaluation.md).
+
+### E.6.0 Shared temporal coverage
+
+Dynamic Spectrum detects gaps once from the ordered distinct MJD sequence.
+Disabled and Mark gaps keep the historical midpoint cells. Mask gaps clips
+both neighboring cells at half the configured threshold and leaves an
+uncovered interval. The same coverage governs CPU and GPU drawing, PNG,
+viewport statistics and native hits. Surface rendering can query adjacency
+and the entire index range skipped by LOD. [Implementation and evidence](es-ist-gut-e6-0-report.md).
 
 ### E.6 Three-dimensional Dynamic Spectrum
 
@@ -323,7 +332,7 @@ flowchart TD
 | E.5.1 — Adaptive storage | Review exact equivalence, the conservative memory policy and measured latency and memory trade-offs. Keep scientific approval for any lossy storage proposal separate. |
 | E.6 — Three-dimensional waterfall | After the shared row/memory contract and applicable gap presentation, accept a bounded native waterfall with usable CPU fallback, exact selection/export and representative G107 or approved substitute data. |
 | E.7 — Sidelobe diagnostic | Approve exact annular vs handbook approximation, angular/frequency domain, catalogue and model output. Add spectra and time series only under an approved comparison contract. Empirical interpretation needs independent instrument evidence. Independent scientific tests are required even if UI tests pass. |
-| E.8 — Final regression and release preparation | Repeat build, scientific references, mixed producer fixture admission/write-back on copies, independent renderer and native contexts, representative memory benchmarks, and the Linux/Windows/macOS packaging matrix. Review diagnostic/export reproducibility and command-line compatibility. Release operations require separate maintainer authorization. |
+| E.8 — Final regression and release preparation | Repeat build, scientific references, mixed producer fixture admission/write-back on copies, independent renderer and native contexts, representative memory benchmarks, and the Linux/Windows/macOS packaging matrix. Review diagnostic/export reproducibility and command-line compatibility. Bidirectional observation selection between Dynamic Spectrum and `rms_section_widget` remains pending. Release operations require separate maintainer authorization. |
 
 Keep the proposed phase order. E.3 read-only fixture and metadata design, E.4 threshold review and E.7 model/catalogue decisions can proceed independently of UI implementation. Defer three-dimensional engineering until the E.5 ownership gate, and defer any empirically calibrated contamination estimates pending appropriate pointing and beam evidence. No requested item depends on G.7 renderer extraction.
 
