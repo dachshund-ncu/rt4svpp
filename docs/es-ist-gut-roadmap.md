@@ -179,9 +179,13 @@ and the entire index range skipped by LOD. [Implementation and evidence](es-ist-
 
 ### E.6 Native 3D Spectrum
 
-The dedicated workspace provides a Waterfall of independent native curves and a piecewise-linear Surface over shared physical velocity coverage. Both use actual MJD, native velocity and signed amplitudes. Surface follows the E.6.0 temporal policy over the complete interval between displayed observations, including epochs skipped by LOD. Missing native samples break curves and restrict triangulation.
+The prototype established a Waterfall of native curves, a piecewise-linear Surface, a common QPlotOC backend and resource manager, native picking and PNG export. [E.6 prototype and measurements](es-ist-gut-e6-report.md).
 
-The workspace shares QPlotOC's resource manager, backend and diagnostics. Bounded LOD uses epoch and channel extrema, and the selected observation has its own native curve. Camera, proportions, palettes and PNG are display controls. Scientific calculations and exports still use the observation records. [E.6 implementation and verification](es-ist-gut-e6-report.md).
+### E.6.1 Shared physical viewport and complete temporal coverage
+
+3D Spectrum starts from the Dynamic Spectrum velocity and MJD viewport. Persistent bidirectional synchronization defaults on, and each view can also hold its own physical ranges. Amplitude range, relative axis scales and camera remain independent display controls.
+
+Surface clips adjacent compatible native spectra to the requested domain. Every eligible adjacent pair contributes, with the shared observation-gap policy and finite native runs governing connectivity. When native detail exceeds the renderer budget, Automatic can reduce spectral knots without reducing the set of adjacent epochs. Larger domains use a labeled coverage overview that aggregates every epoch and eligible strip. Narrowing the physical domain restores native detail when it fits. [E.6.1 verification](es-ist-gut-e6-1-report.md).
 
 ### E.7 Sidelobe contamination diagnostics
 
@@ -311,9 +315,10 @@ flowchart TD
     E2 --> E6["E.6 Native 3D Spectrum"]
     E4 --> E6
     E5 --> E6
+    E6 --> E61["E.6.1 Shared 3D physical viewport"]
     E3 --> E7["E.7 Sidelobe diagnostics"]
     M["Maintainer model and input approval"] --> E7
-    E6 --> E8["E.8 Final regression and release preparation"]
+    E61 --> E8["E.8 Final regression and release preparation"]
     E7 --> E8
     E1 --> E8
 ```
@@ -329,6 +334,7 @@ flowchart TD
 | E.5 — Derived Stokes memory | Exact science, lifecycle and memory accepted. Measured cold performance carried into E.5.1. |
 | E.5.1 — Adaptive storage | Review exact equivalence, the conservative memory policy and measured latency and memory trade-offs. Keep scientific approval for any lossy storage proposal separate. |
 | E.6 — Native 3D Spectrum | Review the bounded Waterfall and Surface, verified shared gap connectivity, native selection, CPU and GPU rendering, PNG and representative workload measurements. |
+| E.6.1 — Shared 3D viewport and temporal coverage | Review independent axis navigation, bidirectional velocity/MJD synchronization, complete eligible adjacency, native detail after narrowing the domain, and bounded, labeled coverage overviews. |
 | E.7 — Sidelobe diagnostic | Approve exact annular vs handbook approximation, angular/frequency domain, catalogue and model output. Add spectra and time series only under an approved comparison contract. Empirical interpretation needs independent instrument evidence. Independent scientific tests are required even if UI tests pass. |
 | E.8 — Final regression and release preparation | Repeat build, scientific references, mixed producer fixture admission/write-back on copies, independent renderer and native contexts, representative memory benchmarks, and the Linux/Windows/macOS packaging matrix. Review diagnostic/export reproducibility and command-line compatibility. Bidirectional observation selection between Dynamic Spectrum and `rms_section_widget` remains pending. Release operations require separate maintainer authorization. |
 

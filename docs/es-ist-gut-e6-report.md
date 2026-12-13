@@ -1,5 +1,7 @@
 # Es ist gut E.6 · Native 3D Spectrum
 
+This report records the E.6 prototype and its measurements. E.6.1 supersedes its temporal LOD and adds physical viewport synchronization and independent axis navigation. [E.6.1 implementation and verification](es-ist-gut-e6-1-report.md).
+
 E.6 adds **3D Spectrum** to the desktop navigation and **Advanced** menu. Waterfall draws independent spectra at their observation times. Surface connects compatible portions of spectra with piecewise-linear triangles. Both use native radial velocity, actual MJD and signed amplitude, with four polarization choices, the existing observation-gap settings and native selection synchronized with Dynamic Spectrum.
 
 ## Starting revision and renderer audit

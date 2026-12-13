@@ -1208,7 +1208,7 @@ void body::displaySpectrum3D()
     if(dataTable.empty())return;
     if(!dynspecWidget->firstPlotDone)dynspecWidget->firstPlotOnDynamicSpectrum();
     if(!spectrum3D_){
-        spectrum3D_=new Spectrum3DWidget(dynspecWidget->nativeView(),plotResources,&window);
+        spectrum3D_=new Spectrum3DWidget(*dynspecWidget,plotResources,&window);
         spectrum3D_->hide();
         spectrum3D_->setDarkMode(darthModeA->isChecked());
         connect(dynspecWidget,&heat_map_widget::nativeSelectionChanged,spectrum3D_,&Spectrum3DWidget::selectNative);

@@ -37,6 +37,9 @@ public:
     rt4plot::ColorScaleWidget* nativeColorScale() const { return nativeColorScale_; }
     rt4plot::ColorMapping& colorMapping() { return colorMapping_; }
     const rt4plot::DatasetView& nativeView() const { return nativeView_; }
+    // Velocity first, then time, matching the physical axes of 3D Spectrum.
+    std::array<rt4plot::Range,2> physicalViewport() const;
+    void setPhysicalViewport(rt4plot::Range velocity,rt4plot::Range time);
     double previewPreparationMs()const{return previewPreparationMs_;}
     void resetPreviewPreparationTiming(){previewPreparationMs_=0;}
     bool homogeneous() const { return homogeneous_; }
@@ -141,6 +144,7 @@ signals:
     void nativeSelectionChanged(int observation,int channel);
     void nativeSpectraChanged();
     void gapConfigurationChanged();
+    void physicalViewportChanged();
     void addSpectrumRequested(int epochIndex, Polarization polarization);
     void addLightCurveRequested(double velocity, Polarization polarization);
 
@@ -182,6 +186,8 @@ private:
     QMargins colorScaleMargins_;
     double previewPreparationMs_=0;
     bool homogeneous_=true,hiddenRebuildPending_=false;
+    bool viewportNotificationPending_=false;
+    std::array<rt4plot::Range,2> notifiedViewport_;
     void showEvent(QShowEvent*) override;
     rt4plot::Range nativeCellRange(std::size_t epoch,std::size_t channel) const;
     double displayedSample(std::size_t epoch,std::size_t channel)const{return nativeView_.sample(epoch,channel,selectedPolarization(),normalizationB);}

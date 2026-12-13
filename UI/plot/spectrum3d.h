@@ -24,9 +24,11 @@ struct SpectrumCamera {
 };
 struct Spectrum3DView {
     std::shared_ptr<const spectrum3d::Mesh> mesh, selection;
+    spectrum3d::Domain bounds;
     SpectrumCamera camera;
     bool wireframe = false;
     bool curves = true;
+    bool moving = false;
     struct Gap { float first, last; };
     std::vector<Gap> gaps;
     QString amplitudeLabel;

@@ -3,366 +3,581 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <numeric>
 
 namespace spectrum3d {
 namespace {
-using Clock = std::chrono::steady_clock;
-double ms(Clock::time_point start)
-{
-    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-}
-
+struct Limit {};
 bool stopped(const std::atomic<bool>* flag) { return flag && flag->load(std::memory_order_relaxed); }
 
-struct Knot {
-    double velocity, amplitude;
-    std::size_t channel;
+struct Sample {
+    double x, y, z;
+    NativePoint native;
+    mutable std::uint32_t index=std::numeric_limits<std::uint32_t>::max();
 };
-using Run = std::vector<Knot>;
+using Run = std::vector<Sample>;
 using Curve = std::vector<Run>;
 
-Extent domain(const NativeRow& row)
+Sample interpolate(const Sample& a, const Sample& b, double fraction)
 {
-    if (!row.velocity.size()) return {};
-    return {std::min(row.velocity.front(), row.velocity.back()), std::max(row.velocity.front(), row.velocity.back())};
+    const auto mix = [fraction](double x, double y) { return (1.-fraction)*x + fraction*y; };
+    return {mix(a.x,b.x),mix(a.y,b.y),mix(a.z,b.z),fraction <= .5 ? a.native : b.native};
 }
 
-Curve curve(const NativeRow& row, std::size_t limit)
+double fraction(double value, double lower, double upper)
 {
-    Curve result;
-    const VelocityGrid grid(row.velocity);
-    if (!grid.size() || !limit) return result;
-    // Reserve room for the first, last, minimum and maximum of each bucket.
-    const auto buckets = std::max<std::size_t>(1, limit / 4);
-    const auto stride = grid.size() <= limit ? 1 : (grid.size() + buckets - 1) / buckets;
-    row.samples.visit([&](const auto& values) {
-        std::size_t used = 0;
-        bool newRun = true;
-        for (std::size_t i = 0; i < grid.size() && used < limit;) {
-            const auto first = i;
-            const auto firstChannel = grid.channel(first);
-            const double initial = values[firstChannel];
-            if (!std::isfinite(initial)) {
-                newRun = true;
-                ++i;
-                continue;
-            }
-            const auto end = std::min(grid.size(), (i / stride + 1) * stride);
-            auto minimum = i, maximum = i;
-            double low = initial, high = initial;
-            for (++i; i < end; ++i) {
-                const double value = values[grid.channel(i)];
-                if (!std::isfinite(value)) break;
-                if (value < low) { low = value; minimum = i; }
-                if (value > high) { high = value; maximum = i; }
-            }
-            if (newRun) result.emplace_back();
-            auto& run = result.back();
-            newRun = false;
-            std::array<std::size_t, 4> keep{first, minimum, maximum, i - 1};
-            std::sort(keep.begin(), keep.end());
-            const auto last = std::unique(keep.begin(), keep.end());
-            for (auto k = keep.begin(); k != last && used < limit; ++k, ++used) {
-                const auto channel = grid.channel(*k);
-                run.push_back({row.velocity[channel], values[channel], channel});
-            }
-        }
-    });
+    const double span=upper-lower;
+    return std::isfinite(span) ? (value-lower)/span : (value*.5-lower*.5)/(upper*.5-lower*.5);
+}
+
+Sample intersect(const Sample& a, const Sample& b, double Sample::*axis, double bound)
+{
+    auto result=interpolate(a,b,fraction(bound,a.*axis,b.*axis));
+    result.*axis=bound;
     return result;
 }
 
-// Clip on the original finite native segment, even if a bucket omitted one
-// of its samples. The attached provenance is one of its native endpoints.
-Knot atVelocity(const NativeRow& row, double velocity)
-{
-    const VelocityGrid grid(row.velocity);
-    std::size_t first = 0, last = grid.size() - 1;
-    while (first + 1 < last) {
-        const auto middle = first + (last - first) / 2;
-        if (grid.center(middle) <= velocity) first = middle;
-        else last = middle;
-    }
-    const auto a = grid.channel(first), b = grid.channel(last);
-    const double x = row.velocity[a], y = row.velocity[b];
-    if (velocity == x) return {velocity, row.samples[a], a};
-    if (velocity == y) return {velocity, row.samples[b], b};
-    const double fraction = (velocity - x) / (y - x);
-    const double amplitude = (1. - fraction) * row.samples[a] + fraction * row.samples[b];
-    return {velocity, amplitude, fraction <= .5 ? a : b};
-}
-
-Run clip(const Run& run, const NativeRow& row, Extent interval)
-{
-    const auto first = std::upper_bound(run.begin(), run.end(), interval.lower,
-                                       [](double v, const Knot& k) { return v < k.velocity; });
-    const auto last = std::lower_bound(first, run.end(), interval.upper,
-                                      [](const Knot& k, double v) { return k.velocity < v; });
-    Run result;
-    result.reserve(std::size_t(last - first) + 2);
-    result.push_back(atVelocity(row, interval.lower));
-    result.insert(result.end(), first, last);
-    result.push_back(atVelocity(row, interval.upper));
-    return result;
-}
-
-std::vector<std::size_t> epochs(const Source& source, std::size_t limit, const Summaries* stats,
-                                std::size_t selected, Mode mode)
-{
-    const auto count = source.rows.size();
-    if (count <= limit) {
-        std::vector<std::size_t> all(count);
-        std::iota(all.begin(), all.end(), std::size_t{0});
-        return all;
-    }
-    std::vector<std::size_t> chosen{0, count - 1};
-    const auto rep = std::lower_bound(source.rows.begin(), source.rows.end(), selected,
-        [](const NativeRow& row, std::size_t index) { return row.observation < index; });
-    if (rep != source.rows.end() && rep->observation == selected) chosen.push_back(rep - source.rows.begin());
-    if (source.coverage.mode() == GapDisplayMode::Masked) {
-        const auto& gaps = source.coverage.gaps();
-        std::vector<const ObservationGap*> longest;
-        longest.reserve(gaps.size());
-        for (const auto& gap : gaps) longest.push_back(&gap);
-        const auto take = std::min({longest.size(), limit / 4, (limit - chosen.size()) / 2});
-        std::partial_sort(longest.begin(), longest.begin() + take, longest.end(),
-            [](const ObservationGap* a, const ObservationGap* b) {
-                const double x = a->centers.upper - a->centers.lower;
-                const double y = b->centers.upper - b->centers.lower;
-                return x != y ? x > y : a->rightEpoch < b->rightEpoch;
-            });
-        for (std::size_t i = 0; i < take; ++i) {
-            chosen.push_back(longest[i]->rightEpoch - 1);
-            chosen.push_back(longest[i]->rightEpoch);
-        }
-    }
-    const bool localStrips = mode == Mode::Surface && source.coverage.mode() == GapDisplayMode::Masked;
-    const std::size_t buckets = (limit - chosen.size()) / (localStrips ? 4 : 2);
-    const auto include = [&](std::size_t epoch) {
-        chosen.push_back(epoch);
-        // In heavily fragmented time coverage, give extrema a native
-        // neighbor in their own segment so the overview can show local
-        // surface patches where a long bridge would be inadmissible.
-        if (localStrips) {
-            if (source.coverage.canConnect(epoch, epoch+1)) chosen.push_back(epoch+1);
-            else if (epoch && source.coverage.canConnect(epoch-1, epoch)) chosen.push_back(epoch-1);
-        }
-    };
-    for (std::size_t bucket = 0; bucket < buckets; ++bucket) {
-        const auto first = bucket * count / buckets;
-        const auto last = (bucket + 1) * count / buckets;
-        auto minEpoch = first + (last - first - 1) / 2;
-        auto maxEpoch = std::min(minEpoch + 1, last - 1);
-        if (stats) {
-            Extent range;
-            for (auto i = first; i < last; ++i) {
-                const auto amplitude = (*stats)[i].amplitude;
-                if (amplitude.lower < range.lower) { range.lower = amplitude.lower; minEpoch = i; }
-                if (amplitude.upper > range.upper) { range.upper = amplitude.upper; maxEpoch = i; }
+struct RowSpan {
+    VelocityGrid grid;
+    std::size_t first=0, end=0;
+    RowSpan(const NativeRow& row, Extent velocity) : grid(row.velocity)
+    {
+        if (!grid.size() || velocity.upper<grid.center(0) || velocity.lower>grid.center(grid.size()-1)) return;
+        const auto bounds=[&](double value, bool upper) {
+            std::size_t lo=0, hi=grid.size();
+            while(lo<hi) {
+                const auto mid=lo+(hi-lo)/2;
+                if(grid.center(mid)<value || (upper && grid.center(mid)==value)) lo=mid+1;
+                else hi=mid;
             }
-        }
-        include(minEpoch);
-        include(maxEpoch);
+            return lo;
+        };
+        first=bounds(velocity.lower,false);
+        end=bounds(velocity.upper,true);
+        if(first && (first==grid.size() || grid.center(first)>velocity.lower)) --first;
+        if(end<grid.size() && (!end || grid.center(end-1)<velocity.upper)) ++end;
     }
-    std::sort(chosen.begin(), chosen.end());
-    chosen.erase(std::unique(chosen.begin(), chosen.end()), chosen.end());
-    return chosen;
+    template<class Values> Sample sample(const NativeRow& row, const Values& values, std::size_t i) const
+    {
+        const auto channel=grid.channel(i);
+        return {grid.center(i),row.mjd,values[channel],{row.observation,channel}};
+    }
+};
+
+// Both detail paths and overview coverage use the same contiguous native
+// finite runs, with one neighbor on either side of the velocity viewport.
+template<class Values> std::pair<std::size_t,std::size_t> nextRun(
+    const RowSpan& span, const Values& values, std::size_t& i, const std::atomic<bool>* cancel)
+{
+    const auto finite=[&](std::size_t n){return std::isfinite(values[span.grid.channel(n)]);};
+    while(i<span.end && !finite(i)) {
+        if ((i&4095)==0 && stopped(cancel)) throw Limit{};
+        ++i;
+    }
+    const auto first=i;
+    while(i<span.end && finite(i)) {
+        if ((i&4095)==0 && stopped(cancel)) throw Limit{};
+        ++i;
+    }
+    return {first,i};
 }
 
-struct Builder {
+struct Extrema {
+    Sample low{}, high{};
+    bool occupied=false;
+    void include(Sample point)
+    {
+        if(!occupied || point.z<low.z) low=point;
+        if(!occupied || point.z>high.z) high=point;
+        occupied=true;
+    }
+};
+
+std::size_t bin(Extent extent, double value, std::size_t bins)
+{
+    return std::min(bins-1,static_cast<std::size_t>(std::clamp(extent.normalized(value)+.5,0.,1.)*bins));
+}
+
+struct Geometry {
     Mesh mesh;
     const Plan& budget;
-
-    std::uint32_t vertex(const NativeRow& row, const Knot& k)
+    std::vector<double> amplitudes;
+    bool automaticHeight;
+    Extent amplitude;
+    Geometry(const Domain& domain, const Plan& plan) : budget(plan), automaticHeight(!domain[2].valid())
     {
-        const auto index = static_cast<std::uint32_t>(mesh.vertices.size());
-        mesh.vertices.push_back({float(mesh.bounds[0].normalized(k.velocity)),
-            float(mesh.bounds[1].normalized(row.mjd)), float(mesh.bounds[2].normalized(k.amplitude))});
-        mesh.native.push_back({row.observation, k.channel});
+        mesh.bounds=domain;
+    }
+    std::uint32_t add(Sample point)
+    {
+        if(mesh.vertices.size()>=budget.vertices) throw Limit{};
+        const auto index=static_cast<std::uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back({float(mesh.bounds[0].normalized(point.x)),float(mesh.bounds[1].normalized(point.y)),
+                                 automaticHeight ? 0.f : float(mesh.bounds[2].normalized(point.z))});
+        mesh.native.push_back(point.native);
+        if(automaticHeight) {
+            amplitudes.push_back(point.z);
+            amplitude.include(point.z);
+        }
         return index;
     }
-
-    void line(const NativeRow& row, const Curve& runs)
+    std::uint32_t index(const Sample& point)
     {
-        for (const auto& run : runs) {
-            if (run.empty() || mesh.vertices.size() + run.size() > budget.vertices) return;
-            auto previous = vertex(row, run.front());
-            if (run.size() == 1) mesh.points.push_back(previous);
-            for (std::size_t i = 1; i < run.size(); ++i) {
-                const auto next = vertex(row, run[i]);
-                mesh.lines.insert(mesh.lines.end(), {previous, next});
-                previous = next;
+        if(point.index==std::numeric_limits<std::uint32_t>::max()) point.index=add(point);
+        return point.index;
+    }
+    void triangle(std::uint32_t a, std::uint32_t b, std::uint32_t c)
+    {
+        if(mesh.triangles.size()/3>=budget.triangles) throw Limit{};
+        mesh.triangles.insert(mesh.triangles.end(),{a,b,c});
+    }
+    void clipTriangle(Sample a, Sample b, Sample c)
+    {
+        std::array<Sample, 8> in{a,b,c}, out;
+        std::size_t n=3;
+        const auto clip=[&](double Sample::*axis, double boundary, bool lower) {
+            if(!n) return;
+            std::size_t used=0;
+            const auto inside=[&](const Sample& p){return lower ? p.*axis>=boundary : p.*axis<=boundary;};
+            const auto equal=[](const Sample& a,const Sample& b){return a.x==b.x && a.y==b.y && a.z==b.z;};
+            const auto append=[&](const Sample& p){if(!used || !equal(out[used-1],p)) out[used++]=p;};
+            auto previous=in[n-1];
+            for(std::size_t i=0;i<n;++i) {
+                const auto current=in[i];
+                if(inside(previous)!=inside(current)) append(intersect(previous,current,axis,boundary));
+                if(inside(current)) append(current);
+                previous=current;
             }
+            if(used>1 && equal(out[0],out[used-1])) --used;
+            std::copy_n(out.begin(),used,in.begin());
+            n=used;
+        };
+        clip(&Sample::y,mesh.bounds[1].lower,true);
+        clip(&Sample::y,mesh.bounds[1].upper,false);
+        if(!automaticHeight) {
+            clip(&Sample::z,mesh.bounds[2].lower,true);
+            clip(&Sample::z,mesh.bounds[2].upper,false);
+        }
+        if(n<3) return;
+        const auto first=index(in[0]);
+        auto previous=index(in[1]);
+        for(std::size_t i=2;i<n;++i) {
+            const auto next=index(in[i]);
+            triangle(first,previous,next);
+            previous=next;
         }
     }
-
-    void strip(const NativeRow& a, const NativeRow& b, const Run& first, const Run& second)
+    bool line(Sample a, Sample b)
     {
-        const auto count = first.size() + second.size();
-        if (mesh.vertices.size() + count > budget.vertices ||
-            mesh.triangles.size()/3 + count - 2 > budget.triangles) return;
-        if (!std::isfinite(first.front().amplitude) || !std::isfinite(first.back().amplitude) ||
-            !std::isfinite(second.front().amplitude) || !std::isfinite(second.back().amplitude)) return;
-        const auto left = static_cast<std::uint32_t>(mesh.vertices.size());
-        for (const auto& k : first) vertex(a,k);
-        const auto right = static_cast<std::uint32_t>(mesh.vertices.size());
-        for (const auto& k : second) vertex(b,k);
-        std::uint32_t i = 0, j = 0;
-        while (i+1 < first.size() || j+1 < second.size()) {
-            if (j+1 == second.size() || (i+1 < first.size() && first[i+1].velocity <= second[j+1].velocity)) {
-                mesh.triangles.insert(mesh.triangles.end(), {left+i, left+i+1, right+j});
+        if(!automaticHeight) {
+            if(a.z>b.z) std::swap(a,b);
+            if(a.z>mesh.bounds[2].upper || b.z<mesh.bounds[2].lower) return false;
+            if(a.z<mesh.bounds[2].lower) a=intersect(a,b,&Sample::z,mesh.bounds[2].lower);
+            if(b.z>mesh.bounds[2].upper) b=intersect(a,b,&Sample::z,mesh.bounds[2].upper);
+        }
+        mesh.lines.push_back(add(a));
+        mesh.lines.push_back(add(b));
+        return true;
+    }
+    bool curve(const Curve& runs)
+    {
+        bool represented=false;
+        for(const auto& run:runs) {
+            if(run.size()==1 && (automaticHeight || mesh.bounds[2].contains(run.front().z))) {
+                mesh.points.push_back(index(run.front()));
+                represented=true;
+            }
+            if(run.size()<2) continue;
+            const bool inside=automaticHeight || std::all_of(run.begin(),run.end(),
+                [&](const Sample& p){return mesh.bounds[2].contains(p.z);});
+            if(inside) {
+                auto previous=index(run.front());
+                for(std::size_t i=1;i<run.size();++i) {
+                    const auto next=index(run[i]);
+                    mesh.lines.insert(mesh.lines.end(),{previous,next});
+                    previous=next;
+                }
+                represented=true;
+            } else {
+                for(std::size_t i=1;i<run.size();++i) represented=line(run[i-1],run[i]) || represented;
+            }
+        }
+        return represented;
+    }
+    void strip(const Run& first,const Run& second)
+    {
+        const auto inside=[&](const Sample& sample) {
+            return mesh.bounds[1].contains(sample.y) && (automaticHeight || mesh.bounds[2].contains(sample.z));
+        };
+        const bool shared=std::all_of(first.begin(),first.end(),inside) && std::all_of(second.begin(),second.end(),inside);
+        if(shared) {
+            for(const auto& sample:first) index(sample);
+            for(const auto& sample:second) index(sample);
+        }
+        std::uint32_t i=0,j=0;
+        while(i+1<first.size() || j+1<second.size()) {
+            if(j+1==second.size() || (i+1<first.size() && first[i+1].x<=second[j+1].x)) {
+                if(shared) triangle(first[i].index,first[i+1].index,second[j].index);
+                else clipTriangle(first[i],first[i+1],second[j]);
                 ++i;
             } else {
-                mesh.triangles.insert(mesh.triangles.end(), {left+i, right+j+1, right+j});
+                if(shared) triangle(first[i].index,second[j+1].index,second[j].index);
+                else clipTriangle(first[i],second[j+1],second[j]);
                 ++j;
             }
         }
     }
-
-    void pair(const NativeRow& a, const NativeRow& b, const Curve& left, const Curve& right,
-              Extent shared, Extent omitted)
+    Mesh finish()
     {
-        for (std::size_t l = 0, r = 0; l < left.size() && r < right.size();) {
-            const auto& x = left[l];
-            const auto& y = right[r];
-            const Extent overlap{std::max({shared.lower,x.front().velocity,y.front().velocity}),
-                                 std::min({shared.upper,x.back().velocity,y.back().velocity})};
-            const auto append = [&](Extent part) {
-                if (part.lower < part.upper) strip(a,b,clip(x,a,part),clip(y,b,part));
-            };
-            if (omitted.valid()) {
-                append({overlap.lower, std::min(overlap.upper, omitted.lower)});
-                append({std::max(overlap.lower, omitted.upper), overlap.upper});
-            } else append(overlap);
-            if (x.back().velocity <= y.back().velocity) ++l;
-            else ++r;
+        if(automaticHeight) {
+            if(!amplitude.valid()) amplitude={-1.,1.};
+            mesh.bounds[2]=amplitude;
+            for(std::size_t i=0;i<amplitudes.size();++i) mesh.vertices[i].z=float(amplitude.normalized(amplitudes[i]));
         }
+        for(const auto index:mesh.support) mesh.vertices[index].z=-.5f;
+        return std::move(mesh);
     }
 };
+
+// Only numerical endpoints are clipped. Buckets keep native extrema in
+// ascending order and retain the boundaries of every separate finite run.
+Curve readCurve(const NativeRow& row, Geometry& geometry, std::size_t bins, const std::atomic<bool>* cancel)
+{
+    const auto viewport=geometry.mesh.bounds[0];
+    RowSpan span(row,viewport);
+    Curve curve;
+    std::size_t total=0;
+    ++geometry.mesh.rowsRead;
+    geometry.mesh.samplesRead+=span.end-span.first;
+    row.samples.visit([&](const auto& values){
+        const auto at=[&](std::size_t i){return span.sample(row,values,i);};
+        auto i=span.first;
+        while(i<span.end) {
+            const auto [first,end]=nextRun(span,values,i,cancel);
+            if(first==end) break;
+            auto left=at(first),right=at(end-1);
+            if(left.x>viewport.upper || right.x<viewport.lower) continue;
+            if(left.x<viewport.lower) left=intersect(left,at(first+1),&Sample::x,viewport.lower);
+            if(right.x>viewport.upper) right=intersect(at(end-2),right,&Sample::x,viewport.upper);
+            Run run;
+            const auto append=[&](Sample sample) {
+                if(!run.empty() && sample.x==run.back().x) return;
+                if(total>=geometry.budget.vertices) throw Limit{};
+                run.push_back(sample);
+                ++total;
+            };
+            append(left);
+            Extrema extrema;
+            const auto flush=[&] {
+                if(!extrema.occupied) return;
+                if(extrema.low.x<=extrema.high.x){append(extrema.low);append(extrema.high);}
+                else {append(extrema.high);append(extrema.low);}
+                extrema.occupied=false;
+            };
+            std::size_t key=0;
+            for(std::size_t j=first;j<end;++j) {
+                if((j&4095)==0 && stopped(cancel)) throw Limit{};
+                const auto sample=at(j);
+                if(!viewport.contains(sample.x)) continue;
+                if(!bins) append(sample);
+                else {
+                    const auto next=bin(viewport,sample.x,bins);
+                    if(next!=key) flush();
+                    key=next;
+                    extrema.include(sample);
+                }
+            }
+            flush();
+            append(right);
+            curve.push_back(std::move(run));
+        }
+    });
+    return curve;
+}
+
+Sample atVelocity(const NativeRow& row,double x)
+{
+    const VelocityGrid grid(row.velocity);
+    std::size_t lo=0, hi=grid.size()-1;
+    while(lo+1<hi) {
+        const auto mid=lo+(hi-lo)/2;
+        if(grid.center(mid)<=x) lo=mid;
+        else hi=mid;
+    }
+    const auto at=[&](std::size_t i){
+        const auto channel=grid.channel(i);
+        return Sample{grid.center(i),row.mjd,row.samples[channel],{row.observation,channel}};
+    };
+    const auto a=at(lo), b=at(hi);
+    if(x==a.x) return a;
+    if(x==b.x) return b;
+    return intersect(a,b,&Sample::x,x);
+}
+
+Run clipRun(const NativeRow& row,const Run& run,Extent x)
+{
+    const auto first=std::upper_bound(run.begin(),run.end(),x.lower,[](double v,const Sample& s){return v<s.x;});
+    const auto end=std::lower_bound(first,run.end(),x.upper,[](const Sample& s,double v){return s.x<v;});
+    Run result;
+    result.reserve(std::size_t(end-first)+2);
+    result.push_back(run.front().x==x.lower ? run.front() : atVelocity(row,x.lower));
+    result.insert(result.end(),first,end);
+    result.push_back(run.back().x==x.upper ? run.back() : atVelocity(row,x.upper));
+    return result;
+}
+
+bool surface(Geometry& out, const NativeRow& earlier, const NativeRow& later, const Curve& left, const Curve& right)
+{
+    if(!later.connectPrevious || !(earlier.mjd<out.mesh.bounds[1].upper && later.mjd>out.mesh.bounds[1].lower))
+        return false;
+    bool eligible=false;
+    for(std::size_t i=0,j=0;i<left.size() && j<right.size();) {
+        const auto& a=left[i]; const auto& b=right[j];
+        const Extent overlap{std::max(a.front().x,b.front().x),std::min(a.back().x,b.back().x)};
+        if(overlap.lower<overlap.upper) {
+            eligible=true;
+            const bool clipA=overlap.lower!=a.front().x || overlap.upper!=a.back().x;
+            const bool clipB=overlap.lower!=b.front().x || overlap.upper!=b.back().x;
+            const auto clippedA=clipA?clipRun(earlier,a,overlap):Run{};
+            const auto clippedB=clipB?clipRun(later,b,overlap):Run{};
+            out.strip(clipA?clippedA:a,clipB?clippedB:b);
+        }
+        if(a.back().x<=b.back().x) ++i; else ++j;
+    }
+    return eligible;
+}
+
+Mesh detailed(const Source& source,const Domain& domain,Mode mode,const Plan& plan,std::size_t bins,
+              const std::atomic<bool>* cancel)
+{
+    Geometry out(domain,plan);
+    out.mesh.detail=bins?Detail::Spectral:Detail::Native;
+    Curve previous;
+    const auto finishRow=[&](const NativeRow& row,const Curve& curve) {
+        if(!domain[1].contains(row.mjd)) return;
+        ++out.mesh.epochs;
+        if(!curve.empty()) ++out.mesh.represented;
+        out.curve(curve);
+    };
+    for(std::size_t i=0;i<source.size();++i) {
+        if(stopped(cancel)) throw Limit{};
+        auto current=readCurve(source[i],out,bins,cancel);
+        const bool joins=i && mode==Mode::Surface && surface(out,source[i-1],source[i],previous,current);
+        if(joins) ++out.mesh.pairs;
+        if(i) finishRow(source[i-1],previous);
+        previous=std::move(current);
+    }
+    if(!source.empty()) finishRow(source.back(),previous);
+    return out.finish();
+}
+
+template<class Record>
+bool coveragePair(const NativeRow& a,const NativeRow& b,Extent velocity,Record record,
+                  const std::atomic<bool>* cancel)
+{
+    const RowSpan x(a,velocity), y(b,velocity);
+    auto i=x.first,j=y.first;
+    auto first=nextRun(x,a.samples,i,cancel),second=nextRun(y,b.samples,j,cancel);
+    bool eligible=false;
+    while(first.first<first.second && second.first<second.second) {
+        const auto aEnd=x.grid.center(first.second-1), bEnd=y.grid.center(second.second-1);
+        const double lower=std::max({x.grid.center(first.first),y.grid.center(second.first),velocity.lower});
+        const double upper=std::min({aEnd,bEnd,velocity.upper});
+        if(lower<upper) {record(lower,upper);eligible=true;}
+        if(aEnd<=bEnd) first=nextRun(x,a.samples,i,cancel);
+        else second=nextRun(y,b.samples,j,cancel);
+    }
+    return eligible;
+}
+
+Mesh overview(const Source& source,const Domain& domain,Mode mode,const Plan& plan,const std::atomic<bool>* cancel)
+{
+    Geometry out(domain,plan);
+    out.mesh.detail=Detail::Coverage;
+    const auto cols=std::min(plan.velocityBins,std::max<std::size_t>(1,plan.vertices/3));
+    const auto rows=std::max<std::size_t>(1,std::min(plan.timeBins,plan.vertices/(3*cols)));
+    struct Cell { Extrema amplitude; double supportX=0., supportY=0.; bool supported=false; };
+    std::vector<Cell> cells(rows*cols);
+    bool priorFinite=false;
+    for(std::size_t i=0;i<source.size();++i) {
+        if(stopped(cancel)) throw Limit{};
+        const auto& row=source[i];
+        const RowSpan span(row,domain[0]);
+        ++out.mesh.rowsRead;
+        out.mesh.samplesRead+=span.end-span.first;
+        const bool inside=domain[1].contains(row.mjd);
+        if(inside) ++out.mesh.epochs;
+        const auto time=bin(domain[1],row.mjd,rows);
+        bool hasSamples=false;
+        bool allFinite=span.first<span.end;
+        row.samples.visit([&](const auto& values){
+            const auto at=[&](std::size_t j){return span.sample(row,values,j);};
+            const auto record=[&](Sample point) {
+                if(!inside) return;
+                hasSamples=true;
+                if(!out.automaticHeight && !domain[2].contains(point.z)) return;
+                cells[time*cols+bin(domain[0],point.x,cols)].amplitude.include(point);
+            };
+            Sample previous{}, clipped{};
+            bool havePrevious=false, haveClipped=false;
+            const auto append=[&](Sample point){
+                if(haveClipped && !out.automaticHeight) {
+                    for(const auto bound:{domain[2].lower,domain[2].upper}) {
+                        if(bound>std::min(clipped.z,point.z) && bound<std::max(clipped.z,point.z))
+                            record(intersect(clipped,point,&Sample::z,bound));
+                    }
+                }
+                record(point);
+                clipped=point;
+                haveClipped=true;
+            };
+            for(auto n=span.first;n<span.end;++n) {
+                if((n&4095)==0 && stopped(cancel)) throw Limit{};
+                const auto point=at(n);
+                if(!std::isfinite(point.z)) {
+                    allFinite=havePrevious=haveClipped=false;
+                    continue;
+                }
+                if(!inside) continue;
+                if(havePrevious && previous.x<domain[0].lower && point.x>domain[0].lower)
+                    append(intersect(previous,point,&Sample::x,domain[0].lower));
+                if(domain[0].contains(point.x)) append(point);
+                if(havePrevious && previous.x<domain[0].upper && point.x>domain[0].upper)
+                    append(intersect(previous,point,&Sample::x,domain[0].upper));
+                previous=point;
+                havePrevious=true;
+            }
+        });
+        if(hasSamples) ++out.mesh.represented;
+        const bool bothFinite=priorFinite && allFinite;
+        priorFinite=allFinite;
+        if(i && mode==Mode::Surface && row.connectPrevious) {
+            const auto& prior=source[i-1];
+            const double lower=std::max(domain[1].lower,prior.mjd);
+            const double upper=std::min(domain[1].upper,row.mjd);
+            if(lower>=upper) continue;
+            const auto record=[&](double a,double b) {
+                const auto first=bin(domain[0],a,cols), last=bin(domain[0],b,cols);
+                const auto near=bin(domain[1],lower,rows), far=bin(domain[1],upper,rows);
+                for(std::size_t m=near;m<=far;++m) {
+                    for(std::size_t n=first;n<=last;++n) {
+                        auto& cell=cells[m*cols+n];
+                        if(cell.supported) continue;
+                        cell.supportX=std::clamp(domain[0].physical((n+.5)/cols-.5),a,b);
+                        cell.supportY=std::clamp(domain[1].physical((m+.5)/rows-.5),lower,upper);
+                        cell.supported=true;
+                    }
+                }
+            };
+            if(bothFinite) {
+                const auto& a=prior.velocity; const auto& b=row.velocity;
+                const double left=std::max({std::min(a.front(),a.back()),std::min(b.front(),b.back()),domain[0].lower});
+                const double right=std::min({std::max(a.front(),a.back()),std::max(b.front(),b.back()),domain[0].upper});
+                if(left<right){record(left,right);++out.mesh.pairs;}
+            } else {
+                const RowSpan priorSpan(prior,domain[0]);
+                out.mesh.samplesRead+=(span.end-span.first)+(priorSpan.end-priorSpan.first);
+                if(coveragePair(prior,row,domain[0],record,cancel)) ++out.mesh.pairs;
+            }
+        }
+    }
+    for(const auto& cell:cells) {
+        if(cell.amplitude.occupied) {
+            out.mesh.points.push_back(out.add(cell.amplitude.low));
+            const auto& a=cell.amplitude.low; const auto& b=cell.amplitude.high;
+            if(a.x!=b.x || a.y!=b.y || a.z!=b.z)
+                out.mesh.points.push_back(out.add(b));
+        }
+        if(cell.supported) out.mesh.support.push_back(out.add({cell.supportX,cell.supportY,
+            domain[2].valid()?domain[2].lower:out.amplitude.valid()?out.amplitude.lower:0.,{}}));
+    }
+    return out.finish();
+}
 } // namespace
 
 void Extent::include(double value)
 {
-    if (!std::isfinite(value)) return;
-    lower = std::min(lower, value);
-    upper = std::max(upper, value);
-}
-void Extent::include(Extent range)
-{
-    if (range.valid()) { include(range.lower); include(range.upper); }
+    if(!std::isfinite(value)) return;
+    lower=std::min(lower,value);
+    upper=std::max(upper,value);
 }
 double Extent::normalized(double value) const
 {
-    if (!valid() || lower == upper) return 0.;
-    const double span = upper - lower;
-    if (std::isfinite(span)) return (value - lower) / span - .5;
-    return (value*.5 - lower*.5) / (upper*.5 - lower*.5) - .5;
+    return !valid() || lower==upper ? 0. : fraction(value,lower,upper)-.5;
 }
 double Extent::physical(double value) const
 {
-    if (!valid()) return 0.;
-    const double fraction = value + .5;
-    return (1. - fraction) * lower + fraction * upper;
+    if(!valid()) return 0.;
+    const double f=value+.5;
+    return (1.-f)*lower+f*upper;
 }
 std::size_t Mesh::bytes() const
 {
-    return vertices.capacity()*sizeof(Position) + native.capacity()*sizeof(NativePoint) +
-           (points.capacity()+lines.capacity()+triangles.capacity())*sizeof(std::uint32_t);
+    return vertices.capacity()*sizeof(Position)+native.capacity()*sizeof(NativePoint)+
+        (points.capacity()+lines.capacity()+triangles.capacity()+support.capacity())*sizeof(std::uint32_t);
 }
 
-Summaries summarize(const Source& source, const Summaries* previous, const std::atomic<bool>* cancel)
+std::pair<std::size_t,std::size_t> rowWindow(const std::vector<double>& centers,Extent time,Mode mode)
 {
-    Summaries result;
-    result.reserve(source.rows.size());
-    for (std::size_t i = 0; i < source.rows.size(); ++i) {
-        if (stopped(cancel)) return {};
-        const auto& row = source.rows[i];
-        if (previous && i < previous->size() && (*previous)[i].revision == row.revision) {
-            result.push_back((*previous)[i]);
-            continue;
+    if(!time.valid() || centers.empty() || time.upper<centers.front() || time.lower>centers.back()) return {0,0};
+    auto first=std::lower_bound(centers.begin(),centers.end(),time.lower)-centers.begin();
+    auto last=std::upper_bound(centers.begin(),centers.end(),time.upper)-centers.begin();
+    if(mode==Mode::Surface) {
+        if(first && (std::size_t(first)==centers.size() || centers[first]>time.lower)) --first;
+        if(std::size_t(last)<centers.size() && (!last || centers[last-1]<time.upper)) ++last;
+    }
+    return {std::size_t(first),std::size_t(last)};
+}
+
+Mesh build(const Source& source,const Domain& domain,Mode mode,Plan plan,const std::atomic<bool>* cancel)
+{
+    if(!domain[0].valid() || !domain[1].valid()) return {};
+    plan.vertices=std::clamp<std::size_t>(plan.vertices,3,180000);
+    plan.triangles=std::min<std::size_t>(plan.triangles,100000);
+    plan.velocityBins=std::clamp<std::size_t>(plan.velocityBins,1,160);
+    plan.timeBins=std::clamp<std::size_t>(plan.timeBins,1,280);
+    const auto start=std::chrono::steady_clock::now();
+    const auto timed=[&](Mesh result){
+        result.geometryMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        return result;
+    };
+    if(plan.quality!=Quality::Coverage) {
+        if(!stopped(cancel)) {
+            try {return timed(detailed(source,domain,mode,plan,0,cancel));}
+            catch(const Limit&) {}
         }
-        RowSummary summary;
-        summary.revision = row.revision;
-        row.samples.visit([&](const auto& values) {
-            for (std::size_t channel = 0; channel < values.size(); ++channel) {
-                const double value = values[channel];
-                if (std::isfinite(value)) summary.amplitude.include(value);
-                else {
-                    summary.hole.include(row.velocity[channel ? channel-1 : channel]);
-                    summary.hole.include(row.velocity[std::min(channel+1,values.size()-1)]);
-                }
+        if(plan.quality==Quality::Automatic && !source.empty() && !stopped(cancel)) {
+            const auto perEpoch=mode==Mode::Surface
+                ? std::min(plan.vertices/6,plan.triangles/4)/source.size()
+                : plan.vertices/(2*source.size());
+            // The waterfall needs two run endpoints in addition to the
+            // extrema selected from the bins. Runs with extra holes are
+            // checked against the actual geometry budget during the build.
+            const auto bins=std::min(plan.velocityBins,
+                mode==Mode::Waterfall && perEpoch ? perEpoch-1 : perEpoch);
+            if(bins) {
+                try {return timed(detailed(source,domain,mode,plan,bins,cancel));}
+                catch(const Limit&) {}
             }
-        });
-        result.push_back(summary);
-    }
-    return result;
-}
-
-Mesh build(const Source& source, Mode mode, Plan plan, const Summaries* summaries,
-           std::size_t selected, const std::atomic<bool>* cancel)
-{
-    if (source.rows.empty()) return {};
-    plan.epochs = std::clamp<std::size_t>(plan.epochs,4,512);
-    plan.knots = std::clamp<std::size_t>(plan.knots,4,2048);
-    plan.vertices = std::min<std::size_t>(plan.vertices,180000);
-    plan.triangles = std::min<std::size_t>(plan.triangles,100000);
-    // Keep even the temporary set of per-row curves within the vertex budget.
-    plan.knots = std::min(plan.knots,std::max<std::size_t>(4,plan.vertices / plan.epochs));
-    const auto* stats = summaries && summaries->size() == source.rows.size() ? summaries : nullptr;
-    Builder out{{}, plan};
-    const auto lod = Clock::now();
-    const auto chosen = epochs(source,plan.epochs,stats,selected,mode);
-    out.mesh.epochs = chosen.size();
-    out.mesh.lodMs = ms(lod);
-    const auto geometry = Clock::now();
-    for (const auto& row : source.rows) out.mesh.bounds[0].include(domain(row));
-    out.mesh.bounds[1] = {source.rows.front().mjd, source.rows.back().mjd};
-    if (stats) for (const auto& s : *stats) out.mesh.bounds[2].include(s.amplitude);
-    std::vector<Curve> curves;
-    curves.reserve(chosen.size());
-    for (auto i : chosen) {
-        if (stopped(cancel)) return {};
-        curves.push_back(curve(source.rows[i],plan.knots));
-        if (!stats) for (const auto& run : curves.back()) for (const auto& k : run)
-            out.mesh.bounds[2].include(k.amplitude);
-    }
-    if (out.mesh.bounds[2].valid()) out.mesh.bounds[2].include(0.);
-    // Leave room for isolated curves even if earlier pairs use the surface quota.
-    std::vector<bool> connected(chosen.size());
-    if (mode == Mode::Surface) for (std::size_t p = 1; p < chosen.size(); ++p) {
-        if (stopped(cancel)) return {};
-        const auto first = chosen[p-1], last = chosen[p];
-        if (!stats && last != first+1) continue;
-        if (source.coverage.mode() == GapDisplayMode::Masked && !source.coverage.canConnect(first,last)) continue;
-        const auto& a = source.rows[first];
-        const auto& b = source.rows[last];
-        Extent shared{std::max(domain(a).lower,domain(b).lower),std::min(domain(a).upper,domain(b).upper)};
-        Extent omitted;
-        for (auto i = first+1; i < last; ++i) {
-            const auto next = domain(source.rows[i]);
-            shared.lower = std::max(shared.lower,next.lower);
-            shared.upper = std::min(shared.upper,next.upper);
-            omitted.include((*stats)[i].hole);
-        }
-        if (shared.lower < shared.upper) {
-            const auto before = out.mesh.triangles.size();
-            out.pair(a,b,curves[p-1],curves[p],shared,omitted);
-            if (before != out.mesh.triangles.size()) connected[p-1] = connected[p] = true;
         }
     }
-    for (std::size_t i = 0; i < chosen.size(); ++i)
-        if (!connected[i]) out.line(source.rows[chosen[i]],curves[i]);
-    out.mesh.geometryMs = ms(geometry);
-    return std::move(out.mesh);
+    if(!stopped(cancel)) {
+        try {return timed(overview(source,domain,mode,plan,cancel));}
+        catch(const Limit&) {}
+    }
+    return {};
 }
 
-Mesh selectedCurve(const NativeRow& row, const std::array<Extent, 3>& bounds, std::size_t knots)
+Mesh selectedCurve(const NativeRow& row,const Domain& domain,std::size_t vertices)
 {
-    Plan plan;
-    plan.vertices = std::min<std::size_t>(knots,4096);
-    Builder out{{},plan};
-    out.mesh.bounds = bounds;
-    out.line(row,curve(row,plan.vertices));
-    return std::move(out.mesh);
+    if(!domain[0].valid() || !domain[1].contains(row.mjd) || !domain[2].valid()) return {};
+    Plan budget;
+    budget.vertices=std::clamp<std::size_t>(vertices,8,8192);
+    Geometry out(domain,budget);
+    try {
+        const RowSpan span(row,domain[0]);
+        const auto bins=span.end-span.first>budget.vertices/2 ? budget.vertices/8 : 0;
+        out.curve(readCurve(row,out,bins,nullptr));
+        return out.finish();
+    } catch(const Limit&) {return {};}
 }
 } // namespace spectrum3d

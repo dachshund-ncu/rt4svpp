@@ -606,6 +606,14 @@ void heat_map_widget::connectForAxis()
         if (bounded != axis->range()) axis->setRange(bounded);
         colorRangeDirty = true;
         previewsDirty = true;
+        if(viewportNotificationPending_) return;
+        viewportNotificationPending_=true;
+        QTimer::singleShot(0,this,[this]{
+            viewportNotificationPending_=false;
+            if(!firstPlotDone || notifiedViewport_==physicalViewport()) return;
+            notifiedViewport_=physicalViewport();
+            emit physicalViewportChanged();
+        });
     };
     connect(heatMapPlot->xAxis, qOverload<const rt4plot::Range&>(&rt4plot::ChartAxis::rangeChanged), this,
         [this, rangeChanged](const rt4plot::Range&) { rangeChanged(heatMapPlot->xAxis, nativeView_.timeRange()); });
@@ -655,6 +663,20 @@ void heat_map_widget::connectForAxis()
     QObject::connect(prevEpochKey, SIGNAL(activated()), this, SLOT(prevEpoch()));
     QObject::connect(nextChanKey, SIGNAL(activated()), this, SLOT(nextChan()));
     QObject::connect(prevChanKey, SIGNAL(activated()), this, SLOT(prevChan()));
+}
+
+std::array<rt4plot::Range,2> heat_map_widget::physicalViewport() const
+{
+    return {heatMapPlot->yAxis->range(),heatMapPlot->xAxis->range()};
+}
+
+void heat_map_widget::setPhysicalViewport(rt4plot::Range velocity,rt4plot::Range time)
+{
+    if(!firstPlotDone || !rt4plot::Range::validRange(velocity) || !rt4plot::Range::validRange(time)) return;
+    const auto before=physicalViewport();
+    heatMapPlot->yAxis->setRange(boundedRange(velocity,nativeView_.velocityRange()));
+    heatMapPlot->xAxis->setRange(boundedRange(time,nativeView_.timeRange()));
+    if(isVisible() && physicalViewport()!=before) requestMapFrame();
 }
 
 bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)

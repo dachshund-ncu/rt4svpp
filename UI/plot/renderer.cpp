@@ -55,6 +55,7 @@ out vec4 color;
 void main() {
     if (ink==1) color=vec4(.17,.17,.19,1);
     else if (ink==2) color=vec4(1,.92,.59,1);
+    else if (ink==3) color=vec4(.47,.52,.58,1);
     else color=texelFetch(palette,ivec2(int(clamp(amplitude,0.,1.)*349.),0),0);
 }
 )GLSL";
@@ -1077,7 +1078,7 @@ class GLCanvas final:public QOpenGLWidget{
     }
     static std::size_t spectrumBytes(const std::shared_ptr<const spectrum3d::Mesh>& mesh){
         return mesh?mesh->vertices.size()*sizeof(spectrum3d::Position)+
-            (mesh->triangles.size()+mesh->lines.size()+mesh->points.size())*sizeof(std::uint32_t):0;
+            (mesh->triangles.size()+mesh->lines.size()+mesh->points.size()+mesh->support.size())*sizeof(std::uint32_t):0;
     }
     void bindSpectrum(SpectrumBuffers& buffers,const std::shared_ptr<const spectrum3d::Mesh>& mesh){
         if(!buffers.positions)gl_->glGenBuffers(1,&buffers.positions);
@@ -1097,11 +1098,13 @@ class GLCanvas final:public QOpenGLWidget{
         const auto triangles=mesh->triangles.size()*sizeof(std::uint32_t);
         const auto lines=mesh->lines.size()*sizeof(std::uint32_t);
         const auto points=mesh->points.size()*sizeof(std::uint32_t);
+        const auto support=mesh->support.size()*sizeof(std::uint32_t);
         gl_->glBufferData(GL_ARRAY_BUFFER,mesh->vertices.size()*sizeof(spectrum3d::Position),mesh->vertices.data(),GL_STATIC_DRAW);
-        gl_->glBufferData(GL_ELEMENT_ARRAY_BUFFER,triangles+lines+points,nullptr,GL_STATIC_DRAW);
+        gl_->glBufferData(GL_ELEMENT_ARRAY_BUFFER,triangles+lines+points+support,nullptr,GL_STATIC_DRAW);
         if(triangles)gl_->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER,0,triangles,mesh->triangles.data());
         if(lines)gl_->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER,triangles,lines,mesh->lines.data());
         if(points)gl_->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER,triangles+lines,points,mesh->points.data());
+        if(support)gl_->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER,triangles+lines+points,support,mesh->support.data());
         checkError("3D geometry upload failed");
         cache().uploadMs+=elapsed(clock);cache().stats.otherBytes+=bytes;
         buffers.mesh=mesh;
@@ -1109,6 +1112,8 @@ class GLCanvas final:public QOpenGLWidget{
     void drawSpectrum(const Scene& scene,const Viewport& viewport){
         const auto& view=*scene.spectrum;
         const auto bytes=spectrumBytes(view.mesh)+spectrumBytes(view.selection);
+        if(!view.mesh && spectrumBuffers_.positions)releaseSpectrum(spectrumBuffers_);
+        if(!view.selection && selectionBuffers_.positions)releaseSpectrum(selectionBuffers_);
         auto account=surface_;
         account.framebuffer=framebufferBytes(viewport)+std::size_t(viewport.framebuffer().width())*viewport.framebuffer().height()*4;
         account.geometry=bytes;
@@ -1139,6 +1144,13 @@ class GLCanvas final:public QOpenGLWidget{
         const auto triangles=mesh.triangles.size();
         spectrumProgram_->setUniformValue("ink",0);
         beginTimer();
+        if(!mesh.support.empty()){
+            spectrumProgram_->setUniformValue("ink",3);
+            gl_->glPointSize(2);
+            gl_->glDrawElements(GL_POINTS,int(mesh.support.size()),GL_UNSIGNED_INT,
+                reinterpret_cast<void*>((triangles+mesh.lines.size()+mesh.points.size())*sizeof(std::uint32_t)));
+            spectrumProgram_->setUniformValue("ink",0);
+        }
         if(view.wireframe){gl_->glPolygonOffset(1,1);gl_->glEnable(GL_POLYGON_OFFSET_FILL);}
         if(triangles)gl_->glDrawElements(GL_TRIANGLES,int(triangles),GL_UNSIGNED_INT,nullptr);
         if(view.wireframe && triangles){
@@ -1418,8 +1430,9 @@ public:
         makeCurrent();
         if(QOpenGLContext::currentContext()==context()){
             if(state().scene.spectrum){
-                if(spectrumBuffers_.mesh.lock()!=state().scene.spectrum->mesh)releaseSpectrum(spectrumBuffers_);
-                if(selectionBuffers_.mesh.lock()!=state().scene.spectrum->selection)releaseSpectrum(selectionBuffers_);
+                const auto& spectrum=*state().scene.spectrum;
+                if(!spectrum.mesh || spectrumBuffers_.mesh.lock()!=spectrum.mesh)releaseSpectrum(spectrumBuffers_);
+                if(!spectrum.selection || selectionBuffers_.mesh.lock()!=spectrum.selection)releaseSpectrum(selectionBuffers_);
                 surface_.geometry=spectrumBytes(spectrumBuffers_.mesh.lock())+spectrumBytes(selectionBuffers_.mesh.lock());
                 cache().surface(state().id,surface_);
                 doneCurrent();return;

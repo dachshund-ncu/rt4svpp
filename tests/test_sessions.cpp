@@ -1368,6 +1368,172 @@ private slots:
         QCOMPARE(restored.dynspecWidget->nativeView().temporalCoverage().threshold(),10.);
     }
 
+    void nativeSpectrumViewport()
+    {
+        body window;
+        window.resize(1250,830);
+        window.show();
+        auto* map=window.dynspecWidget;
+        const auto count=std::size_t(850);
+        *map->dataTable=gpu_test::synthetic(count,160,false,4382,1,true);
+        window.display_dynamic_spectrum();
+        const auto full=map->physicalViewport();
+        const auto slice=[](rt4plot::Range range,double low,double high){
+            return rt4plot::Range{range.lower+range.size()*low,range.lower+range.size()*high};
+        };
+        const std::array<rt4plot::Range,2> initial{{slice(full[0],.25,.33),slice(full[1],.2,.3)}};
+        map->setPhysicalViewport(initial[0],initial[1]);
+        window.displaySpectrum3D();
+        auto* view=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(view);
+        auto* sync=view->findChild<QCheckBox*>("spectrum3DSynchronize");
+        auto* wheelAxis=view->findChild<QComboBox*>("spectrum3DWheelAxis");
+        auto* quality=view->findChild<QComboBox*>("spectrum3DQuality");
+        QVERIFY(sync && sync->isChecked() && wheelAxis && quality);
+        const auto settled=[&]{return view->display().mesh && !view->refinementPending();};
+        const auto equalsMap=[&]{
+            const auto mapped=map->physicalViewport();
+            const auto& domain=view->physicalRanges();
+            return domain[0].lower==mapped[0].lower && domain[0].upper==mapped[0].upper &&
+                   domain[1].lower==mapped[1].lower && domain[1].upper==mapped[1].upper;
+        };
+        QTRY_VERIFY(settled());
+        QVERIFY(equalsMap());
+        QVERIFY(view->display().mesh->detail==spectrum3d::Detail::Native);
+        QVERIFY(view->display().mesh->rowsRead<count/8);
+        auto* host=view->renderHost();
+        const auto wheel=[&](int axis){
+            wheelAxis->setCurrentIndex(axis);
+            auto* canvas=host->canvas();
+            const QPointF center=canvas->rect().center();
+            QWheelEvent event(center,center,{},QPoint(0,240),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(canvas,&event);
+        };
+        for(int axis=0;axis<3;++axis) {
+            const auto previous=view->physicalRanges();
+            const auto display=view->display().bounds;
+            const auto camera=view->display().camera.matrix(1.);
+            wheel(axis+1);
+            QTRY_VERIFY(settled());
+            const auto now=view->physicalRanges();
+            QVERIFY(now[axis].lower>display[axis].lower && now[axis].upper<display[axis].upper);
+            for(int other=0;other<3;++other) if(other!=axis) QVERIFY(now[other]==previous[other]);
+            QCOMPARE(view->display().camera.matrix(1.),camera);
+            QVERIFY(equalsMap());
+        }
+        const auto beforeCamera=view->physicalRanges();
+        const auto meshBeforeCamera=view->display().mesh;
+        wheel(0);
+        QCOMPARE(view->physicalRanges(),beforeCamera);
+        QCOMPARE(view->display().mesh,meshBeforeCamera);
+        QVERIFY(view->display().camera.zoom>1.);
+
+        sync->setChecked(false);
+        QCOMPARE(QSettings("NCU","RT4SV++").value("Spectrum3D/synchronizeViewport").toBool(),false);
+        const auto independent=view->physicalRanges();
+        window.display_dynamic_spectrum();
+        QSignalSpy changes(map,&heat_map_widget::physicalViewportChanged);
+        map->setPhysicalViewport(initial[0],full[1]);
+        QTRY_COMPARE(changes.count(),1);
+        QCOMPARE(view->physicalRanges(),independent);
+        window.displaySpectrum3D();
+        QVERIFY(!equalsMap());
+        const auto control=[&](const QString& name){
+            for(auto* button:view->findChildren<QPushButton*>()) if(button->text()==name) return button;
+            return static_cast<QPushButton*>(nullptr);
+        };
+        auto* copy=control("Use Dynamic Spectrum viewport");
+        auto* axes=control("Axis ranges and scales…");
+        auto* reset=control("Reset camera");
+        QVERIFY(copy && axes && reset);
+        copy->click();
+        QTRY_VERIFY(settled());
+        QVERIFY(equalsMap());
+        QCOMPARE(view->physicalRanges()[2],independent[2]);
+        QVERIFY(!sync->isChecked());
+        auto requested=view->physicalRanges();
+        requested[0]=independent[0];
+        view->setPhysicalRanges(requested);
+        QVERIFY(!equalsMap());
+        sync->setChecked(true);
+        QTRY_VERIFY(settled());
+        QVERIFY(equalsMap());
+        QCOMPARE(QSettings("NCU","RT4SV++").value("Spectrum3D/synchronizeViewport").toBool(),true);
+
+        const auto beforeScale=view->physicalRanges();
+        const auto beforeScaleMesh=view->display().mesh;
+        QTimer::singleShot(0,view,[view]{
+            auto* panel=view->findChild<QDialog*>();
+            QVERIFY(panel);
+            auto finish=qScopeGuard([&]{panel->reject();});
+            for(int axis=0;axis<3;++axis) {
+                auto* scale=panel->findChild<QDoubleSpinBox*>(QStringLiteral("spectrum3DScale%1").arg(axis));
+                QVERIFY(scale);
+                scale->setValue(1.2+axis*.3);
+            }
+            panel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            finish.dismiss();
+        });
+        axes->click();
+        QCOMPARE(view->display().camera.velocity,1.2);
+        QCOMPARE(view->display().camera.time,1.5);
+        QCOMPARE(view->display().camera.amplitude,1.8);
+        QCOMPARE(view->physicalRanges(),beforeScale);
+        QCOMPARE(view->display().mesh,beforeScaleMesh);
+        const auto capture=qEnvironmentVariable("RT4SVPP_E6_SCREENSHOTS");
+        if(!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            QCoreApplication::processEvents();
+            QVERIFY(window.grab().save(QDir(capture).filePath("synthetic-independent-zoom-and-scale.png")));
+        }
+        reset->click();
+        QCOMPARE(view->display().camera.zoom,1.);
+        QCOMPARE(view->physicalRanges(),beforeScale);
+
+        const auto editRange=[&](bool resetAll){
+            QTimer::singleShot(0,view,[&,resetAll]{
+                auto* panel=view->findChild<QDialog*>();
+                QVERIFY(panel);
+                auto finish=qScopeGuard([&]{panel->reject();});
+                if(resetAll) {
+                    for(auto* button:panel->findChildren<QPushButton*>())
+                        if(button->text()=="Reset all ranges and camera")button->click();
+                } else {
+                    for(int axis=0;axis<2;++axis) {
+                        const auto range=initial[axis];
+                        panel->findChild<QLineEdit*>(QStringLiteral("spectrum3DMin%1").arg(axis))
+                            ->setText(QString::number(range.lower,'g',17));
+                        panel->findChild<QLineEdit*>(QStringLiteral("spectrum3DMax%1").arg(axis))
+                            ->setText(QString::number(range.upper,'g',17));
+                    }
+                    panel->findChild<QPushButton*>("spectrum3DResetRange2")->click();
+                    panel->findChild<QPushButton*>("spectrum3DResetScale1")->click();
+                }
+                panel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+                finish.dismiss();
+            });
+            axes->click();
+        };
+        editRange(false);
+        QTRY_VERIFY(settled());
+        QCOMPARE(map->physicalViewport(),initial);
+        QVERIFY(!view->physicalRanges()[2].valid());
+        QCOMPARE(view->display().camera.time,.88);
+        quality->setCurrentIndex(int(spectrum3d::Quality::Coverage));
+        QTRY_VERIFY(settled());
+        QCOMPARE(view->display().mesh->detail,spectrum3d::Detail::Coverage);
+        quality->setCurrentIndex(int(spectrum3d::Quality::Native));
+        QTRY_VERIFY(settled());
+        QCOMPARE(view->display().mesh->detail,spectrum3d::Detail::Native);
+        wheel(0);
+        editRange(true);
+        QTRY_VERIFY(settled());
+        QCOMPARE(map->physicalViewport(),full);
+        QCOMPARE(view->display().camera.zoom,1.);
+        QVERIFY(!view->physicalRanges()[2].valid());
+        QVERIFY(equalsMap());
+    }
+
     void nativeSpectrum3D()
     {
         body window;
@@ -1399,6 +1565,12 @@ private slots:
         if(qEnvironmentVariableIsSet("RT4SVPP_E6_REQUIRE_GPU")) QVERIFY(host->lastFrame().gpu);
         QCOMPARE(workspace->display().mesh->epochs,std::size_t(8));
         QVERIFY(workspace->display().selection && workspace->display().selection->native.front().observation==2U);
+        auto* observation=workspace->findChild<QSpinBox*>("spectrum3DObservation");
+        QVERIFY(observation);
+        observation->setValue(2);
+        QCOMPARE(map->xIndex,1UL);
+        observation->setValue(3);
+        QCOMPARE(map->xIndex,2UL);
         for(std::size_t i=0;i<workspace->display().mesh->triangles.size();i+=3){
             const auto& mesh=*workspace->display().mesh;
             const auto first=mesh.native[mesh.triangles[i]].observation;
@@ -1518,6 +1690,39 @@ private slots:
                 QTRY_VERIFY(settled());
                 QVERIFY(!map->nativeView().temporalCoverage().gaps().empty());
                 captureMode("cepheus-a");
+                const auto& coverage=map->nativeView().temporalCoverage();
+                const auto gap=std::find_if(coverage.gaps().begin(),coverage.gaps().end(),[&](const auto& item){
+                    return item.rightEpoch>36 && item.rightEpoch+36<coverage.centers().size();
+                });
+                QVERIFY(gap!=coverage.gaps().end());
+                const auto target=coverage.representatives()[gap->rightEpoch-14];
+                const auto& record=map->nativeView().record(target);
+                std::size_t peak=0;
+                for(std::size_t n=1;n<record.flux[StokesI].size();++n)
+                    if(record.flux[StokesI][n]>record.flux[StokesI][peak])peak=n;
+                const double velocity=record.velocityKmPerSecond[peak];
+                const double spacing=std::abs(record.velocityKmPerSecond[2]-record.velocityKmPerSecond[1]);
+                const rt4plot::Range x{velocity-14*spacing,velocity+14*spacing};
+                const rt4plot::Range y{coverage.centers()[gap->rightEpoch-32],coverage.centers()[gap->rightEpoch+32]};
+                window.display_dynamic_spectrum();
+                map->setPhysicalViewport(x,y);
+                QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(capture).filePath("cepheus-a-shared-dynamic.png")));
+                window.displaySpectrum3D();
+                map->setMapPressed(target,peak);
+                mode->setCurrentIndex(1);
+                pol->setCurrentIndex(0);
+                QTRY_VERIFY(settled());
+                QCOMPARE(workspace->display().mesh->detail,spectrum3d::Detail::Native);
+                QCOMPARE(workspace->display().mesh->represented,std::size_t(65));
+                QVERIFY(workspace->display().mesh->pairs<64 && workspace->display().mesh->pairs>0);
+                for(bool dark:{true,false}) {
+                    window.set_dark_mode(dark);
+                    QCoreApplication::processEvents();
+                    const auto name=QString("cepheus-a-shared-surface-%1").arg(dark?"dark":"light");
+                    QVERIFY(window.grab().save(QDir(capture).filePath(name+".png")));
+                    QVERIFY(workspace->exportPng(QDir(capture).filePath(name+"-export.png")));
+                }
             }
         }
         workspace->clearDataset();

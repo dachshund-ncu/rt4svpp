@@ -561,14 +561,15 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
         std::cerr<<"bounded 3D surface and waterfall rendering"<<std::endl;
         spectrum3d::Source source;
         const std::array<double,5> days{60000,60001,60002,60042,60043};
-        source.coverage=TemporalCoverage(days.size(),[&](std::size_t i){return days[i];},GapDisplayMode::Masked,10.);
+        const TemporalCoverage coverage(days.size(),[&](std::size_t i){return days[i];},GapDisplayMode::Masked,10.);
+        const spectrum3d::Domain domain{{{-3.,3.},{days.front(),days.back()},{}}};
         for (std::size_t i=0;i<days.size();++i)
-            source.rows.push_back({i,days[i],SharedAxis{-3.,-1.,0.,1.,3.},SampleRow{-3.,.5,2.,-.75,3.},0});
+            source.push_back({i,days[i],SharedAxis{-3.,-1.,0.,1.,3.},SampleRow{-3.,.5,2.,-.75,3.},i && coverage.canConnect(i-1,i)});
         rt4plot::Spectrum3DView display;
         display.amplitudeLabel="Amplitude (Jy)";
         Scene scene3d;scene3d.map=scene3d.axes=scene3d.exactColor=false;scene3d.spectrum=&display;
         scene3d.palette=Palette::Thermal;
-        display.mesh=std::make_shared<const spectrum3d::Mesh>(spectrum3d::build(source,spectrum3d::Mode::Surface,{}));
+        display.mesh=std::make_shared<const spectrum3d::Mesh>(spectrum3d::build(source,domain,spectrum3d::Mode::Surface,{}));
         RenderHost host(scene3d,manager,backend);
         host.resize(420,290);host.show();
         auto first=waitFrame(host);
@@ -585,9 +586,17 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
         require(before.sampleBytes==after.sampleBytes && before.axisBytes==after.axisBytes && before.otherBytes==after.otherBytes,
                 "3D camera and visual transforms leave all buffers resident");
         require(initial!=host.capture(),"3D perspective and orbit change the rendered frame");
-        display.mesh=std::make_shared<const spectrum3d::Mesh>(spectrum3d::build(source,spectrum3d::Mode::Waterfall,{}));
+        display.mesh=std::make_shared<const spectrum3d::Mesh>(spectrum3d::build(source,domain,spectrum3d::Mode::Waterfall,{}));
         waitFrame(host);
         require(host.capture()!=initial,"Waterfall draws independent lines");
+        spectrum3d::Plan overview;
+        overview.quality=spectrum3d::Quality::Coverage;
+        display.mesh=std::make_shared<const spectrum3d::Mesh>(spectrum3d::build(source,domain,spectrum3d::Mode::Surface,overview));
+        require(display.mesh->pairs==3 && !display.mesh->support.empty(),"Overview shows the eligible native strips");
+        auto reduced=waitFrame(host);
+        if(gpu) require(reduced.gpu,"Overview uses the supported GL context");
+        require(!host.capture().isNull(),"Overview native capture");
+
         auto solitary=std::make_shared<spectrum3d::Mesh>();
         solitary->bounds={spectrum3d::Extent{1.,2.},spectrum3d::Extent{60000.,60001.},spectrum3d::Extent{-1.,1.}};
         solitary->vertices.push_back({0.f,0.f,0.f});

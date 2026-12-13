@@ -59,10 +59,28 @@ public:
         const int right=int(std::ceil(bound(std::max({a.x,b.x,c.x}),image.width())));
         const int top=int(std::floor(bound(std::min({a.y,b.y,c.y}),image.height())));
         const int bottom=int(std::ceil(bound(std::max({a.y,b.y,c.y}),image.height())));
-        const float stepA=(b.y-c.y)/area,stepB=(c.y-a.y)/area;
+        const float stepA=(b.y-c.y)/area,stepB=(c.y-a.y)/area,stepC=-stepA-stepB;
+        const bool narrow=(right-left)>12;
         for (int y=top;y<bottom;++y) {
             float wa=edge(b,c,left+.5f,y+.5f)/area, wb=edge(c,a,left+.5f,y+.5f)/area;
-            for (int x=left;x<right;++x,wa+=stepA,wb+=stepB) {
+            int begin=left,end=right;
+            if(narrow) {
+                float lower=0.f,upper=float(right-left-1);
+                const auto limit=[&](float value,float slope){
+                    if(slope>0.f)lower=std::max(lower,-value/slope);
+                    else if(slope<0.f)upper=std::min(upper,-value/slope);
+                    else if(value<0.f)upper=-2.f;
+                };
+                limit(wa,stepA);
+                limit(wb,stepB);
+                limit(1.f-wa-wb,stepC);
+                if(lower>upper+1.f)continue;
+                begin=left+int(std::max(0.f,std::floor(lower)));
+                end=left+int(std::min(float(right-left),std::ceil(upper)+1.f));
+                wa+=stepA*(begin-left);
+                wb+=stepB*(begin-left);
+            }
+            for (int x=begin;x<end;++x,wa+=stepA,wb+=stepB) {
                 const float wc=1.f-wa-wb;
                 if (wa<0 || wb<0 || wc<0) continue;
                 const float depth=wa*a.depth+wb*b.depth+wc*c.depth;
@@ -150,10 +168,16 @@ void paintSpectrumSoftware(QPainter& painter,const Scene& scene,const Viewport& 
     const auto& view=*scene.spectrum;
     const auto area=viewport.logicalPlot();
     const auto full=viewport.physicalPlot.size();
-    if (!view.mesh || full.isEmpty()) return;
+    if (full.isEmpty()) return;
+    if (!view.mesh) {paintSpectrumAxes(painter,scene,viewport);return;}
     const auto& mesh=*view.mesh;
     const auto extra=(mesh.vertices.size()+(view.selection?view.selection->vertices.size():0))*sizeof(Projected);
-    const auto size=rasterSize(full,scratch>extra?scratch-extra:0);
+    auto available=scratch>extra?scratch-extra:0;
+    if(view.moving && mesh.triangles.size()/3>20000) {
+        const auto pixels=std::clamp<std::size_t>(6500000000ULL/(mesh.triangles.size()/3),90000,240000);
+        available=std::min(available,pixels*8);
+    }
+    const auto size=rasterSize(full,available);
     if (size.isEmpty()) { paintSpectrumAxes(painter,scene,viewport); return; }
     const auto matrix=view.camera.matrix(double(full.width())/full.height());
     QElapsedTimer clock;clock.start();
@@ -161,6 +185,8 @@ void paintSpectrumSoftware(QPainter& painter,const Scene& scene,const Viewport& 
     const auto selected=view.selection?projected(*view.selection,matrix,size):std::vector<Projected>{};
     if (projectionMs) *projectionMs+=clock.nsecsElapsed()/1e6;
     Raster raster(size,paletteTable(scene.palette));
+    for (auto index : mesh.support)
+        raster.line(points[index],points[index],qRgb(119,132,147));
     const auto& triangles=mesh.triangles;
     for (std::size_t i=0;i<triangles.size();i+=3)
         raster.triangle(points[triangles[i]],points[triangles[i+1]],points[triangles[i+2]]);
@@ -187,7 +213,8 @@ void paintSpectrumAxes(QPainter& painter,const Scene& scene,const Viewport& view
 {
     const auto& view=*scene.spectrum;
     const auto area=viewport.logicalPlot();
-    if (!view.mesh || area.isEmpty()) return;
+    const auto& bounds=view.mesh?view.mesh->bounds:view.bounds;
+    if (!bounds[0].valid() || !bounds[1].valid() || area.isEmpty()) return;
     const auto matrix=view.camera.matrix(area.width()/area.height());
     auto pixel=[&](spectrum3d::Position p){return logicalProjection(matrix,p,area);};
     constexpr float low=-.5f,high=.5f;
@@ -234,7 +261,7 @@ void paintSpectrumAxes(QPainter& painter,const Scene& scene,const Viewport& view
         const auto magnitude=QLineF(QPointF(),outward).length();
         if (magnitude>0) outward/=magnitude;
         label(center+outward*33.,names[axis]);
-        const auto bound=view.mesh->bounds[axis];
+        const auto bound=bounds[axis];
         if (!bound.valid() || QLineF(a,b).length()<44.) continue;
         const int count=bound.lower==bound.upper?1:3;
         for (int i=0;i<count;++i) {
@@ -242,10 +269,19 @@ void paintSpectrumAxes(QPainter& painter,const Scene& scene,const Viewport& view
             const auto point=a+(b-a)*fraction;
             painter.drawLine(point,point+outward*4.);
             const auto value=bound.physical(fraction-.5);
-            label(point+outward*14.,QString::number(value,axis==1?'f':'g',axis==1?2:5));
+            const double width=std::abs(bound.upper*.5-bound.lower*.5);
+            const double magnitude=std::max(std::abs(bound.upper),std::abs(bound.lower));
+            const int precision=axis==1
+                ? (width>0. && width<1. ? int(std::clamp(std::ceil(-std::log10(width))+1.,2.,14.)) : 2)
+                : (width>0. && magnitude>width ? int(std::clamp(std::ceil(std::log10(magnitude/width))+2.,5.,17.)) : 5);
+            label(point+outward*14.,QString::number(value,axis==1?'f':'g',precision));
         }
     }
-    const auto amplitude=view.mesh->bounds[2];
+    if(view.mesh && view.mesh->detail!=spectrum3d::Detail::Native) {
+        painter.drawText(QRectF(17,12,viewport.logical.width()-140.,26),Qt::AlignLeft|Qt::AlignVCenter,
+            view.mesh->detail==spectrum3d::Detail::Coverage ? QObject::tr("Coverage overview") : QObject::tr("Reduced spectral detail"));
+    }
+    const auto amplitude=bounds[2];
     if(amplitude.valid() && amplitude.lower<amplitude.upper && viewport.logical.width()>=500){
         const int right=viewport.logical.width()-16;
         const QRectF ramp(right-11,28,11,101);

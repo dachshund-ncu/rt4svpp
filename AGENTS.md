@@ -2281,28 +2281,43 @@ interval between the two half-threshold cutoffs uncovered. The same
 OpenGL runs, PNG, statistics and hit testing. Keep the physical MJD axis
 and authoritative spectra intact. Change only the coverage revision on
 mask edits so resident samples, velocity arrays and scientific results
-remain reusable. Future surface patches must use `canConnect` on the
-authoritative distinct-epoch indices, including the range skipped by LOD.
+remain reusable. Surface patches use `canConnect` on the authoritative
+adjacent distinct-epoch indices.
 The E.8 bidirectional selection backlog remains pending.
 [E.6.0 verification and measurements](docs/es-ist-gut-e6-0-report.md).
 
-### Es ist gut E.6
+### Es ist gut E.6 and E.6.1
 
 **3D Spectrum** opens from the navigation toolbar or **Advanced**. The first
 activation creates the workspace. Waterfall draws independent native spectral
-curves. Surface zips neighboring displayed curves in physical velocity order
-inside their shared native coverage. Surface connectivity calls
-`TemporalCoverage::canConnect` over the authoritative distinct-epoch
-interval and considers the native coverage of omitted epochs. Missing native
-samples split curves. Boundary intersections in the mesh are display
-vertices. Picking resolves to the actual observation and a native channel.
-Duplicate-MJD observations share the existing overview representative and
-can each be selected and overlaid. Dynamic Spectrum and 3D Spectrum share
-the selected observation and gap settings.
+curves. Surface zips adjacent distinct epochs in physical velocity order
+inside their shared native coverage. Masked Surface uses
+`TemporalCoverage::canConnect`. Missing native samples split finite runs.
+Display vertices at physical boundaries carry native provenance for picking.
+The **Observation** control selects individual files, including duplicate MJD
+epochs. Dynamic Spectrum and 3D Spectrum share the selected observation and
+gap settings.
+
+On each dataset's first 3D activation, X is copied from Dynamic Spectrum's
+velocity axis and Y from its MJD axis. **Synchronize with Dynamic Spectrum**
+defaults on and persists under `Spectrum3D/synchronizeViewport`. The two
+workspaces exchange the accepted Float64 ranges. The 2D viewport publishes
+coalesced changes, and unchanged incoming ranges preserve the 3D mesh.
+When synchronization is off, **Use Dynamic Spectrum viewport** copies
+X/Y once. With the wheel selector set to a physical axis, the wheel changes
+that range. Ctrl+wheel uses the camera. **Axis ranges and scales…** sets and
+resets physical bounds and display proportions separately. Z remains local
+to 3D regardless of the synchronization setting.
 
 `data/spectrum_mesh.*` prepares bounded geometry from shared immutable native
-row snapshots and retains actual extrema within temporal and spectral
-buckets. `UI/plot/spectrum3d.*` shares projection, native picking and palette
+row snapshots for the selected MJD interval and reads its native velocity
+interval with the neighbors necessary for clipping. Native detail uses all
+eligible curves and adjacent pairs that fit the geometry budget. Reduced
+spectral detail keeps endpoints and signed extrema within every finite run.
+The coverage overview bins extrema from all contributing rows and marks
+supported adjacent strips. The status identifies the detail level, counts
+distinct epochs and original files, and reports observation-pair coverage.
+`UI/plot/spectrum3d.*` shares projection, native picking and palette
 between the QPlotOC software and OpenGL canvases. GPU geometry, depth and
 staging are accounted within the shared renderer budget. Camera and palette
 updates reuse compatible geometry. The worker discards obsolete results on
@@ -2310,4 +2325,5 @@ dataset, coverage and spectral revision changes. View close releases the
 workspace's native references and geometry. Left-drag orbits, middle- or
 right-drag pans, and the wheel zooms. PNG uses the current camera and render
 options through the software canvas path. Camera, LOD and amplitude
-exaggeration affect display only. [E.6 implementation and verification](docs/es-ist-gut-e6-report.md).
+exaggeration affect display only. [E.6 prototype](docs/es-ist-gut-e6-report.md) ·
+[E.6.1 implementation and verification](docs/es-ist-gut-e6-1-report.md).
