@@ -1,4 +1,5 @@
 ﻿#include "UI/export_destination.h"
+#include "UI/spectrum_3d_widget.h"
 #include "UI/rendering_diagnostics.h"
 #include "interface/storage_settings.h"
 #include "body.h"
@@ -290,6 +291,9 @@ body::body(
         case vbox_mainw::LightCurve:
             if (!dataTable.empty()) showView(lightCurveWidget);
             break;
+        case vbox_mainw::Spectrum3D:
+            displaySpectrum3D();
+            break;
         case vbox_mainw::NoView:
             break;
         }
@@ -371,6 +375,7 @@ void body::closeSession()
         tr("Discard spectrum edits and close the session?")) != QMessageBox::Yes) return;
     showWelcome();
     rms_sec_w->clearData();
+    if(spectrum3D_)spectrum3D_->clearDataset();
     dynspecWidget->clearDataset();
     dataTable = dataTable.emptyWithCurrentSettings(true);
     currentSession.reset();
@@ -439,6 +444,7 @@ void body::showView(QWidget* view)
     openSingleSpectrumA->setEnabled(showDataset);
     openRmsSectionA->setEnabled(showDataset);
     openLightCurveA->setEnabled(showDataset);
+    openSpectrum3D_->setEnabled(showDataset);
     auto tab = vbox_mainw::NoView;
     if (displayedView == dynspecWidget)
         tab = vbox_mainw::DynamicSpectrum;
@@ -448,6 +454,8 @@ void body::showView(QWidget* view)
         tab = vbox_mainw::RmsSection;
     else if (displayedView == lightCurveWidget)
         tab = vbox_mainw::LightCurve;
+    else if (spectrum3D_ && displayedView == spectrum3D_)
+        tab = vbox_mainw::Spectrum3D;
     left_hand_list->setActiveView(tab);
     updateBar();
     if (displayedView) {
@@ -511,6 +519,7 @@ void body::makeActions()
     // --
     advancedM->addAction(openDynamicSpectrumA);
     advancedM->addAction(openSingleSpectrumA);
+    openSpectrum3D_=advancedM->addAction(tr("3D Spectrum"),this,&body::displaySpectrum3D);
     openLightCurveA->setText(tr("Show light curve"));
     advancedM->addAction(openLightCurveA);
     connect(openLightCurveA, &QAction::triggered, this, [this] {
@@ -1194,6 +1203,33 @@ void body::performExtraction()
 }
 //-------------------------------------------------------------------------------
 
+void body::displaySpectrum3D()
+{
+    if(dataTable.empty())return;
+    if(!dynspecWidget->firstPlotDone)dynspecWidget->firstPlotOnDynamicSpectrum();
+    if(!spectrum3D_){
+        spectrum3D_=new Spectrum3DWidget(dynspecWidget->nativeView(),plotResources,&window);
+        spectrum3D_->hide();
+        spectrum3D_->setDarkMode(darthModeA->isChecked());
+        connect(dynspecWidget,&heat_map_widget::nativeSelectionChanged,spectrum3D_,&Spectrum3DWidget::selectNative);
+        connect(dynspecWidget,&heat_map_widget::nativeSpectraChanged,spectrum3D_,&Spectrum3DWidget::rowsChanged);
+        connect(dynspecWidget,&heat_map_widget::gapConfigurationChanged,spectrum3D_,&Spectrum3DWidget::gapConfigurationChanged);
+        connect(spectrum3D_,&Spectrum3DWidget::nativeSelected,dynspecWidget,&heat_map_widget::setMapPressed);
+        connect(spectrum3D_,&Spectrum3DWidget::gapSettingsRequested,dynspecWidget,&heat_map_widget::configureObservationGaps);
+        connect(spectrum3D_,&Spectrum3DWidget::pngRequested,this,[this]{
+            const auto suggested=(std::filesystem::u8path(working_directory)/"3d-spectrum.png").u8string();
+            const auto destination=chooseExportPath(this,suggested);
+            if(!destination)return;
+            if(!spectrum3D_->exportPng(QString::fromStdString(*destination)))
+                QMessageBox::warning(this,tr("Export error"),tr("Could not save the 3D Spectrum PNG."));
+            else if(automaticExportDestination())popupMessage("3D Spectrum exported","Saved PNG to "+*destination);
+        });
+    }
+    spectrum3D_->refreshDataset();
+    spectrum3D_->selectNative(int(dynspecWidget->xIndex),dynspecWidget->hasSelectedChannel()?int(dynspecWidget->yIndex):-1);
+    showView(spectrum3D_);
+}
+
 // - wyswietla w programie sekcje "single spectrum"
 void body::display_single_spectrum()
 {
@@ -1848,6 +1884,7 @@ void body::set_dark_mode(bool mode)
 
     dynspecWidget->darthMode(mode);
     ssWidget->darthMode(mode);
+    if(spectrum3D_)spectrum3D_->setDarkMode(mode);
     lightCurveWidget->darthMode(mode);
     rms_sec_w->darthMode(mode);
     left_hand_list->darthMode(mode);
@@ -2471,6 +2508,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     if (rms_sec_w->popupWindowOpened)
         rms_sec_w->closePopupWindowSlot();
     rms_sec_w->clearData();
+    if(spectrum3D_)spectrum3D_->clearDataset();
     dynspecWidget->clearDataset();
     dataTable = std::move(staged);
     working_directory = session.workingDirectory.toStdString();
@@ -2496,6 +2534,11 @@ void body::refreshLoadedDataset()
     dynspecWidget->xIndex = 0;
     dynspecWidget->yIndex = 0;
     dynspecWidget->firstPlotOnDynamicSpectrum();
+    if(spectrum3D_ && displayedView==spectrum3D_){
+        spectrum3D_->refreshDataset();
+        spectrum3D_->selectNative(int(dynspecWidget->xIndex),
+            dynspecWidget->hasSelectedChannel()?int(dynspecWidget->yIndex):-1);
+    }
 
     ssWidget->reset();
     lightCurveWidget->reset();
@@ -2515,6 +2558,7 @@ body::~body()
 {
     delete renderingControls;
     // Release borrowed renderer resources while the dataset and manager live.
+    delete spectrum3D_;
     delete lightCurveWidget;
     delete rms_sec_w;
     delete ssWidget;

@@ -11,7 +11,7 @@ class vbox_mainw : public QWidget
     Q_OBJECT
 
 public:
-    enum View { DynamicSpectrum, SingleSpectrum, RmsSection, LightCurve, NoView };
+    enum View { DynamicSpectrum, SingleSpectrum, RmsSection, LightCurve, Spectrum3D, NoView };
 
     explicit vbox_mainw(QWidget* parent);
 

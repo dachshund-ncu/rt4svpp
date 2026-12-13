@@ -2285,3 +2285,29 @@ remain reusable. Future surface patches must use `canConnect` on the
 authoritative distinct-epoch indices, including the range skipped by LOD.
 The E.8 bidirectional selection backlog remains pending.
 [E.6.0 verification and measurements](docs/es-ist-gut-e6-0-report.md).
+
+### Es ist gut E.6
+
+**3D Spectrum** opens from the navigation toolbar or **Advanced**. The first
+activation creates the workspace. Waterfall draws independent native spectral
+curves. Surface zips neighboring displayed curves in physical velocity order
+inside their shared native coverage. Surface connectivity calls
+`TemporalCoverage::canConnect` over the authoritative distinct-epoch
+interval and considers the native coverage of omitted epochs. Missing native
+samples split curves. Boundary intersections in the mesh are display
+vertices. Picking resolves to the actual observation and a native channel.
+Duplicate-MJD observations share the existing overview representative and
+can each be selected and overlaid. Dynamic Spectrum and 3D Spectrum share
+the selected observation and gap settings.
+
+`data/spectrum_mesh.*` prepares bounded geometry from shared immutable native
+row snapshots and retains actual extrema within temporal and spectral
+buckets. `UI/plot/spectrum3d.*` shares projection, native picking and palette
+between the QPlotOC software and OpenGL canvases. GPU geometry, depth and
+staging are accounted within the shared renderer budget. Camera and palette
+updates reuse compatible geometry. The worker discards obsolete results on
+dataset, coverage and spectral revision changes. View close releases the
+workspace's native references and geometry. Left-drag orbits, middle- or
+right-drag pans, and the wheel zooms. PNG uses the current camera and render
+options through the software canvas path. Camera, LOD and amplitude
+exaggeration affect display only. [E.6 implementation and verification](docs/es-ist-gut-e6-report.md).

@@ -138,6 +138,9 @@ public:
     void setColorGradient(rt4plot::Palette preset);
 
 signals:
+    void nativeSelectionChanged(int observation,int channel);
+    void nativeSpectraChanged();
+    void gapConfigurationChanged();
     void addSpectrumRequested(int epochIndex, Polarization polarization);
     void addLightCurveRequested(double velocity, Polarization polarization);
 

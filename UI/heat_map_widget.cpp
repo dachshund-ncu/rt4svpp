@@ -249,6 +249,8 @@ void heat_map_widget::configureObservationGaps()
 
 void heat_map_widget::setObservationGapDisplay(GapDisplayMode mode, double days)
 {
+    const auto oldMode=nativeView_.temporalCoverage().mode();
+    const auto oldThreshold=nativeView_.temporalCoverage().threshold();
     const bool coverageChanged = nativeView_.setTemporalCoverage(mode, days);
     if (nativeView_.temporalCoverage().mode() != GapDisplayMode::Disabled) {
         scene_.plotOverlay = [this](QPainter& painter, const auto& camera, const auto& viewport) {
@@ -261,6 +263,8 @@ void heat_map_widget::setObservationGapDisplay(GapDisplayMode mode, double days)
             renderHost_->requestAutomaticColorRange();
         } else renderHost_->requestFrame();
     }
+    if(oldMode!=nativeView_.temporalCoverage().mode() || oldThreshold!=nativeView_.temporalCoverage().threshold())
+        emit gapConfigurationChanged();
 }
 
 void heat_map_widget::paintObservationGaps(QPainter& painter, const rt4plot::Camera& camera,
@@ -326,12 +330,14 @@ void heat_map_widget::rowsChanged(std::size_t epoch,unsigned mask)
 {
     if (nativeView_.data()) nativeView_.rowsChanged(epoch,mask);
     if (renderHost_) renderHost_->collectObsolete();
+    emit nativeSpectraChanged();
 }
 
 void heat_map_widget::allRowsChanged()
 {
     for (std::size_t i=0;i<nativeView_.size();++i) nativeView_.rowsChanged(i,15);
     if (renderHost_) renderHost_->collectObsolete();
+    emit nativeSpectraChanged();
 }
 
 void heat_map_widget::setToolbarIcons(bool darkMode)
@@ -879,6 +885,7 @@ void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool re
     plotLCS(x,y,refreshData || velocityChanged_);
     setLabelClicked(x,y);
     xIndex=x; yIndex=y; velocityChanged_=false;
+    emit nativeSelectionChanged(int(x),selectedChannelAvailable_?int(y):-1);
     if (epochChanged) cv->setObservation(&dataTable->observation(x));
     spectrumPlot->replot(rt4plot::Chart::Queued);
     lcsPlot->replot(rt4plot::Chart::Queued);
@@ -1308,6 +1315,7 @@ void heat_map_widget::saveEditedSpectra()
             if (nativeView_.data() && !dataTable->observation(i).dirty())
                 nativeView_.rowsChanged(i,15);
         if (renderHost_) renderHost_->collectObsolete();
+        emit nativeSpectraChanged();
         updateHeatMap();
     };
     std::string paths;
@@ -1335,6 +1343,7 @@ void heat_map_widget::recal()
     }
     dataTable->recalculateIfromPols();
     if (renderHost_) renderHost_->collectObsolete();
+    emit nativeSpectraChanged();
     updateHeatMap();
 }
 

@@ -39,6 +39,7 @@ SOURCES += \
     data/observation_flags.cpp \
     data/observation_io.cpp \
     data/spectral_analysis.cpp \
+    data/spectrum_mesh.cpp \
     data/spectral_container.cpp \
     data/storage_policy.cpp \
     data/system_memory.cpp \
@@ -56,6 +57,7 @@ SOURCES += \
     UI/calsection.cpp \
     UI/heat_map_widget.cpp \
     UI/single_spec_widget.cpp \
+    UI/spectrum_3d_widget.cpp \
     UI/spectrum_workspace_models.cpp \
     UI/light_curve_widget.cpp \
     UI/export_destination.cpp \
@@ -79,6 +81,7 @@ HEADERS += \
     data/time_series_analysis.h \
     data/velocity_grid.h \
     data/temporal_coverage.h \
+    data/spectrum_mesh.h \
     UI/custom_ui_elements.h \
     UI/varcoefscalcwidget.h \
     body.h \
@@ -99,6 +102,7 @@ HEADERS += \
     UI/heat_map_widget.h \
     UI/plot_backend_choice.h \
     UI/single_spec_widget.h \
+    UI/spectrum_3d_widget.h \
     UI/spectrum_workspace_models.h \
     data/spectrum_comparison.h \
     UI/light_curve_widget.h \

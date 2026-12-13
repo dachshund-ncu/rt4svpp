@@ -1,0 +1,317 @@
+#include "spectrum3d.h"
+#include "plot.h"
+#include <QElapsedTimer>
+#include <QFontMetrics>
+#include <QVector4D>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace rt4plot {
+namespace {
+constexpr double radians = 0.017453292519943295;
+constexpr auto infinity = std::numeric_limits<float>::infinity();
+struct Projected {
+    float x=0, y=0, depth=infinity, reciprocal=0, color=0;
+    bool valid() const { return std::isfinite(depth); }
+    QPointF point() const { return {x,y}; }
+};
+
+Projected project(const QMatrix4x4& matrix, spectrum3d::Position p, QSize size)
+{
+    const auto clip = matrix * QVector4D(p.x,p.y,p.z,1.f);
+    if (!(clip.w() > .001f) || !std::isfinite(clip.x()) || !std::isfinite(clip.y())) return {};
+    const float reciprocal = 1.f / clip.w();
+    return {(clip.x()*reciprocal*.5f+.5f)*size.width(), (.5f-clip.y()*reciprocal*.5f)*size.height(),
+            clip.z()*reciprocal, reciprocal, p.z+.5f};
+}
+
+std::vector<Projected> projected(const spectrum3d::Mesh& mesh,const QMatrix4x4& matrix,QSize size)
+{
+    std::vector<Projected> result;
+    result.reserve(mesh.vertices.size());
+    for (const auto& p : mesh.vertices) result.push_back(project(matrix,p,size));
+    return result;
+}
+
+float edge(Projected a, Projected b, float x, float y)
+{
+    return (b.x-a.x)*(y-a.y) - (b.y-a.y)*(x-a.x);
+}
+
+class Raster {
+public:
+    Raster(QSize size,const PaletteTable& palette):image(size,QImage::Format_ARGB32_Premultiplied),
+        palette_(palette),depth_(std::size_t(size.width())*size.height(),infinity)
+    {
+        if (image.isNull()) throw std::bad_alloc();
+        image.fill(Qt::transparent);
+        pixels_=reinterpret_cast<QRgb*>(image.bits());
+    }
+
+    void triangle(Projected a,Projected b,Projected c)
+    {
+        if (!a.valid() || !b.valid() || !c.valid()) return;
+        const float area=edge(a,b,c.x,c.y);
+        if (std::abs(area)<1e-5f) return;
+        const auto bound=[](float v,int last){return std::clamp(v,0.f,float(last));};
+        const int left=int(std::floor(bound(std::min({a.x,b.x,c.x}),image.width())));
+        const int right=int(std::ceil(bound(std::max({a.x,b.x,c.x}),image.width())));
+        const int top=int(std::floor(bound(std::min({a.y,b.y,c.y}),image.height())));
+        const int bottom=int(std::ceil(bound(std::max({a.y,b.y,c.y}),image.height())));
+        const float stepA=(b.y-c.y)/area,stepB=(c.y-a.y)/area;
+        for (int y=top;y<bottom;++y) {
+            float wa=edge(b,c,left+.5f,y+.5f)/area, wb=edge(c,a,left+.5f,y+.5f)/area;
+            for (int x=left;x<right;++x,wa+=stepA,wb+=stepB) {
+                const float wc=1.f-wa-wb;
+                if (wa<0 || wb<0 || wc<0) continue;
+                const float depth=wa*a.depth+wb*b.depth+wc*c.depth;
+                const auto offset=std::size_t(y)*image.width()+x;
+                if (!(depth<depth_[offset])) continue;
+                const float ra=wa*a.reciprocal,rb=wb*b.reciprocal,rc=wc*c.reciprocal;
+                pixels_[offset]=color((ra*a.color+rb*b.color+rc*c.color)/(ra+rb+rc));
+                depth_[offset]=depth;
+            }
+        }
+    }
+
+    void line(Projected a,Projected b,QRgb ink=0,bool highlight=false)
+    {
+        if (!a.valid() || !b.valid()) return;
+        const float dx=b.x-a.x,dy=b.y-a.y;
+        // Clip the parameter interval to the target before stepping. This
+        // bounds zoomed or panned lines by their screen coverage.
+        float first=0, last=1;
+        const auto clip=[&](float origin,float delta,float upper){
+            if (delta==0) return origin>=0 && origin<upper;
+            const float p=-origin/delta,q=(upper-origin)/delta;
+            first=std::max(first,std::min(p,q));last=std::min(last,std::max(p,q));
+            return first<=last;
+        };
+        if (!clip(a.x,dx,float(image.width())) || !clip(a.y,dy,float(image.height()))) return;
+        const int count=std::max(1,int(std::ceil((last-first)*std::max(std::abs(dx),std::abs(dy)))));
+        for (int i=0;i<=count;++i) {
+            const float f=first+(last-first)*i/count;
+            const int x=int(a.x+dx*f),y=int(a.y+dy*f);
+            if (x<0 || x>=image.width() || y<0 || y>=image.height()) continue;
+            const auto offset=std::size_t(y)*image.width()+x;
+            const float depth=a.depth+(b.depth-a.depth)*f;
+            if (!highlight && depth>depth_[offset]+.0005f) continue;
+            pixels_[offset]=ink?ink:color(a.color+(b.color-a.color)*f);
+            depth_[offset]=std::min(depth_[offset],depth);
+            if (highlight && y+1<image.height()) pixels_[offset+image.width()]=ink;
+        }
+    }
+
+    QImage image;
+private:
+    QRgb color(float value) const { return palette_[std::clamp(int(349.f*value),0,349)]; }
+    const PaletteTable& palette_;
+    std::vector<float> depth_;
+    QRgb* pixels_;
+};
+
+QSize rasterSize(QSize requested, std::size_t bytes)
+{
+    if (requested.isEmpty() || bytes<8) return {};
+    const auto pixels=double(requested.width())*requested.height();
+    const auto limit=double(std::min<std::size_t>(bytes/8,1500000));
+    const double scale=std::min(1.,std::sqrt(limit/pixels));
+    return {std::max(1,int(requested.width()*scale)),std::max(1,int(requested.height()*scale))};
+}
+
+QPointF logicalProjection(const QMatrix4x4& matrix, spectrum3d::Position v, QRectF rect)
+{
+    return rect.topLeft()+project(matrix,v,rect.size().toSize()).point();
+}
+} // namespace
+
+QMatrix4x4 SpectrumCamera::matrix(double aspect) const
+{
+    const double az=azimuth*radians, el=std::clamp(elevation,-88.,88.)*radians;
+    const float fit=float(std::max({velocity,time,amplitude*exaggeration,1.}));
+    QMatrix4x4 model,view,projectionMatrix,screen;
+    model.scale(float(velocity)/fit,float(time)/fit,float(amplitude*exaggeration)/fit);
+    view.lookAt(QVector3D(float(3.2*std::cos(el)*std::sin(az)),float(-3.2*std::cos(el)*std::cos(az)),
+                           float(3.2*std::sin(el))),QVector3D(),QVector3D(0,0,1));
+    const float ratio=float(std::clamp(aspect,.1,10.));
+    if (projection==Projection::Perspective)
+        projectionMatrix.perspective(32.f,ratio,.1f,12.f);
+    else
+        projectionMatrix.ortho(-.98f*ratio,.98f*ratio,-.98f,.98f,.1f,12.f);
+    screen.translate(float(pan.x()),float(pan.y()));
+    screen.scale(float(zoom),float(zoom),1);
+    return screen*projectionMatrix*view*model;
+}
+
+void paintSpectrumSoftware(QPainter& painter,const Scene& scene,const Viewport& viewport,
+                           std::size_t scratch,double* projectionMs)
+{
+    const auto& view=*scene.spectrum;
+    const auto area=viewport.logicalPlot();
+    const auto full=viewport.physicalPlot.size();
+    if (!view.mesh || full.isEmpty()) return;
+    const auto& mesh=*view.mesh;
+    const auto extra=(mesh.vertices.size()+(view.selection?view.selection->vertices.size():0))*sizeof(Projected);
+    const auto size=rasterSize(full,scratch>extra?scratch-extra:0);
+    if (size.isEmpty()) { paintSpectrumAxes(painter,scene,viewport); return; }
+    const auto matrix=view.camera.matrix(double(full.width())/full.height());
+    QElapsedTimer clock;clock.start();
+    const auto points=projected(mesh,matrix,size);
+    const auto selected=view.selection?projected(*view.selection,matrix,size):std::vector<Projected>{};
+    if (projectionMs) *projectionMs+=clock.nsecsElapsed()/1e6;
+    Raster raster(size,paletteTable(scene.palette));
+    const auto& triangles=mesh.triangles;
+    for (std::size_t i=0;i<triangles.size();i+=3)
+        raster.triangle(points[triangles[i]],points[triangles[i+1]],points[triangles[i+2]]);
+    if (view.wireframe) for (std::size_t i=0;i<triangles.size();i+=3) {
+        const QRgb ink=qRgb(43,43,48);
+        raster.line(points[triangles[i]],points[triangles[i+1]],ink);
+        raster.line(points[triangles[i+1]],points[triangles[i+2]],ink);
+        raster.line(points[triangles[i+2]],points[triangles[i]],ink);
+    }
+    if (view.curves) for (std::size_t i=0;i<mesh.lines.size();i+=2)
+        raster.line(points[mesh.lines[i]],points[mesh.lines[i+1]]);
+    if (view.curves) for (auto index : mesh.points)
+        raster.line(points[index],points[index]);
+    if (view.selection) for (std::size_t i=0;i<view.selection->lines.size();i+=2)
+        raster.line(selected[view.selection->lines[i]],selected[view.selection->lines[i+1]],
+                    qRgb(255,235,150),true);
+    if (view.selection) for (auto index : view.selection->points)
+        raster.line(selected[index],selected[index],qRgb(255,235,150),true);
+    painter.drawImage(area,raster.image);
+    paintSpectrumAxes(painter,scene,viewport);
+}
+
+void paintSpectrumAxes(QPainter& painter,const Scene& scene,const Viewport& viewport)
+{
+    const auto& view=*scene.spectrum;
+    const auto area=viewport.logicalPlot();
+    if (!view.mesh || area.isEmpty()) return;
+    const auto matrix=view.camera.matrix(area.width()/area.height());
+    auto pixel=[&](spectrum3d::Position p){return logicalProjection(matrix,p,area);};
+    constexpr float low=-.5f,high=.5f;
+    std::array<spectrum3d::Position,8> box;
+    for (unsigned i=0;i<8;++i) box[i]={i&1?high:low,i&2?high:low,i&4?high:low};
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing,true);
+    painter.setClipRect(QRectF(QPointF(),QSizeF(viewport.logical)));
+    QColor grid=scene.foreground;grid.setAlpha(96);
+    painter.setPen(grid);
+    for (unsigned i=0;i<8;++i) for (unsigned bit=1;bit<=4;bit*=2)
+        if (!(i&bit)) painter.drawLine(pixel(box[i]),pixel(box[i|bit]));
+    QColor gap(210,144,65);gap.setAlpha(220);
+    painter.setPen(QPen(gap,2,Qt::DashLine));
+    for (const auto& span:view.gaps) painter.drawLine(pixel({low,span.first,low}),pixel({low,span.last,low}));
+    const QString names[]={QObject::tr("Velocity (km/s)"),QObject::tr("MJD"),view.amplitudeLabel};
+    const auto middle=pixel({0,0,0});
+    const QFontMetrics metrics(painter.font());
+    std::vector<QRectF> labels;
+    const auto label=[&](QPointF center,const QString& text){
+        const double width=metrics.horizontalAdvance(text)+4.;
+        QRectF bounds(center.x()-width*.5,center.y()-metrics.height()*.5,width,metrics.height());
+        const QRectF screen(QPointF(),QSizeF(viewport.logical));
+        if (!screen.contains(bounds) || std::any_of(labels.begin(),labels.end(),[&](auto r){return r.intersects(bounds);})) return;
+        painter.drawText(bounds,Qt::AlignCenter,text);
+        labels.push_back(bounds);
+    };
+    painter.setPen(scene.foreground);
+    for (unsigned axis=0;axis<3;++axis) {
+        const unsigned bit=1u<<axis;
+        unsigned start=0;
+        double longest=-1;
+        for (unsigned corner=0;corner<8;++corner) if (!(corner&bit)) {
+            const auto a=pixel(box[corner]),b=pixel(box[corner|bit]);
+            const auto center=(a+b)*.5;
+            if (center.x()<area.left()+25 || center.x()>area.right()-25 ||
+                center.y()<area.top()+18 || center.y()>area.bottom()-18) continue;
+            const double distance=QLineF(center,middle).length();
+            if (distance>longest) {start=corner;longest=distance;}
+        }
+        const auto a=pixel(box[start]),b=pixel(box[start|bit]);
+        const auto center=(a+b)*.5;
+        auto outward=center-middle;
+        const auto magnitude=QLineF(QPointF(),outward).length();
+        if (magnitude>0) outward/=magnitude;
+        label(center+outward*33.,names[axis]);
+        const auto bound=view.mesh->bounds[axis];
+        if (!bound.valid() || QLineF(a,b).length()<44.) continue;
+        const int count=bound.lower==bound.upper?1:3;
+        for (int i=0;i<count;++i) {
+            const double fraction=count==1?.5:i*.5;
+            const auto point=a+(b-a)*fraction;
+            painter.drawLine(point,point+outward*4.);
+            const auto value=bound.physical(fraction-.5);
+            label(point+outward*14.,QString::number(value,axis==1?'f':'g',axis==1?2:5));
+        }
+    }
+    const auto amplitude=view.mesh->bounds[2];
+    if(amplitude.valid() && amplitude.lower<amplitude.upper && viewport.logical.width()>=500){
+        const int right=viewport.logical.width()-16;
+        const QRectF ramp(right-11,28,11,101);
+        const auto& palette=paletteTable(scene.palette);
+        painter.setRenderHint(QPainter::Antialiasing,false);
+        for(int y=0;y<101;++y)painter.fillRect(QRectF(ramp.left(),ramp.top()+y,ramp.width(),1),
+            QColor::fromRgb(palette[349-y*349/100]));
+        painter.setPen(scene.foreground);
+        painter.drawRect(ramp);
+        for(double endpoint : {.5,-.5}) {
+            const auto number=QString::number(amplitude.physical(endpoint),'g',5);
+            const double y=endpoint>0?ramp.top():ramp.bottom();
+            painter.drawText(QRectF(ramp.left()-78,y-8,72,17),Qt::AlignVCenter|Qt::AlignRight,number);
+        }
+    }
+    painter.restore();
+}
+
+std::optional<spectrum3d::NativePoint> pickSpectrum(const Spectrum3DView& view,QSize logical,QPointF cursor)
+{
+    if (!view.mesh || logical.isEmpty()) return {};
+    const auto matrix=view.camera.matrix(double(logical.width())/logical.height());
+    std::optional<spectrum3d::NativePoint> hit;
+    float depth=infinity;
+    double nearest=7.;
+    const auto inspect=[&](const spectrum3d::Mesh& mesh,bool lines) {
+        const auto pixels=projected(mesh,matrix,logical);
+        if (lines) for (auto index : mesh.points) {
+            const auto& pixel=pixels[index];
+            if (!pixel.valid()) continue;
+            const auto distance=QLineF(cursor,pixel.point()).length();
+            if (distance<nearest && pixel.depth<=depth+.001f) {
+                depth=pixel.depth;nearest=distance;hit=mesh.native[index];
+            }
+        }
+        if (lines) for (std::size_t i=0;i<mesh.lines.size();i+=2) {
+            const auto a=mesh.lines[i],b=mesh.lines[i+1];
+            if (!pixels[a].valid() || !pixels[b].valid()) continue;
+            const auto first=pixels[a].point();
+            const auto delta=pixels[b].point()-first;
+            const auto length=QPointF::dotProduct(delta,delta);
+            const double t=length>0?std::clamp(QPointF::dotProduct(cursor-first,delta)/length,0.,1.):0.;
+            const double distance=QLineF(cursor,first+t*delta).length();
+            const float z=float(pixels[a].depth+(pixels[b].depth-pixels[a].depth)*t);
+            if (distance<nearest && z<=depth+.001f) {
+                depth=z;nearest=distance;hit=mesh.native[t<.5?a:b];
+            }
+        }
+        for (std::size_t i=0;i<mesh.triangles.size();i+=3) {
+            const auto a=mesh.triangles[i],b=mesh.triangles[i+1],c=mesh.triangles[i+2];
+            const auto x=pixels[a],y=pixels[b],z=pixels[c];
+            if (!x.valid() || !y.valid() || !z.valid()) continue;
+            const float area=edge(x,y,z.x,z.y);
+            if (std::abs(area)<1e-5f) continue;
+            const float wa=edge(y,z,float(cursor.x()),float(cursor.y()))/area;
+            const float wb=edge(z,x,float(cursor.x()),float(cursor.y()))/area;
+            const float wc=1.f-wa-wb;
+            if (wa<0 || wb<0 || wc<0) continue;
+            const float d=wa*x.depth+wb*y.depth+wc*z.depth;
+            if (d>=depth) continue;
+            depth=d;
+            hit=mesh.native[wa>=wb && wa>=wc?a:wb>=wc?b:c];
+        }
+    };
+    if (view.selection) inspect(*view.selection,true);
+    if (!hit) inspect(*view.mesh,view.curves);
+    return hit;
+}
+} // namespace rt4plot

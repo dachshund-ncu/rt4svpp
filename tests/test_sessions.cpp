@@ -1,4 +1,5 @@
 #include "body.h"
+#include "UI/spectrum_3d_widget.h"
 #include "interface/session.h"
 #include "UI/export_destination.h"
 #include "UI/decimal_year_axis.h"
@@ -1367,6 +1368,163 @@ private slots:
         QCOMPARE(restored.dynspecWidget->nativeView().temporalCoverage().threshold(),10.);
     }
 
+    void nativeSpectrum3D()
+    {
+        body window;
+        window.resize(1250,800);
+        window.show();
+        auto* map=window.dynspecWidget;
+        QVERIFY(!window.findChild<Spectrum3DWidget*>());
+        auto records=gpu_test::synthetic(9,256,true,677,1,true).observations();
+        for (std::size_t i=0;i<records.size();++i) {
+            records[i].mjd=60000.+i+(i>=5?38.:0.);
+            for (auto p : {StokesI,StokesV,Lhc,Rhc})
+                records[i].flux[p].edit([&](auto& samples) {
+                    samples[samples.size()/2]+=3.+i;
+                });
+        }
+        records[2].mjd=records[1].mjd;
+        *map->dataTable=spectral_container(std::move(records));
+        window.display_dynamic_spectrum();
+        map->setObservationGapDisplay(GapDisplayMode::Masked,10.);
+        map->setMapPressed(2,95);
+        const auto initial=map->nativeView().sampleKey(2,StokesI,0);
+        const auto value=map->nativeView().record(2).flux[StokesI][95];
+        window.displaySpectrum3D();
+        auto* workspace=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(workspace && workspace->isVisible());
+        auto* host=workspace->renderHost();
+        const auto settled=[&]{return workspace->display().mesh && !workspace->refinementPending() && host->lastFrame().complete;};
+        QTRY_VERIFY(settled());
+        if(qEnvironmentVariableIsSet("RT4SVPP_E6_REQUIRE_GPU")) QVERIFY(host->lastFrame().gpu);
+        QCOMPARE(workspace->display().mesh->epochs,std::size_t(8));
+        QVERIFY(workspace->display().selection && workspace->display().selection->native.front().observation==2U);
+        for(std::size_t i=0;i<workspace->display().mesh->triangles.size();i+=3){
+            const auto& mesh=*workspace->display().mesh;
+            const auto first=mesh.native[mesh.triangles[i]].observation;
+            for(std::size_t j=i+1;j<i+3;++j) QCOMPARE(mesh.native[mesh.triangles[j]].observation<5,first<5);
+        }
+        auto* selection=workspace->findChild<QLabel*>("spectrum3DStatus");
+        QVERIFY(selection->text().contains("Observation 3"));
+        auto* mode=workspace->findChild<QComboBox*>("spectrum3DMode");
+        auto* projection=workspace->findChild<QComboBox*>("spectrum3DProjection");
+        auto* pol=workspace->findChild<QComboBox*>("spectrum3DPolarization");
+        auto* palette=workspace->findChild<QComboBox*>("spectrum3DPalette");
+        QVERIFY(mode && projection && pol && palette);
+        const auto previous=workspace->display().mesh;
+        projection->setCurrentIndex(1);
+        workspace->findChild<QDoubleSpinBox*>("spectrum3DExaggeration")->setValue(1.7);
+        palette->setCurrentIndex(0);
+        QCOMPARE(workspace->display().mesh,previous);
+        auto* canvas=host->canvas();
+        const auto center=canvas->rect().center();
+        QTest::mousePress(canvas,Qt::LeftButton,Qt::NoModifier,center);
+        QTest::mouseMove(canvas,center+QPoint(44,23));
+        QTest::mouseRelease(canvas,Qt::LeftButton,Qt::NoModifier,center+QPoint(44,23));
+        QVERIFY(workspace->display().camera.azimuth!=-41.);
+        QCOMPARE(workspace->display().mesh,previous);
+        mode->setCurrentIndex(0);
+        pol->setCurrentIndex(1);
+        QTRY_VERIFY(settled());
+        QVERIFY(workspace->display().mesh->triangles.empty());
+        map->setMapPressed(7,50);
+        QVERIFY(selection->text().contains("Observation 8"));
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QVERIFY(workspace->exportPng(directory.filePath("waterfall.png")));
+        QVERIFY(!QImage(directory.filePath("waterfall.png")).isNull());
+        QVERIFY(map->nativeView().sampleKey(2,StokesI,0)==initial);
+        QCOMPARE(map->nativeView().record(2).flux[StokesI][95],value);
+        window.display_dynamic_spectrum();
+        QVERIFY(!workspace->isVisible());
+        window.displaySpectrum3D();
+        QVERIFY(workspace->isVisible());
+        QTRY_VERIFY(settled());
+        QCOMPARE(projection->currentIndex(),1);
+        const auto controls=workspace->findChildren<QPushButton*>();
+        const auto reset=std::find_if(controls.begin(),controls.end(),[](auto* control){
+            return control->text()==QObject::tr("Reset camera");
+        });
+        QVERIFY(reset!=controls.end());
+        (*reset)->click();
+        const auto pickAndCompare=[&]{
+            auto* active=host->canvas();
+            QPoint point;
+            std::optional<spectrum3d::NativePoint> native;
+            for(int y=active->height()/4;y<active->height()*3/4 && !native;y+=12){
+                for(int x=active->width()/4;x<active->width()*3/4 && !native;x+=12){
+                    point={x,y};
+                    native=rt4plot::pickSpectrum(workspace->display(),active->size(),point);
+                }
+            }
+            QVERIFY(native.has_value());
+            QTest::mouseClick(active,Qt::LeftButton,Qt::NoModifier,point);
+            QCOMPARE(std::size_t(map->xIndex),native->observation);
+            QCOMPARE(std::size_t(map->yIndex),native->channel);
+        };
+        pickAndCompare();
+        mode->setCurrentIndex(1);
+        QTRY_VERIFY(settled());
+        pickAndCompare();
+        for (auto polarization : {Lhc,Rhc}) {
+            pol->setCurrentIndex(polarization);
+            QTRY_VERIFY(settled());
+            const auto epoch=std::size_t(map->xIndex);
+            const auto channel=std::size_t(map->yIndex);
+            const auto amplitude=map->nativeView().record(epoch).flux[polarization][channel];
+            QVERIFY(selection->text().contains(pol->currentText()));
+            QVERIFY(selection->text().contains(QString::number(amplitude,'g',10)));
+        }
+        map->setObservationGapDisplay(GapDisplayMode::Markers,10.);
+        QTRY_VERIFY(settled());
+        QVERIFY(!workspace->display().gaps.empty());
+        const auto markerMesh=workspace->display().mesh;
+        map->setObservationGapDisplay(GapDisplayMode::Disabled,10.);
+        QVERIFY(workspace->display().gaps.empty());
+        QCOMPARE(workspace->display().mesh,markerMesh);
+        map->setObservationGapDisplay(GapDisplayMode::Masked,10.);
+        QTRY_VERIFY(settled());
+        const auto capture=qEnvironmentVariable("RT4SVPP_E6_SCREENSHOTS");
+        if (!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            const auto captureMode=[&](const QString& name){
+                for (int kind : {0,1}) {
+                    mode->setCurrentIndex(kind);
+                    pol->setCurrentIndex(kind?0:1);
+                    projection->setCurrentIndex(kind?0:1);
+                    workspace->findChild<QCheckBox*>("spectrum3DWireframe")->setChecked(kind!=0);
+                    QTRY_VERIFY(settled());
+                    for (bool dark : {true,false}) {
+                        window.set_dark_mode(dark);
+                        QCoreApplication::processEvents();
+                        const auto filename=QString("%1-%2-%3").arg(name,kind?"surface":"waterfall",dark?"dark":"light");
+                        QVERIFY(window.grab().save(QDir(capture).filePath(filename+".png")));
+                        QVERIFY(workspace->exportPng(QDir(capture).filePath(filename+"-export.png")));
+                    }
+                }
+            };
+            captureMode("synthetic");
+            const auto observed=qEnvironmentVariable("RT4SVPP_E6_OBSERVATIONS");
+            if(!observed.isEmpty()){
+                spectral_container replacement;
+                replacement.setStoragePreference(StoragePreference::ExactLazy);
+                replacement.load({observed.toStdString()});
+                workspace->clearDataset();
+                map->clearDataset();
+                *map->dataTable=std::move(replacement);
+                map->firstPlotOnDynamicSpectrum();
+                map->setObservationGapDisplay(GapDisplayMode::Masked,20.);
+                workspace->refreshDataset();
+                QTRY_VERIFY(settled());
+                QVERIFY(!map->nativeView().temporalCoverage().gaps().empty());
+                captureMode("cepheus-a");
+            }
+        }
+        workspace->clearDataset();
+        QCOMPARE(workspace->workingBytes(),std::size_t(0));
+        QVERIFY(!workspace->display().mesh);
+    }
+
     void liveFpsCounter()
     {
         using namespace rt4plot;
@@ -2031,6 +2189,12 @@ private slots:
 
         window.display_single_spectrum();
         window.dynspecWidget->rotatePlus();
+        window.displaySpectrum3D();
+        auto* workspace=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(workspace);
+        QTRY_VERIFY(workspace->display().mesh && !workspace->refinementPending());
+        const auto editedMesh=workspace->display().mesh;
+        window.display_single_spectrum();
         back->trigger();
         {
             AcknowledgeMessages response(QMessageBox::No);
@@ -2056,6 +2220,7 @@ private slots:
             QVERIFY(window.dynspecWidget->dataTable->hasEdits());
         }
         QCOMPARE(activeCoverage.coverageRevision(),gapRevision);
+        QCOMPARE(workspace->display().mesh,editedMesh);
         QVERIFY(activeCoverage.temporalCoverage().hasMaskedCoverage());
         const auto unchanged = session_history::read();
         const auto failedEntry = std::find_if(unchanged.begin(), unchanged.end(), [&](const auto& entry) {
@@ -2105,6 +2270,11 @@ private slots:
         QVERIFY(coverage.temporalCoverage().hasMaskedCoverage());
         const auto coverageRevision=coverage.coverageRevision();
         const auto generation=window.dynspecWidget->nativeView().generation();
+        window.displaySpectrum3D();
+        auto* workspace=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(workspace);
+        QTRY_VERIFY(workspace->display().mesh && !workspace->refinementPending());
+        const auto originalMesh=workspace->display().mesh;
         window.display_single_spectrum();
         auto* single=window.ssWidget;
         single->addSpectrumToPlot(0,Rhc);
@@ -2140,6 +2310,7 @@ private slots:
         QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(2));
         QCOMPARE(coverage.coverageRevision(),coverageRevision);
         QCOMPARE(window.dynspecWidget->nativeView().generation(),generation);
+        QCOMPARE(workspace->display().mesh,originalMesh);
         QCOMPARE(window.dynspecWidget->dataTable->observation(0).filename, std::string("early.fits"));
         auto* panel = window.dynspecWidget->cv;
         panel->show();
@@ -2155,6 +2326,11 @@ private slots:
 
         emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"next.fits"}));
         QVERIFY(window.dynspecWidget->nativeView().generation()!=generation);
+        QVERIFY(!workspace->display().mesh);
+        window.displaySpectrum3D();
+        QTRY_VERIFY(workspace->display().mesh && !workspace->refinementPending());
+        QCOMPARE(workspace->display().mesh->epochs,std::size_t(1));
+        QVERIFY(workspace->display().mesh!=originalMesh);
         QVERIFY(coverage.temporalCoverage().gaps().empty());
         QCOMPARE(coverage.temporalCoverage().mode(),GapDisplayMode::Masked);
         QCOMPARE(traces->rowCount(),0);
@@ -2164,6 +2340,7 @@ private slots:
         QCOMPARE(traces->rowCount(),1);
         window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
         QCOMPARE(coverage.temporalCoverage().capacityBytes(),std::size_t(0));
+        QCOMPARE(workspace->workingBytes(),std::size_t(0));
         QCOMPARE(traces->rowCount(),0);
         QCOMPARE(traces->rowCount(),0);
     }
@@ -5545,7 +5722,7 @@ private slots:
                 }
                 return false;
             };
-            for (int index = vbox_mainw::DynamicSpectrum; index <= vbox_mainw::LightCurve; ++index) {
+            for (int index = vbox_mainw::DynamicSpectrum; index <= vbox_mainw::Spectrum3D; ++index) {
                 verifyIcon(tabs->tabIcon(index), neutral);
                 verifyIcon(tabs->tabIcon(index), accent, QIcon::Selected, QIcon::On);
                 window.left_hand_list->setActiveView(static_cast<vbox_mainw::View>(index));

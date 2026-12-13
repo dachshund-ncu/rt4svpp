@@ -34,6 +34,7 @@
 using namespace std;
 
 class RenderingControls;
+class Spectrum3DWidget;
 
 class body : public QMainWindow
 {
@@ -43,6 +44,8 @@ class body : public QMainWindow
     spectral_container dataTable;
     rt4plot::ResourceManager plotResources;
     RenderingControls* renderingControls=nullptr;
+    Spectrum3DWidget* spectrum3D_=nullptr;
+    QAction* openSpectrum3D_=nullptr;
 
 public:
     explicit body(
@@ -305,6 +308,7 @@ public slots:
     void loadTimeSeriesWrapper(QFileDialog * fileDialog);
     void reload_slot();
     // -- single widmo --
+    void displaySpectrum3D();
     void display_single_spectrum();
     void kill_single_spectrum();
     // -- widmo dynamiczne --

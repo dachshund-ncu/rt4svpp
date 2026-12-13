@@ -175,6 +175,7 @@ struct Polyline {
 struct TextAnnotation { QPointF center;QString text;QColor color;Qt::Alignment alignment=Qt::AlignLeft|Qt::AlignTop; };
 struct LegendEntry {QString name;QPen pen;};
 struct LegendStyle {bool visible=false;QFont font;QColor foreground=Qt::white,background{34,34,34,230};QPen border{QColor("#505050")};QMargins padding{8,4,8,4};};
+struct Spectrum3DView;
 struct Scene {
     const DatasetView* source=nullptr;
     Camera camera;
@@ -202,6 +203,7 @@ struct Scene {
     bool embeddedColorbar=true;
     QPen selectionPen{QColor(255,255,255,200)};
     Id dataRevision=0,cameraRevision=0,styleRevision=0,overlayRevision=0;
+    const Spectrum3DView* spectrum=nullptr;
 };
 struct StatisticsMetrics {
     std::size_t hits=0,misses=0,invalidated=0,blockHits=0,blocksBuilt=0,

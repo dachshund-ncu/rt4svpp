@@ -177,13 +177,11 @@ uncovered interval. The same coverage governs CPU and GPU drawing, PNG,
 viewport statistics and native hits. Surface rendering can query adjacency
 and the entire index range skipped by LOD. [Implementation and evidence](es-ist-gut-e6-0-report.md).
 
-### E.6 Three-dimensional Dynamic Spectrum
+### E.6 Native 3D Spectrum
 
-Begin with a stacked waterfall of independent observed profiles at actual MJD positions. Plot native velocity, time and amplitude, and keep the original two-dimensional Dynamic Spectrum available. A continuous surface over irregular/native grids implies time connections and a correspondence between velocity samples. Leave a surface for later if a scientific contract explicitly defines valid connectivity and display-only sampling.
+The dedicated workspace provides a Waterfall of independent native curves and a piecewise-linear Surface over shared physical velocity coverage. Both use actual MJD, native velocity and signed amplitudes. Surface follows the E.6.0 temporal policy over the complete interval between displayed observations, including epochs skipped by LOD. Missing native samples break curves and restrict triangulation.
 
-Reuse native row/axis providers, dataset revision keys, `ResourceManager`, the existing OpenGL 3.3 host and styling. Add a scoped 3D camera/projection and a CPU projected-polyline painter using the same bounded visible-epoch/velocity selection. No full vertex copy is necessary. Limit work per frame by the viewport and an explicit display budget. For dense time, choose actual, identified epochs with a clear coverage/LOD indication and preserve the selected trace. For dense velocity, preserve finite min/max extrema in native channel order only within contiguous segments and keep missing breaks. No polygon extends between epochs. A selected trace uses exact native channels and timestamps with the same crosshair/provenance semantics. Ensure unrendered epochs are still browsable, and scientific exports and analyses remain exact.
-
-Prototype wide-ranging signed amplitudes with linear and explicit display scaling options, using G107 strong/weak components where observations can be supplied. Preserve reported amplitude and units under any display scaling. Benchmark 3.5k/10k/65k, mixed grids, gaps, one/few selected profiles and GPU loss. Define a useful interaction and CPU budget before increasing drawing complexity. Use E.5's row contract after the memory gate and D.3's gap policy where adopted. G.7 and a new graphics stack are unnecessary.
+The workspace shares QPlotOC's resource manager, backend and diagnostics. Bounded LOD uses epoch and channel extrema, and the selected observation has its own native curve. Camera, proportions, palettes and PNG are display controls. Scientific calculations and exports still use the observation records. [E.6 implementation and verification](es-ist-gut-e6-report.md).
 
 ### E.7 Sidelobe contamination diagnostics
 
@@ -310,7 +308,7 @@ flowchart TD
     E0 --> E3["E.3 FITS metadata and compatibility"]
     E0 --> E4["E.4 Gap controls and science regression"]
     E0 --> E5["E.5 Float64 derived-row memory gate"]
-    E2 --> E6["E.6 Native waterfall"]
+    E2 --> E6["E.6 Native 3D Spectrum"]
     E4 --> E6
     E5 --> E6
     E3 --> E7["E.7 Sidelobe diagnostics"]
@@ -330,7 +328,7 @@ flowchart TD
 | E.4 — Scientific diagnostics and analysis workflows | Shared integrated-flux domain and export controls, instrumented phase reference, presentation-only gap marking and isolated RMS audit. Estimator changes and temporal ownership remain separate decisions. |
 | E.5 — Derived Stokes memory | Exact science, lifecycle and memory accepted. Measured cold performance carried into E.5.1. |
 | E.5.1 — Adaptive storage | Review exact equivalence, the conservative memory policy and measured latency and memory trade-offs. Keep scientific approval for any lossy storage proposal separate. |
-| E.6 — Three-dimensional waterfall | After the shared row/memory contract and applicable gap presentation, accept a bounded native waterfall with usable CPU fallback, exact selection/export and representative G107 or approved substitute data. |
+| E.6 — Native 3D Spectrum | Review the bounded Waterfall and Surface, verified shared gap connectivity, native selection, CPU and GPU rendering, PNG and representative workload measurements. |
 | E.7 — Sidelobe diagnostic | Approve exact annular vs handbook approximation, angular/frequency domain, catalogue and model output. Add spectra and time series only under an approved comparison contract. Empirical interpretation needs independent instrument evidence. Independent scientific tests are required even if UI tests pass. |
 | E.8 — Final regression and release preparation | Repeat build, scientific references, mixed producer fixture admission/write-back on copies, independent renderer and native contexts, representative memory benchmarks, and the Linux/Windows/macOS packaging matrix. Review diagnostic/export reproducibility and command-line compatibility. Bidirectional observation selection between Dynamic Spectrum and `rms_section_widget` remains pending. Release operations require separate maintainer authorization. |
 

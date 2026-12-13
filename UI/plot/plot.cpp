@@ -1,4 +1,5 @@
 #include "plot.h"
+#include "spectrum3d.h"
 #include "software_strokes.h"
 #include <QPaintEngine>
 #include <QElapsedTimer>
@@ -518,6 +519,7 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
 }
 void paintSoftware(QPainter&p,const Scene&s,const Viewport&v,Range color,std::size_t scratch,const AxisLayout* layout,double* geometryMs){
     p.fillRect(QRectF(QPointF(),QSizeF(v.logical)),s.background);
+    if(s.spectrum){paintSpectrumSoftware(p,s,v,scratch,geometryMs);return;}
     if(s.map){auto image=softwareMap(s,v,color,scratch,geometryMs);if(!v.physicalPlot.isEmpty()&&image.isNull())throw std::bad_alloc();p.drawImage(v.logicalPlot(),image);}
     else if(s.source){
         p.save();
