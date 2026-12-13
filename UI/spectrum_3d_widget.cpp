@@ -238,6 +238,7 @@ void Spectrum3DWidget::clearDataset()
     display_.bounds={};
     display_.mesh.reset();
     display_.selection.reset();
+    display_.viewportPreview=false;
     std::vector<rt4plot::Spectrum3DView::Gap>().swap(display_.gaps);
     pending_=false;
     host_->collectObsolete();
@@ -288,8 +289,12 @@ void Spectrum3DWidget::applyDomain(spectrum3d::Domain domain)
     if(!domain[0].valid() || !domain[1].valid() || domain==domain_)return;
     domain_=domain;
     display_.bounds=domain_;
+    display_.viewportPreview=bool(display_.mesh);
+    if(display_.viewportPreview && !domain_[2].valid())
+        display_.bounds[2]=display_.mesh->bounds[2];
     updateGapMarks();
-    invalidate(true);
+    invalidate(false);
+    if(isVisible())host_->requestFrame();
 }
 
 void Spectrum3DWidget::gapConfigurationChanged()
@@ -341,6 +346,7 @@ void Spectrum3DWidget::invalidate(bool clearDisplay)
         display_.mesh.reset();
         display_.selection.reset();
         display_.bounds=domain_;
+        display_.viewportPreview=false;
         if(hadMesh)host_->collectObsolete();
         if(isVisible())host_->requestFrame();
     }
@@ -431,11 +437,12 @@ void Spectrum3DWidget::finishGeometry()
         }
         display_.mesh=job->mesh;
         display_.bounds=job->mesh->bounds;
+        display_.viewportPreview=false;
         updateSelection();
         updateStatus();
         host_->requestFrame();
     }
-    if(pending_ && isVisible())buildTimer_.start(0);
+    if(pending_ && isVisible() && !buildTimer_.isActive())buildTimer_.start(0);
 }
 
 bool Spectrum3DWidget::refinementPending() const { return pending_ || bool(worker_); }
@@ -506,7 +513,9 @@ void Spectrum3DWidget::updateStatus()
 {
     const auto mesh=display_.mesh;
     QString text;
-    if(mesh) {
+    if(display_.viewportPreview) {
+        text=tr("Navigation preview · plot picking paused");
+    }else if(mesh) {
         const auto detail=mesh->detail==spectrum3d::Detail::Native ? tr("Native detail") :
             mesh->detail==spectrum3d::Detail::Spectral ? tr("Reduced spectral detail") :
             quality_->currentIndex()==int(spectrum3d::Quality::Native) ? tr("Coverage overview · native detail exceeds budget") :

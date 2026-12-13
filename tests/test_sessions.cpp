@@ -1368,6 +1368,204 @@ private slots:
         QCOMPARE(restored.dynspecWidget->nativeView().temporalCoverage().threshold(),10.);
     }
 
+    void nativeSpectrumPreviewClipping()
+    {
+        rt4plot::ResourceManager resources;
+        rt4plot::Spectrum3DView view;
+        rt4plot::Scene scene;
+        scene.map=scene.axes=scene.exactColor=false;
+        scene.spectrum=&view;
+        scene.palette=rt4plot::Palette::Jet;
+        scene.background=QColor(27,27,30);
+        scene.foreground=Qt::white;
+        view.camera.azimuth=0.;
+        view.camera.elevation=88.;
+        auto mesh=std::make_shared<spectrum3d::Mesh>();
+        mesh->bounds={spectrum3d::Extent{0.,10.},{60000.,60010.},{-1.,1.}};
+        mesh->vertices={{-.5f,-.5f,0.f},{.5f,-.5f,0.f},{.5f,.5f,0.f},{-.5f,.5f,0.f}};
+        mesh->native={{1,1},{1,2},{2,2},{2,1}};
+        mesh->triangles={0,1,2,0,2,3};
+        view.mesh=mesh;
+        view.bounds=mesh->bounds;
+        const auto backend=qEnvironmentVariableIsSet("RT4SVPP_E61_PREVIEW_REQUIRE_GPU")
+            ? rt4plot::BackendChoice::OpenGL : rt4plot::BackendChoice::Software;
+        rt4plot::RenderHost host(scene,resources,backend);
+        host.resize(580,420);
+        host.show();
+        QTRY_VERIFY(host.lastFrame().complete && host.lastFrame().usable && !host.hasPendingFrame());
+        QCOMPARE(host.lastFrame().gpu,backend==rt4plot::BackendChoice::OpenGL);
+        const auto saturated=[](const QImage& image,bool right){
+            int count=0;
+            const int center=image.width()/2, middle=image.height()/2;
+            const int offset=image.height()/7, border=image.height()/30;
+            for(int y=middle-offset;y<middle+offset;++y)
+                for(int x=right?center+border:center-offset;x<(right?center+offset:center-border);++x){
+                    const auto pixel=image.pixel(x,y);
+                    if(std::max({qRed(pixel),qGreen(pixel),qBlue(pixel)})-
+                       std::min({qRed(pixel),qGreen(pixel),qBlue(pixel)})>100)++count;
+                }
+            return count;
+        };
+        const auto original=host.capture();
+        QVERIFY(saturated(original,false)>1000);
+        QVERIFY(saturated(original,true)>1000);
+        QVERIFY(rt4plot::pickSpectrum(view,host.canvas()->size(),host.canvas()->rect().center()).has_value());
+        const auto before=resources.counters();
+
+        view.viewportPreview=true;
+        view.bounds[0]={5.,15.};
+        view.bounds[1]={60002.,60008.};
+        const auto preview=host.capture();
+        QVERIFY(saturated(preview,false)>1000);
+        QCOMPARE(saturated(preview,true),0);
+        QVERIFY(!rt4plot::pickSpectrum(view,host.canvas()->size(),host.canvas()->rect().center()));
+        QCOMPARE(resources.counters().otherBytes,before.otherBytes);
+        QCOMPARE(resources.counters().geometryBytes,before.geometryBytes);
+        const auto capture=qEnvironmentVariable("RT4SVPP_E61_PREVIEW_SCREENSHOTS");
+        if(!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            QVERIFY(original.save(QDir(capture).filePath("published.png")));
+            QVERIFY(preview.save(QDir(capture).filePath("clipped-preview.png")));
+        }
+
+        view.bounds[2]={.1,.9};
+        const auto outOfAmplitude=host.capture();
+        QCOMPARE(saturated(outOfAmplitude,false)+saturated(outOfAmplitude,true),0);
+        view.bounds[2]=mesh->bounds[2];
+        view.bounds[0]={11.,21.};
+        const auto disjoint=host.capture();
+        QCOMPARE(saturated(disjoint,false)+saturated(disjoint,true),0);
+
+        auto line=std::make_shared<spectrum3d::Mesh>();
+        line->bounds=mesh->bounds;
+        line->vertices={{-.5f,0.f,0.f},{.5f,0.f,0.f}};
+        line->native={{1,1},{2,2}};
+        line->lines={0,1};
+        view.mesh=line;
+        view.bounds[0]={4.,6.};
+        const auto crossing=host.capture();
+        QVERIFY(saturated(crossing,false)>5);
+        QVERIFY(saturated(crossing,true)>5);
+    }
+
+    void nativeSpectrumNavigationPreview()
+    {
+        body window;
+        window.resize(1150,770);
+        window.show();
+        auto* map=window.dynspecWidget;
+        *map->dataTable=gpu_test::synthetic(500,160,false,4382,1,true);
+        window.display_dynamic_spectrum();
+        const auto full=map->physicalViewport();
+        const auto middle=[](rt4plot::Range range){
+            return rt4plot::Range{range.lower+.3*range.size(),range.lower+.7*range.size()};
+        };
+        map->setPhysicalViewport(middle(full[0]),middle(full[1]));
+        window.displaySpectrum3D();
+        auto* workspace=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(workspace);
+        auto* host=workspace->renderHost();
+        auto* axis=workspace->findChild<QComboBox*>("spectrum3DWheelAxis");
+        auto* pol=workspace->findChild<QComboBox*>("spectrum3DPolarization");
+        auto* mode=workspace->findChild<QComboBox*>("spectrum3DMode");
+        auto* status=workspace->findChild<QLabel*>("spectrum3DStatus");
+        QVERIFY(axis && pol && mode && status);
+        const auto settled=[&]{
+            return workspace->display().mesh && !workspace->refinementPending() &&
+                !workspace->display().viewportPreview && host->lastFrame().usable &&
+                host->lastFrame().complete && !host->hasPendingFrame();
+        };
+        QTRY_VERIFY(settled());
+        if(qEnvironmentVariableIsSet("RT4SVPP_E61_PREVIEW_REQUIRE_GPU"))QVERIFY(host->lastFrame().gpu);
+        else if(qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software")QVERIFY(!host->lastFrame().gpu);
+        const auto wheel=[&](int axisIndex,int angle,Qt::KeyboardModifiers mods=Qt::NoModifier){
+            axis->setCurrentIndex(axisIndex+1);
+            auto* canvas=host->canvas();
+            const QPointF point=canvas->rect().center();
+            QWheelEvent event(point,point,{},{0,angle},Qt::NoButton,mods,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(canvas,&event);
+        };
+        const auto mouse=[&](QEvent::Type type,int offset){
+            auto* canvas=host->canvas();
+            const QPointF point=QPointF(canvas->rect().center())+QPointF(offset,0);
+            const auto button=type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton;
+            const auto held=type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton;
+            QMouseEvent event(type,point,point,button,held,Qt::ShiftModifier);
+            QApplication::sendEvent(canvas,&event);
+        };
+        const auto pose=workspace->display().camera.matrix(1.);
+        const auto initial=workspace->physicalRanges();
+        const auto published=workspace->display().mesh;
+        const auto original=host->capture();
+        const auto checkPreview=[&]{
+            QCOMPARE(workspace->display().mesh,published);
+            QVERIFY(workspace->display().viewportPreview);
+            QVERIFY(workspace->refinementPending());
+            QVERIFY(status->text().contains("Navigation preview"));
+            const auto bounds=workspace->physicalRanges();
+            QCOMPARE(workspace->display().bounds[0],bounds[0]);
+            QCOMPARE(workspace->display().bounds[1],bounds[1]);
+            QCOMPARE(map->physicalViewport()[0],rt4plot::Range(bounds[0].lower,bounds[0].upper));
+            QCOMPARE(workspace->display().camera.matrix(1.),pose);
+            QVERIFY(!rt4plot::pickSpectrum(workspace->display(),host->canvas()->size(),host->canvas()->rect().center()));
+        };
+        wheel(0,240);
+        QVERIFY(workspace->physicalRanges()[0].lower>initial[0].lower);
+        checkPreview();
+        wheel(0,-120);
+        checkPreview();
+        wheel(0,120,Qt::ShiftModifier);
+        const auto beforeDrag=workspace->physicalRanges()[0];
+        mouse(QEvent::MouseButtonPress,0);
+        mouse(QEvent::MouseMove,95);
+        QVERIFY(workspace->physicalRanges()[0].lower<beforeDrag.lower);
+        checkPreview();
+        mouse(QEvent::MouseMove,-87);
+        QVERIFY(workspace->physicalRanges()[0].lower>beforeDrag.lower);
+        mouse(QEvent::MouseButtonRelease,-87);
+        checkPreview();
+        const auto preview=host->capture();
+        QVERIFY(!preview.isNull() && preview!=original);
+        const auto colored=[&]{
+            for(int y=preview.height()/3;y<2*preview.height()/3;++y)
+                for(int x=preview.width()/3;x<2*preview.width()/3;++x) {
+                    const auto pixel=preview.pixel(x,y);
+                    if(std::max({qRed(pixel),qGreen(pixel),qBlue(pixel)})-
+                       std::min({qRed(pixel),qGreen(pixel),qBlue(pixel)})>100)return true;
+                }
+            return false;
+        };
+        QVERIFY(colored());
+        QTRY_VERIFY(settled());
+        QVERIFY(workspace->display().mesh!=published);
+        QCOMPARE(workspace->display().mesh->bounds[0],workspace->physicalRanges()[0]);
+        QCOMPARE(workspace->display().mesh->bounds[1],workspace->physicalRanges()[1]);
+
+        mode->setCurrentIndex(int(spectrum3d::Mode::Waterfall));
+        QTRY_VERIFY(settled());
+        const auto waterfall=workspace->display().mesh;
+        wheel(2,120);
+        QCOMPARE(workspace->display().mesh,waterfall);
+        QVERIFY(workspace->display().viewportPreview);
+        QCOMPARE(workspace->display().bounds[2],workspace->physicalRanges()[2]);
+        pol->setCurrentIndex(1);
+        QVERIFY(!workspace->display().mesh);
+        QVERIFY(!workspace->display().viewportPreview);
+        QTRY_VERIFY(settled());
+        wheel(1,120);
+        QVERIFY(workspace->display().viewportPreview);
+        map->rowsChanged(0,1u<<StokesV);
+        QVERIFY(!workspace->display().mesh);
+        QVERIFY(!workspace->display().viewportPreview);
+        QTRY_VERIFY(settled());
+        wheel(0,120);
+        QVERIFY(workspace->display().viewportPreview);
+        workspace->clearDataset();
+        QVERIFY(!workspace->display().mesh);
+        QVERIFY(!workspace->display().viewportPreview);
+        QCOMPARE(workspace->workingBytes(),std::size_t(0));
+    }
+
     void nativeSpectrumPhysicalPan()
     {
         body window;

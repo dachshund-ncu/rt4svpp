@@ -6,6 +6,7 @@
 #include <QPointF>
 #include <QSize>
 #include <QString>
+#include <QVector3D>
 
 class QPainter;
 #include <memory>
@@ -29,11 +30,21 @@ struct Spectrum3DView {
     bool wireframe = false;
     bool curves = true;
     bool moving = false;
+    bool viewportPreview = false;
     struct Gap { float first, last; };
     std::vector<Gap> gaps;
     QString amplitudeLabel;
 };
 
+// Map normalized published vertices to the current viewport. Clip planes
+// are expressed in the mesh's normalized coordinates.
+struct SpectrumMeshTransform {
+    QVector3D lower{-.5f,-.5f,-.5f}, upper{.5f,.5f,.5f};
+    QVector3D sourceOrigin, targetOrigin, scale{1.f,1.f,1.f};
+    bool visible = true;
+};
+
+SpectrumMeshTransform spectrumMeshTransform(const Spectrum3DView&, const spectrum3d::Mesh&, bool footprint = false);
 void paintSpectrumSoftware(QPainter&, const Scene&, const Viewport&, std::size_t scratch,
                            double* projectionMs = nullptr);
 void paintSpectrumAxes(QPainter&, const Scene&, const Viewport&);

@@ -129,6 +129,126 @@ private:
     QRgb* pixels_;
 };
 
+QVector3D vertex(const spectrum3d::Mesh& mesh,std::uint32_t index)
+{
+    const auto p=mesh.vertices[index];
+    return {p.x,p.y,p.z};
+}
+
+bool inside(const SpectrumMeshTransform& view,const QVector3D& point)
+{
+    for(int axis=0;axis<3;++axis)
+        if(point[axis]<view.lower[axis] || point[axis]>view.upper[axis])return false;
+    return true;
+}
+
+Projected remap(const SpectrumMeshTransform& view,const QMatrix4x4& matrix,QSize size,const QVector3D& point)
+{
+    const auto p=(point-view.sourceOrigin)*view.scale+view.targetOrigin;
+    return project(matrix,{p.x(),p.y(),p.z()},size);
+}
+
+// Keep screen projections for the original vertices. A clipped primitive
+// uses only stack storage, even when it crosses several viewport planes.
+class ProjectedMesh {
+public:
+    ProjectedMesh(const spectrum3d::Mesh& mesh,const SpectrumMeshTransform& view,const QMatrix4x4& matrix,
+                  QSize size,bool preview)
+        : mesh_(mesh),view_(view),matrix_(matrix),size_(size),preview_(preview)
+    {
+        if(!view_.visible)return;
+        if(!preview_) {
+            pixels_=projected(mesh_,matrix_,size_);
+            return;
+        }
+        pixels_.reserve(mesh_.vertices.size());
+        for(std::size_t i=0;i<mesh_.vertices.size();++i) {
+            const auto v=vertex(mesh_,std::uint32_t(i));
+            pixels_.push_back(inside(view_,v)?projectVertex(v):Projected{});
+        }
+    }
+
+    void point(Raster& raster,std::uint32_t a,QRgb ink=0,bool highlight=false) const
+    {
+        if(view_.visible)raster.line(pixels_[a],pixels_[a],ink,highlight);
+    }
+
+    void line(Raster& raster,std::uint32_t a,std::uint32_t b,QRgb ink=0,bool highlight=false) const
+    {
+        if(!view_.visible)return;
+        if(!preview_ || (pixels_[a].valid() && pixels_[b].valid())) {
+            raster.line(pixels_[a],pixels_[b],ink,highlight);
+            return;
+        }
+        const auto first=vertex(mesh_,a);
+        const auto step=vertex(mesh_,b)-first;
+        float low=0.f,high=1.f;
+        for(int axis=0;axis<3;++axis) {
+            if(step[axis]==0.f) {
+                if(first[axis]<view_.lower[axis] || first[axis]>view_.upper[axis])return;
+                continue;
+            }
+            const auto t0=(view_.lower[axis]-first[axis])/step[axis];
+            const auto t1=(view_.upper[axis]-first[axis])/step[axis];
+            low=std::max(low,std::min(t0,t1));
+            high=std::min(high,std::max(t0,t1));
+            if(low>high)return;
+        }
+        raster.line(projectVertex(first+low*step),projectVertex(first+high*step),ink,highlight);
+    }
+
+    void triangle(Raster& raster,std::uint32_t a,std::uint32_t b,std::uint32_t c) const
+    {
+        if(!view_.visible)return;
+        if(!preview_ || (pixels_[a].valid() && pixels_[b].valid() && pixels_[c].valid())) {
+            raster.triangle(pixels_[a],pixels_[b],pixels_[c]);
+            return;
+        }
+        std::array<QVector3D,9> polygon{vertex(mesh_,a),vertex(mesh_,b),vertex(mesh_,c)}, clipped;
+        int count=3;
+        const auto clip=[&](int axis,float plane,bool lower) {
+            if(!count)return;
+            const auto contains=[&](float v){return lower?v>=plane:v<=plane;};
+            int used=0;
+            auto previous=polygon[count-1];
+            for(int i=0;i<count;++i) {
+                const auto current=polygon[i];
+                if(contains(previous[axis])!=contains(current[axis])) {
+                    const float t=(plane-previous[axis])/(current[axis]-previous[axis]);
+                    auto crossing=previous+t*(current-previous);
+                    crossing[axis]=plane;
+                    clipped[used++]=crossing;
+                }
+                if(contains(current[axis]))clipped[used++]=current;
+                previous=current;
+            }
+            std::copy_n(clipped.begin(),used,polygon.begin());
+            count=used;
+        };
+        for(int axis=0;axis<3 && count>=3;++axis) {
+            clip(axis,view_.lower[axis],true);
+            clip(axis,view_.upper[axis],false);
+        }
+        if(count<3)return;
+        const auto first=projectVertex(polygon[0]);
+        auto previous=projectVertex(polygon[1]);
+        for(int i=2;i<count;++i) {
+            const auto current=projectVertex(polygon[i]);
+            raster.triangle(first,previous,current);
+            previous=current;
+        }
+    }
+
+private:
+    Projected projectVertex(const QVector3D& point) const {return remap(view_,matrix_,size_,point);}
+    const spectrum3d::Mesh& mesh_;
+    SpectrumMeshTransform view_;
+    const QMatrix4x4& matrix_;
+    QSize size_;
+    bool preview_;
+    std::vector<Projected> pixels_;
+};
+
 QSize rasterSize(QSize requested, std::size_t bytes)
 {
     if (requested.isEmpty() || bytes<8) return {};
@@ -162,6 +282,36 @@ QMatrix4x4 SpectrumCamera::matrix(double aspect) const
     return screen*projectionMatrix*view*model;
 }
 
+SpectrumMeshTransform spectrumMeshTransform(const Spectrum3DView& view,const spectrum3d::Mesh& mesh,bool footprint)
+{
+    SpectrumMeshTransform result;
+    if(!view.viewportPreview)return result;
+    for(int axis=0;axis<(footprint?2:3);++axis) {
+        const auto source=mesh.bounds[axis], target=view.bounds[axis];
+        if(!source.valid() || !target.valid() || source==target)continue;
+        const double lower=std::max(source.lower,target.lower);
+        const double upper=std::min(source.upper,target.upper);
+        if(lower>upper) {result.visible=false;break;}
+        result.lower[axis]=float(source.normalized(lower));
+        result.upper[axis]=float(source.normalized(upper));
+        const double extent=target.upper-target.lower;
+        const double span=source.upper-source.lower;
+        double scale=0.;
+        if(extent>0.) {
+            scale=std::isfinite(span) && std::isfinite(extent) ? span/extent :
+                (source.upper*.5-source.lower*.5)/(target.upper*.5-target.lower*.5);
+        }
+        // The published mesh uses Float32 positions. Enormous scale ratios
+        // can exceed its precision or the GPU's projection range.
+        if(!std::isfinite(scale) || scale>1.e30 ||
+           (lower<upper && result.lower[axis]==result.upper[axis])) {result.visible=false;break;}
+        result.scale[axis]=float(scale);
+        result.sourceOrigin[axis]=result.lower[axis];
+        result.targetOrigin[axis]=float(target.normalized(lower));
+    }
+    return result;
+}
+
 void paintSpectrumSoftware(QPainter& painter,const Scene& scene,const Viewport& viewport,
                            std::size_t scratch,double* projectionMs)
 {
@@ -181,30 +331,43 @@ void paintSpectrumSoftware(QPainter& painter,const Scene& scene,const Viewport& 
     if (size.isEmpty()) { paintSpectrumAxes(painter,scene,viewport); return; }
     const auto matrix=view.camera.matrix(double(full.width())/full.height());
     QElapsedTimer clock;clock.start();
-    const auto points=projected(mesh,matrix,size);
-    const auto selected=view.selection?projected(*view.selection,matrix,size):std::vector<Projected>{};
+    const auto transform=spectrumMeshTransform(view,mesh);
+    const ProjectedMesh points(mesh,transform,matrix,size,view.viewportPreview);
     if (projectionMs) *projectionMs+=clock.nsecsElapsed()/1e6;
     Raster raster(size,paletteTable(scene.palette));
-    for (auto index : mesh.support)
-        raster.line(points[index],points[index],qRgb(119,132,147));
+    if(view.viewportPreview && !mesh.support.empty()) {
+        const auto footprint=spectrumMeshTransform(view,mesh,true);
+        if(footprint.visible)for(auto index:mesh.support) {
+            const auto point=vertex(mesh,index);
+            if(!inside(footprint,point))continue;
+            const auto pixel=remap(footprint,matrix,size,point);
+            raster.line(pixel,pixel,qRgb(119,132,147));
+        }
+    }else{
+        for(auto index:mesh.support)points.point(raster,index,qRgb(119,132,147));
+    }
     const auto& triangles=mesh.triangles;
     for (std::size_t i=0;i<triangles.size();i+=3)
-        raster.triangle(points[triangles[i]],points[triangles[i+1]],points[triangles[i+2]]);
+        points.triangle(raster,triangles[i],triangles[i+1],triangles[i+2]);
     if (view.wireframe) for (std::size_t i=0;i<triangles.size();i+=3) {
         const QRgb ink=qRgb(43,43,48);
-        raster.line(points[triangles[i]],points[triangles[i+1]],ink);
-        raster.line(points[triangles[i+1]],points[triangles[i+2]],ink);
-        raster.line(points[triangles[i+2]],points[triangles[i]],ink);
+        points.line(raster,triangles[i],triangles[i+1],ink);
+        points.line(raster,triangles[i+1],triangles[i+2],ink);
+        points.line(raster,triangles[i+2],triangles[i],ink);
     }
     if (view.curves) for (std::size_t i=0;i<mesh.lines.size();i+=2)
-        raster.line(points[mesh.lines[i]],points[mesh.lines[i+1]]);
+        points.line(raster,mesh.lines[i],mesh.lines[i+1]);
     if (view.curves) for (auto index : mesh.points)
-        raster.line(points[index],points[index]);
-    if (view.selection) for (std::size_t i=0;i<view.selection->lines.size();i+=2)
-        raster.line(selected[view.selection->lines[i]],selected[view.selection->lines[i+1]],
-                    qRgb(255,235,150),true);
-    if (view.selection) for (auto index : view.selection->points)
-        raster.line(selected[index],selected[index],qRgb(255,235,150),true);
+        points.point(raster,index);
+    if(view.selection) {
+        clock.restart();
+        const auto& mesh=*view.selection;
+        const ProjectedMesh selected(mesh,spectrumMeshTransform(view,mesh),matrix,size,view.viewportPreview);
+        if(projectionMs)*projectionMs+=clock.nsecsElapsed()/1e6;
+        for(std::size_t i=0;i<mesh.lines.size();i+=2)
+            selected.line(raster,mesh.lines[i],mesh.lines[i+1],qRgb(255,235,150),true);
+        for(auto index:mesh.points)selected.point(raster,index,qRgb(255,235,150),true);
+    }
     painter.drawImage(area,raster.image);
     paintSpectrumAxes(painter,scene,viewport);
 }
@@ -213,7 +376,7 @@ void paintSpectrumAxes(QPainter& painter,const Scene& scene,const Viewport& view
 {
     const auto& view=*scene.spectrum;
     const auto area=viewport.logicalPlot();
-    const auto& bounds=view.mesh?view.mesh->bounds:view.bounds;
+    const auto& bounds=view.viewportPreview || !view.mesh?view.bounds:view.mesh->bounds;
     if (!bounds[0].valid() || !bounds[1].valid() || area.isEmpty()) return;
     const auto matrix=view.camera.matrix(area.width()/area.height());
     auto pixel=[&](spectrum3d::Position p){return logicalProjection(matrix,p,area);};
@@ -277,7 +440,10 @@ void paintSpectrumAxes(QPainter& painter,const Scene& scene,const Viewport& view
             label(point+outward*14.,QString::number(value,axis==1?'f':'g',precision));
         }
     }
-    if(view.mesh && view.mesh->detail!=spectrum3d::Detail::Native) {
+    if(view.viewportPreview) {
+        painter.drawText(QRectF(17,12,viewport.logical.width()-140.,26),Qt::AlignLeft|Qt::AlignVCenter,
+                         QObject::tr("Navigation preview · uncovered regions await refinement"));
+    }else if(view.mesh && view.mesh->detail!=spectrum3d::Detail::Native) {
         painter.drawText(QRectF(17,12,viewport.logical.width()-140.,26),Qt::AlignLeft|Qt::AlignVCenter,
             view.mesh->detail==spectrum3d::Detail::Coverage ? QObject::tr("Coverage overview") : QObject::tr("Reduced spectral detail"));
     }
@@ -302,7 +468,7 @@ void paintSpectrumAxes(QPainter& painter,const Scene& scene,const Viewport& view
 
 std::optional<spectrum3d::NativePoint> pickSpectrum(const Spectrum3DView& view,QSize logical,QPointF cursor)
 {
-    if (!view.mesh || logical.isEmpty()) return {};
+    if (!view.mesh || view.viewportPreview || logical.isEmpty()) return {};
     const auto matrix=view.camera.matrix(double(logical.width())/logical.height());
     std::optional<spectrum3d::NativePoint> hit;
     float depth=infinity;

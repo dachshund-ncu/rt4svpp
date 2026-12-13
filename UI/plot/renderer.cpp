@@ -44,8 +44,19 @@ bool usableFloat(double x){return std::isfinite(x)&&std::abs(x)<=1e30&&(x==0||st
 constexpr auto spectrumVertex=R"GLSL(#version 330 core
 layout(location=0) in vec3 point;
 uniform mat4 transform;
+uniform vec3 clipLower,clipUpper,sourceOrigin,targetOrigin,viewportScale;
 out float amplitude;
-void main() { gl_Position=transform*vec4(point,1); amplitude=point.z+.5; }
+void main() {
+    gl_ClipDistance[0]=point.x-clipLower.x;
+    gl_ClipDistance[1]=clipUpper.x-point.x;
+    gl_ClipDistance[2]=point.y-clipLower.y;
+    gl_ClipDistance[3]=clipUpper.y-point.y;
+    gl_ClipDistance[4]=point.z-clipLower.z;
+    gl_ClipDistance[5]=clipUpper.z-point.z;
+    vec3 physical=(point-sourceOrigin)*viewportScale+targetOrigin;
+    gl_Position=transform*vec4(physical,1);
+    amplitude=physical.z+.5;
+}
 )GLSL";
 constexpr auto spectrumFragment=R"GLSL(#version 330 core
 in float amplitude;
@@ -1126,6 +1137,7 @@ class GLCanvas final:public QOpenGLWidget{
         bindPalette(scene.palette);
         gl_->glBindVertexArray(vao_);
         const auto restore=qScopeGuard([&]{
+            if(view.viewportPreview)for(GLenum i=0;i<6;++i)gl_->glDisable(GL_CLIP_DISTANCE0+i);
             gl_->glDisable(GL_DEPTH_TEST);
             gl_->glDisable(GL_POLYGON_OFFSET_FILL);
             gl_->glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
@@ -1137,6 +1149,17 @@ class GLCanvas final:public QOpenGLWidget{
         spectrumProgram_->bind();
         spectrumProgram_->setUniformValue("palette",2);
         spectrumProgram_->setUniformValue("transform",view.camera.matrix(double(viewport.physicalPlot.width())/viewport.physicalPlot.height()));
+        if(view.viewportPreview)for(GLenum i=0;i<6;++i)gl_->glEnable(GL_CLIP_DISTANCE0+i);
+        const auto project=[&](const spectrum3d::Mesh& mesh,bool footprint=false){
+            const auto viewTransform=spectrumMeshTransform(view,mesh,footprint);
+            if(!viewTransform.visible)return false;
+            spectrumProgram_->setUniformValue("clipLower",viewTransform.lower);
+            spectrumProgram_->setUniformValue("clipUpper",viewTransform.upper);
+            spectrumProgram_->setUniformValue("sourceOrigin",viewTransform.sourceOrigin);
+            spectrumProgram_->setUniformValue("targetOrigin",viewTransform.targetOrigin);
+            spectrumProgram_->setUniformValue("viewportScale",viewTransform.scale);
+            return true;
+        };
         gl_->glEnable(GL_DEPTH_TEST);
         gl_->glDepthFunc(GL_LEQUAL);
         bindSpectrum(spectrumBuffers_,view.mesh);
@@ -1144,44 +1167,48 @@ class GLCanvas final:public QOpenGLWidget{
         const auto triangles=mesh.triangles.size();
         spectrumProgram_->setUniformValue("ink",0);
         beginTimer();
-        if(!mesh.support.empty()){
+        if(!mesh.support.empty() && project(mesh,true)){
             spectrumProgram_->setUniformValue("ink",3);
             gl_->glPointSize(2);
             gl_->glDrawElements(GL_POINTS,int(mesh.support.size()),GL_UNSIGNED_INT,
                 reinterpret_cast<void*>((triangles+mesh.lines.size()+mesh.points.size())*sizeof(std::uint32_t)));
             spectrumProgram_->setUniformValue("ink",0);
         }
-        if(view.wireframe){gl_->glPolygonOffset(1,1);gl_->glEnable(GL_POLYGON_OFFSET_FILL);}
-        if(triangles)gl_->glDrawElements(GL_TRIANGLES,int(triangles),GL_UNSIGNED_INT,nullptr);
-        if(view.wireframe && triangles){
-            gl_->glDisable(GL_POLYGON_OFFSET_FILL);
-            gl_->glPolygonMode(GL_FRONT_AND_BACK,GL_LINE);
-            spectrumProgram_->setUniformValue("ink",1);
-            gl_->glDrawElements(GL_TRIANGLES,int(triangles),GL_UNSIGNED_INT,nullptr);
-            gl_->glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
-            spectrumProgram_->setUniformValue("ink",0);
-        }
-        if(view.curves && !mesh.lines.empty())gl_->glDrawElements(GL_LINES,int(mesh.lines.size()),GL_UNSIGNED_INT,
-            reinterpret_cast<void*>(triangles*sizeof(std::uint32_t)));
-        if(view.curves && !mesh.points.empty()){
-            gl_->glPointSize(2);
-            gl_->glDrawElements(GL_POINTS,int(mesh.points.size()),GL_UNSIGNED_INT,
-                reinterpret_cast<void*>((triangles+mesh.lines.size())*sizeof(std::uint32_t)));
+        if(project(mesh)){
+            if(view.wireframe){gl_->glPolygonOffset(1,1);gl_->glEnable(GL_POLYGON_OFFSET_FILL);}
+            if(triangles)gl_->glDrawElements(GL_TRIANGLES,int(triangles),GL_UNSIGNED_INT,nullptr);
+            if(view.wireframe && triangles){
+                gl_->glDisable(GL_POLYGON_OFFSET_FILL);
+                gl_->glPolygonMode(GL_FRONT_AND_BACK,GL_LINE);
+                spectrumProgram_->setUniformValue("ink",1);
+                gl_->glDrawElements(GL_TRIANGLES,int(triangles),GL_UNSIGNED_INT,nullptr);
+                gl_->glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+                spectrumProgram_->setUniformValue("ink",0);
+            }
+            if(view.curves && !mesh.lines.empty())gl_->glDrawElements(GL_LINES,int(mesh.lines.size()),GL_UNSIGNED_INT,
+                reinterpret_cast<void*>(triangles*sizeof(std::uint32_t)));
+            if(view.curves && !mesh.points.empty()){
+                gl_->glPointSize(2);
+                gl_->glDrawElements(GL_POINTS,int(mesh.points.size()),GL_UNSIGNED_INT,
+                    reinterpret_cast<void*>((triangles+mesh.lines.size())*sizeof(std::uint32_t)));
+            }
         }
         endTimer();
         if(view.selection && (!view.selection->lines.empty() || !view.selection->points.empty())){
-            bindSpectrum(selectionBuffers_,view.selection);
-            gl_->glDisable(GL_DEPTH_TEST);
-            spectrumProgram_->setUniformValue("ink",2);
-            beginTimer();
             const auto& selected=*view.selection;
-            if(!selected.lines.empty())gl_->glDrawElements(GL_LINES,int(selected.lines.size()),GL_UNSIGNED_INT,nullptr);
-            if(!selected.points.empty()){
-                gl_->glPointSize(3);
-                gl_->glDrawElements(GL_POINTS,int(selected.points.size()),GL_UNSIGNED_INT,
-                    reinterpret_cast<void*>(selected.lines.size()*sizeof(std::uint32_t)));
+            if(project(selected)){
+                bindSpectrum(selectionBuffers_,view.selection);
+                gl_->glDisable(GL_DEPTH_TEST);
+                spectrumProgram_->setUniformValue("ink",2);
+                beginTimer();
+                if(!selected.lines.empty())gl_->glDrawElements(GL_LINES,int(selected.lines.size()),GL_UNSIGNED_INT,nullptr);
+                if(!selected.points.empty()){
+                    gl_->glPointSize(3);
+                    gl_->glDrawElements(GL_POINTS,int(selected.points.size()),GL_UNSIGNED_INT,
+                        reinterpret_cast<void*>(selected.lines.size()*sizeof(std::uint32_t)));
+                }
+                endTimer();
             }
-            endTimer();
         }else if(selectionBuffers_.positions)releaseSpectrum(selectionBuffers_);
         checkError("3D draw failed");
     }
