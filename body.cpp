@@ -771,6 +771,11 @@ void body::connectActionsInSuperBar()
     QObject::connect(stokesLHCA, SIGNAL(triggered()), this, SLOT(checkboxPolRmsWrapperAction()));
     QObject::connect(stokesRHCA, SIGNAL(triggered()), this, SLOT(checkboxPolRmsWrapperAction()));
 
+    rms_sec_w->bindObservationSelection([this](auto identity){dynspecWidget->selectObservation(identity);});
+    connect(dynspecWidget,&heat_map_widget::observationSelectionChanged,rms_sec_w,[this]{
+        rms_sec_w->showObservationSelection(dynspecWidget->selectedObservation());
+    });
+
     QObject::connect(rms_sec_w->IOnRms, SIGNAL(clicked()), this, SLOT(checkboxPolRmsWrapperButton()));
     QObject::connect(rms_sec_w->VOnRms, SIGNAL(clicked()), this, SLOT(checkboxPolRmsWrapperButton()));
     QObject::connect(rms_sec_w->LHCOnRms, SIGNAL(clicked()), this, SLOT(checkboxPolRmsWrapperButton()));

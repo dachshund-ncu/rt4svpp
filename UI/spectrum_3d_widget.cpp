@@ -415,6 +415,7 @@ void Spectrum3DWidget::startGeometry()
         connect(worker_.get(),&QThread::finished,this,[this,weak=std::weak_ptr<Job>(job)] {
             if(worker_ && job_==weak.lock())finishGeometry();
         },Qt::QueuedConnection);
+        ++geometryJobsStarted_;
         worker_->start();
         updateStatus();
     } catch(const std::exception& e) {

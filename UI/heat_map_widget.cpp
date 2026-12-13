@@ -589,6 +589,7 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     rozmiarX = dataTable->size();
     rozmiarY = dataTable->commonChannelCount();
     rebuildHeatMap(true);
+    emit observationSelectionChanged();
 }
 
 void heat_map_widget::connectForAxis()
@@ -884,31 +885,45 @@ void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
     selectVelocityAtEpoch(x);
 }
 
-void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force)
+std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation() const
+{
+    if(!firstPlotDone || xIndex>=nativeView_.size())return {};
+    return rt4plot::ObservationIdentity{nativeView_.generation(),xIndex};
+}
+
+void heat_map_widget::selectObservation(rt4plot::ObservationIdentity observation)
+{
+    if(firstPlotDone && observation.validFor(nativeView_) && observation.epoch!=xIndex)
+        selectVelocityAtEpoch(observation.epoch,false,false);
+}
+
+void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force,bool fitPreviews)
 {
     if(dataTable->empty() || epoch>=dataTable->size()) return;
     const int channel=nativeView_.channelAt(epoch,requestedVelocity_);
     const bool available=channel>=0;
     const bool changed=available!=selectedChannelAvailable_;
     selectedChannelAvailable_=available;
-    refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force || changed);
-    fitLinkedPreviews();
-    requestMapFrame();
+    refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force,changed);
+    if(fitPreviews)fitLinkedPreviews();
+    if(isVisible())requestMapFrame();
 }
 
-void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData)
+void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged)
 {
     QElapsedTimer elapsed;elapsed.start();const auto timing=qScopeGuard([&]{previewPreparationMs_+=elapsed.nsecsElapsed()/1e6;});
-    const bool epochChanged = refreshData || x != xIndex;
-    const bool channelChanged = refreshData || y != yIndex || velocityChanged_;
+    const bool observationChanged=x!=xIndex;
+    const bool epochChanged = refreshData || observationChanged;
+    const bool channelChanged = refreshData || availabilityChanged || y != yIndex || velocityChanged_;
     if (!epochChanged && !channelChanged) return;
     setCrosshair(x,y);
-    plotSingleSpectrum(x,y,epochChanged);
+    plotSingleSpectrum(x,y,epochChanged,observationChanged && !refreshData);
     plotLCS(x,y,refreshData || velocityChanged_);
     setLabelClicked(x,y);
     xIndex=x; yIndex=y; velocityChanged_=false;
     emit nativeSelectionChanged(int(x),selectedChannelAvailable_?int(y):-1);
     if (epochChanged) cv->setObservation(&dataTable->observation(x));
+    if (observationChanged) emit observationSelectionChanged();
     spectrumPlot->replot(rt4plot::Chart::Queued);
     lcsPlot->replot(rt4plot::Chart::Queued);
 }
@@ -948,11 +963,11 @@ void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
 
 }
 
-void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool refreshData)
+void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool refreshData,bool residentOnly)
 {
     const auto& velocity = dataTable->observation(x).velocityKmPerSecond;
     if (refreshData)
-        spectrumPlot->graph(0)->setNative(nativeView_,x,selectedPolarization(),normalizationB);
+        spectrumPlot->graph(0)->setNative(nativeView_,x,selectedPolarization(),normalizationB,residentOnly);
     const double marker=selectedChannelAvailable_ ? velocity[y] : requestedVelocity_;
     if(selectedChannelAvailable_) spectrumPlot->graph(1)->setData({marker},{displayedSample(x,y)},true);
     else spectrumPlot->graph(1)->data()->clear();
@@ -1220,7 +1235,9 @@ void heat_map_widget::clearDataset()
     errorBars->data()->clear();
     spectrumPlot->collectObsolete();lcsPlot->collectObsolete();
     spectrumPlot->replot();lcsPlot->replot();
+    xIndex=yIndex=0;
     rozmiarX = rozmiarY = 0;
+    emit observationSelectionChanged();
 }
 
 void heat_map_widget::choosePolI()

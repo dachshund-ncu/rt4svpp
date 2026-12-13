@@ -133,6 +133,8 @@ public:
     void darthMode(bool enabled = false);
     void firstPlotOnDynamicSpectrum();
     void clearDataset();
+    std::optional<rt4plot::ObservationIdentity> selectedObservation() const;
+    void selectObservation(rt4plot::ObservationIdentity);
     void setMapPressed(unsigned long int x, unsigned long int y);
     Polarization selectedPolarization() const;
     double requestedVelocity() const { return requestedVelocity_; }
@@ -141,6 +143,7 @@ public:
     void setColorGradient(rt4plot::Palette preset);
 
 signals:
+    void observationSelectionChanged();
     void nativeSelectionChanged(int observation,int channel);
     void nativeSpectraChanged();
     void gapConfigurationChanged();
@@ -217,7 +220,7 @@ private:
     // klikanie widma dynamicznego
     //void setMapPressed(unsigned long int x, unsigned long int y);
         void setCrosshair(unsigned long int x, unsigned long int y);
-        void plotSingleSpectrum(unsigned long int x, unsigned long int y, bool refreshData);
+        void plotSingleSpectrum(unsigned long int x, unsigned long int y, bool refreshData, bool residentOnly);
         void plotLCS(unsigned long x, unsigned long y, bool refreshData);
         void setLabelClicked(unsigned long int x, unsigned long int y);
     // ogólne do skalowania wykresu etc.
@@ -230,8 +233,8 @@ private:
     struct PreviewFit {rt4plot::Id revision=0;rt4plot::Range x;std::optional<rt4plot::Range> y;};
     PreviewFit spectrumFit_,lightFit_;
     void applyBoundary(bool time, bool lower);
-    void refreshSelection(unsigned long x, unsigned long y, bool refreshData);
-    void selectVelocityAtEpoch(unsigned long epoch, bool force = false);
+    void refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged);
+    void selectVelocityAtEpoch(unsigned long epoch, bool force = false, bool fitPreviews = true);
     bool showObservationGap(const QPoint& position, const QPoint& globalPosition);
     void paintObservationGaps(QPainter&, const rt4plot::Camera&, const rt4plot::Viewport&) const;
     double requestedVelocity_ = 0;

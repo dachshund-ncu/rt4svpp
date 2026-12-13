@@ -671,11 +671,54 @@ struct RenderHost::Impl {
         if(host.frameCompleted)host.frameCompleted(last);
     }
 };
+namespace {
+struct RasterKey {
+    Id generation=0,display=0,owner=0;
+    Camera camera;
+    Range color;
+    QSize size;
+    double dpr=1;
+    std::optional<QRectF> logicalWidgetRect;
+    Polarization pol=StokesI;
+    Palette palette=Palette::Jet;
+    bool normalized=false,log=false;
+    Id coverage=0;
+};
+bool matches(const RasterKey& a,const RasterKey& b)
+{
+    return a.generation==b.generation && a.display==b.display && a.owner==b.owner &&
+        a.coverage==b.coverage && a.camera.x.range==b.camera.x.range && a.camera.y.range==b.camera.y.range &&
+        a.camera.x.logarithmic==b.camera.x.logarithmic && a.camera.y.logarithmic==b.camera.y.logarithmic &&
+        a.color==b.color && a.size==b.size && a.dpr==b.dpr && a.logicalWidgetRect==b.logicalWidgetRect &&
+        a.pol==b.pol && a.palette==b.palette && a.normalized==b.normalized && a.log==b.log;
+}
+RasterKey mapRasterKey(const Scene& scene,const Viewport& viewport,Range color)
+{
+    const auto& source=*scene.source;
+    return {source.generation(),source.displayRevision(),source.revisions()->owner,scene.camera,color,
+        viewport.physicalPlot.size(),viewport.dpr,viewport.logicalWidgetRect,scene.pol,scene.palette,
+        scene.normalized,scene.logColor,source.coverageRevision()};
+}
+}
+
 class SoftwareCanvas final:public QWidget{
     RenderHost& h_;
+    RasterKey mapKey_;
+    QImage mapRaster_;
 public:
     explicit SoftwareCanvas(RenderHost&h):QWidget(&h),h_(h){setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);}
     ~SoftwareCanvas()override{h_.impl_->manager.impl_->releaseSurface(h_.impl_->id);}
+    void releaseRaster(){
+        if(mapRaster_.isNull())return;
+        mapRaster_={};
+        auto& i=*h_.impl_;
+        auto& cache=*i.manager.impl_;
+        if(const auto found=cache.surfaces.find(i.id);found!=cache.surfaces.end()){
+            auto account=found->second;
+            account.raster=0;
+            cache.surface(i.id,account);
+        }
+    }
 protected:
     void paintEvent(QPaintEvent*)override{
         auto&i=*h_.impl_;i.start();QElapsedTimer t;t.start();
@@ -684,10 +727,33 @@ protected:
         const auto raster=i.scene.spectrum ? std::min(cache.budget.staging/2,fb*2) :
             i.scene.map ? std::size_t(i.vp.physicalPlot.width())*i.vp.physicalPlot.height()*4 : 0;
         const auto staging=std::min<std::size_t>(cache.budget.staging,8*MiB)+std::size_t(i.vp.physicalPlot.width())*32+std::size_t(i.vp.physicalPlot.height())*8;
+        const bool cacheMap=i.scene.map && i.scene.source && !i.scene.spectrum;
+        const auto key=cacheMap?mapRasterKey(i.scene,i.vp,range):RasterKey{};
+        const bool reuse=cacheMap && !mapRaster_.isNull() && matches(key,mapKey_);
+        if(!reuse && !mapRaster_.isNull())releaseRaster();
         if(cache.surface(i.id,{fb,0,0,raster})){
-            try{cache.stage(std::min(staging,cache.budget.staging));paintSoftware(p,i.scene,i.vp,range,cache.budget.staging/2,&i.axes,&i.last.geometryMs);cache.stats.stagingBytes=0;}
+            try{
+                cache.stage(std::min(staging,cache.budget.staging));
+                const auto scratch=cache.budget.staging/2;
+                if(cacheMap){
+                    if(!reuse){
+                        mapRaster_=softwareMap(i.scene,i.vp,range,scratch,&i.last.geometryMs);
+                        if(!i.vp.physicalPlot.isEmpty() && mapRaster_.isNull())throw std::bad_alloc();
+                        mapKey_=key;
+                        ++i.last.mapRasterBuilds;
+                    }
+                    p.fillRect(rect(),i.scene.background);
+                    p.drawImage(i.vp.logicalPlot(),mapRaster_);
+                    paintAxesAndOverlay(p,i.scene,i.vp,range,&i.axes,scratch);
+                }else paintSoftware(p,i.scene,i.vp,range,scratch,&i.axes,&i.last.geometryMs);
+                cache.stats.stagingBytes=0;
+            }
             catch(const std::exception&e){p.fillRect(rect(),i.scene.background);p.setPen(i.scene.foreground);p.drawText(rect(),Qt::AlignCenter,QString::fromLatin1(e.what()));i.last.reason=e.what();i.last.usable=false;cache.stats.stagingBytes=0;}
-        }else{p.fillRect(rect(),i.scene.background);p.setPen(i.scene.foreground);p.drawText(rect(),Qt::AlignCenter,"Software surface budget exceeded");i.last.reason="software surface budget exceeded";i.last.usable=false;}
+        }else{
+            releaseRaster();p.fillRect(rect(),i.scene.background);p.setPen(i.scene.foreground);
+            p.drawText(rect(),Qt::AlignCenter,"Software surface budget exceeded");
+            i.last.reason="software surface budget exceeded";i.last.usable=false;
+        }
         p.end();
         i.last.cpuMs=elapsed(t);if(i.last.reason.isEmpty())i.last.reason=i.caps.reason.isEmpty()?"software":i.caps.reason;i.finish();
         if(isVisible()&&!window()->isMinimized())++i.visiblePaints;
@@ -711,7 +777,6 @@ class GLCanvas final:public QOpenGLWidget{
     QMetaObject::Connection destroyConnection_;
     SurfaceAccount surface_;
     QImage pendingRaster_;
-    struct RasterKey{Id generation=0,display=0,owner=0;Camera camera;Range color;QSize size;double dpr=1;std::optional<QRectF> logicalWidgetRect;Polarization pol=StokesI;Palette palette=Palette::Jet;bool normalized=false,log=false;Id coverage=0;};
     RasterKey pendingKey_;
     // One viewport-sized exact geometry mapping. Style, selection and row
     // mutations cannot change native cell ownership.
@@ -774,7 +839,6 @@ class GLCanvas final:public QOpenGLWidget{
         surface_=account;
     }
     void clearPending(){pendingRaster_={};surface_.raster=0;cache().surface(state().id,surface_);}
-    bool matches(const RasterKey&a,const RasterKey&b){return a.generation==b.generation&&a.display==b.display&&a.owner==b.owner&&a.coverage==b.coverage&&a.camera.x.range==b.camera.x.range&&a.camera.y.range==b.camera.y.range&&a.camera.x.logarithmic==b.camera.x.logarithmic&&a.camera.y.logarithmic==b.camera.y.logarithmic&&a.color==b.color&&a.size==b.size&&a.dpr==b.dpr&&a.logicalWidgetRect==b.logicalWidgetRect&&a.pol==b.pol&&a.palette==b.palette&&a.normalized==b.normalized&&a.log==b.log;}
     void paintFallback(QPainter&p,const Scene&s,const Viewport&v,Range range){
         if(!s.map){
             clearPending();
@@ -791,7 +855,7 @@ class GLCanvas final:public QOpenGLWidget{
             return;
         }
         if(!s.source){clearPending();paintSoftware(p,s,v,range,cache().budget.staging/4,&state().axes);return;}
-        RasterKey key{s.source->generation(),s.source->displayRevision(),s.source->revisions()->owner,s.camera,range,v.physicalPlot.size(),v.dpr,v.logicalWidgetRect,s.pol,s.palette,s.normalized,s.logColor,s.source->coverageRevision()};
+        const auto key=mapRasterKey(s,v,range);
         if(!matches(key,pendingKey_)||pendingRaster_.isNull()){
             clearPending();auto account=surface_;account.raster=std::size_t(v.physicalPlot.width())*v.physicalPlot.height()*4;
             if(!cache().surface(state().id,account))throw Unavailable("Software fallback requires independent surface");
@@ -799,6 +863,7 @@ class GLCanvas final:public QOpenGLWidget{
             pendingRaster_=softwareMap(s,v,range,cache().budget.staging/4,&state().last.geometryMs);cache().stats.stagingBytes=0;
             if(!v.physicalPlot.isEmpty()&&pendingRaster_.isNull())throw std::bad_alloc();
             pendingKey_=key;
+            ++state().last.mapRasterBuilds;
         }
         p.fillRect(QRectF(QPointF(),QSizeF(v.logical)),s.background);p.drawImage(v.logicalPlot(),pendingRaster_);paintAxesAndOverlay(p,s,v,range,&state().axes);
         if(!state().last.pending)clearPending();
@@ -1330,6 +1395,10 @@ class GLCanvas final:public QOpenGLWidget{
             if(bounds.first==bounds.second)continue;
             auto c=grid.channel(bounds.first),e=grid.channel(bounds.second-1);auto first=std::min(c,e);auto last=std::max(c,e);if(first)--first;if(last+1<o.channels.size())++last;
             const auto parts=last/chunk-first/chunk+1;count+=parts;
+            if(t.residentOnly)for(auto part=first/chunk;part<=last/chunk;++part){
+                if(!g.entries.count(d.axisKey(t.epoch,part)) || !g.entries.count(d.sampleKey(t.epoch,t.pol,part)))
+                    throw Unavailable("Selected spectrum uses native CPU samples");
+            }
             if(pattern(t.style)&&(!s.normalized||(std::isfinite(o.normalization[t.pol])&&o.normalization[t.pol]!=0))){
                 phaseCount+=parts;signature.rows.emplace_back(d.sampleKey(t.epoch,t.pol,first/chunk),pattern(t.style));
             }
@@ -1573,7 +1642,10 @@ void RenderHost::releaseHiddenSurface(){
     auto&i=*impl_;
     if(auto* gl=qobject_cast<QOpenGLWidget*>(i.child)){
         if(gl->isValid())recreate(i.choice);
-    }else i.manager.impl_->releaseSurface(i.id);
+    }else{
+        if(auto* software=dynamic_cast<SoftwareCanvas*>(i.child))software->releaseRaster();
+        i.manager.impl_->releaseSurface(i.id);
+    }
 }
 void RenderHost::forceSoftware(QString reason){
     auto caps=impl_->caps;auto requested=impl_->choice;
@@ -1683,7 +1755,11 @@ std::uint64_t RenderHost::swapCount()const{return impl_->swaps;}
 std::vector<GpuTiming>RenderHost::takeGpuTimings(){std::vector<GpuTiming> t;t.swap(impl_->timings);return t;}
 QImage RenderHost::capture(){if(auto*g=qobject_cast<QOpenGLWidget*>(impl_->child))return g->grabFramebuffer();return impl_->child->grab().toImage();}
 QWidget*RenderHost::canvas()const{return impl_->child;}
-void RenderHost::collectObsolete(){impl_->statistics.collectObsolete(impl_->scene.source);if(auto*gl=dynamic_cast<GLCanvas*>(impl_->child))gl->collectObsolete();}
+void RenderHost::collectObsolete(){
+    impl_->statistics.collectObsolete(impl_->scene.source);
+    if(auto* gl=dynamic_cast<GLCanvas*>(impl_->child))gl->collectObsolete();
+    if(auto* software=dynamic_cast<SoftwareCanvas*>(impl_->child))software->releaseRaster();
+}
 bool RenderHost::eventFilter(QObject*o,QEvent*e){
     auto&i=*impl_;if(o!=i.child)return QWidget::eventFilter(o,e);
     if(e->type()==QEvent::Show||e->type()==QEvent::Hide){++i.activityGeneration;i.paintAwaitingSwap=false;}

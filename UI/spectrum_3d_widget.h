@@ -31,6 +31,7 @@ public:
     void setPhysicalRanges(spectrum3d::Domain);
     bool refinementPending() const;
     std::size_t workingBytes() const;
+    std::uint64_t geometryJobsStarted() const {return geometryJobsStarted_;}
 
 signals:
     void nativeSelected(int observation, int channel);
@@ -79,6 +80,7 @@ private:
     GapDisplayMode gapMode_=GapDisplayMode::Disabled;
     double gapDays_=0.;
     bool pending_=false, software_=false;
+    std::uint64_t geometryJobsStarted_=0;
     int selectedEpoch_=-1, selectedChannel_=-1;
     Qt::MouseButton drag_=Qt::NoButton;
     int physicalDragAxis_=-1;

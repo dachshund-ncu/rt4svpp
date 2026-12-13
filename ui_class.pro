@@ -201,3 +201,10 @@ contains(CONFIG, single_spectrum_benchmark) {
     SOURCES -= main.cpp
     SOURCES += tests/single_spectrum_benchmark.cpp
 }
+
+contains(CONFIG, observation_selection_benchmark) {
+    TARGET = observation-selection-benchmark
+    DEFINES += RT4SVPP_E8_SELECTION
+    SOURCES -= main.cpp
+    SOURCES += tests/observation_selection_benchmark.cpp
+}

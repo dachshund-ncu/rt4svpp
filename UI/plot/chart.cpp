@@ -25,13 +25,14 @@ void Series::setData(QVector<double> keys,QVector<double> values,bool sorted)
     if(!sorted)std::stable_sort(points->begin(),points->end(),[](auto a,auto b){return a.key<b.key;});
     setStableSource(points->size(),[points](std::size_t i){return points->at(i);});
 }
-void Series::setNative(const DatasetView& view,std::size_t epoch,Polarization pol,bool normalized)
+void Series::setNative(const DatasetView& view,std::size_t epoch,Polarization pol,bool normalized,bool residentOnly)
 {
     if(epoch>=view.size()){data_.clear();native_.reset();return;}
     const auto g=view.generation(),owner=view.revisions()->owner;
     const auto n=view.record(epoch).channels.size();
     bool ascending=view.record(epoch).velocityKmPerSecond.front()<view.record(epoch).velocityKmPerSecond.back();
     native_=Native{&view,{epoch,pol,Qt::blue,g,owner},normalized};
+    native_->trace.residentOnly=residentOnly;
     data_.set(n,[&view,epoch,pol,normalized,g,n,ascending](std::size_t i){
         if(g!=view.generation()||epoch>=view.size()||i>=n)return Point{NAN,NAN};
         auto channel=ascending?i:n-1-i;
@@ -260,6 +261,7 @@ void Chart::mouseReleaseEvent(QMouseEvent* e){
 }
 void Chart::keyPressEvent(QKeyEvent* e){if(e->key()==Qt::Key_Escape){panning_=selecting_=false;rubber_->hide();setCursor(Qt::CrossCursor);}else QWidget::keyPressEvent(e);}
 void Chart::selectAt(QPointF pixel){
+    if(pointSelectionHandler_){pointSelectionHandler_(pixel);return;}
     Series* best=nullptr;int index=-1;double min=64;
     for(auto* g:graphs_){g->selection().clear();if(!g->visible()||!g->selectable())continue;auto* data=g->data();
         auto a=data->findBegin(xAxis->pixelToCoord(pixel.x()-8),true),b=data->findEnd(xAxis->pixelToCoord(pixel.x()+8),true);

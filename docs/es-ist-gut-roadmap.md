@@ -328,7 +328,7 @@ flowchart TD
     E6 --> E61["E.6.1 Shared 3D physical viewport"]
     E3 --> E7["E.7 Sidelobe diagnostics"]
     M["Maintainer model and input approval"] --> E7
-    E61 --> E8["E.8 Final regression and release preparation"]
+    E61 --> E8["E.8 Unified observation selection"]
     E7 --> E8
     E1 --> E8
 ```
@@ -346,8 +346,8 @@ flowchart TD
 | E.6 — Native 3D Spectrum | Review the bounded Waterfall and Surface, verified shared gap connectivity, native selection, CPU and GPU rendering, PNG and representative workload measurements. |
 | E.6.1 — Shared 3D viewport and temporal coverage | Review independent axis navigation, bidirectional velocity/MJD synchronization, complete eligible adjacency, native detail after narrowing the domain, and bounded, labeled coverage overviews. |
 | E.7 — Sidelobe diagnostic | Local catalogue, exact annular model, signed pointing scenarios, native spectra and reproducible export are implemented. Maintainer review covers the forward domain and scientific limitations. Empirical interpretation still needs independent instrument evidence. [E.7 report](es-ist-gut-e7-report.md). |
-| E.8 — Final regression and release preparation | Repeat build, scientific references, mixed producer fixture admission/write-back on copies, independent renderer and native contexts, representative memory benchmarks, and the Linux/Windows/macOS packaging matrix. Review diagnostic/export reproducibility and command-line compatibility. Bidirectional observation selection between Dynamic Spectrum and `rms_section_widget` remains pending. Release operations require separate maintainer authorization. |
+| E.8 — Unified observation selection | Dynamic Spectrum, observation diagnostics and 3D Spectrum share the native observation identity. Verify independent viewports, duplicate and filtered records, scientific references, rendering and selection performance. Cross-platform packaging and release acceptance follow separately. [E.8 report](es-ist-gut-e8-report.md). |
 
 Keep the proposed phase order. E.3 read-only fixture and metadata design, E.4 threshold review and E.7 model/catalogue decisions can proceed independently of UI implementation. Defer three-dimensional engineering until the E.5 ownership gate, and defer any empirically calibrated contamination estimates pending appropriate pointing and beam evidence. No requested item depends on G.7 renderer extraction.
 
-The highest-risk decisions are producer-declared versus reconstructed velocity axes, precision and independent edits during Stokes derivation, temporal threshold and map hit semantics, and the model/data limits of sidelobe inference. The current missing inputs are representative long real G107/G90 or similarly heterogeneous monitoring data, an approved catalogue and target/candidate pairs with observing provenance, and band- and epoch-appropriate independent pointing/beam measurements for empirical claims. Confirm availability of native distribution test environments before E.8. Stop here for maintainer review.
+The highest-risk decisions are producer-declared versus reconstructed velocity axes, precision and independent edits during Stokes derivation, temporal threshold and map hit semantics, and the model/data limits of sidelobe inference. The current missing inputs are representative long real G107/G90 or similarly heterogeneous monitoring data, an approved catalogue and target/candidate pairs with observing provenance, and band- and epoch-appropriate independent pointing/beam measurements for empirical claims. Confirm availability of native distribution test environments before release acceptance.

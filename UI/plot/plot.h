@@ -131,6 +131,14 @@ template<class T> struct ResultView {
     std::shared_ptr<const T> value;
 };
 
+struct ObservationIdentity {
+    Id generation;
+    std::size_t epoch;
+    bool validFor(const DatasetView& view) const {return generation==view.generation() && epoch<view.size();}
+    bool operator==(const ObservationIdentity& other) const {return generation==other.generation && epoch==other.epoch;}
+    bool operator!=(const ObservationIdentity& other) const {return !(*this==other);}
+};
+
 struct NativeHit { std::size_t epoch=0,channel=0; double mjd=0,velocity=0,value=0; Id generation=0,owner=0; };
 std::optional<NativeHit> hit(const DatasetView&,double mjd,double velocity,Polarization,bool normalized);
 struct Interaction {
@@ -159,6 +167,7 @@ struct Trace {
     Id generation=0,owner=0; // bound by host on first use
     Qt::PenStyle style=Qt::SolidLine;
     double width=1; // logical pixels above one, with the original hairline fast path at one
+    bool residentOnly=false; // draw from native CPU samples on a cold selection
     bool validFor(const DatasetView& d)const{return epoch<d.size()&&(!generation||(generation==d.generation()&&owner==d.revisions()->owner));}
 };
 // Immutable analysis snapshots can be adapted without owning a plotted copy.
@@ -220,6 +229,7 @@ struct FrameMetrics {
     double firstUsableMs=-1;
     QString reason;
     StatisticsMetrics statistics;
+    std::size_t mapRasterBuilds=0;
 };
 // Backend-independent decorations in logical widget pixels. Consumers may
 // supply a layout/ticker policy without coupling the renderer to that policy.

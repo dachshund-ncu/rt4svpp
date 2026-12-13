@@ -2284,7 +2284,7 @@ and authoritative spectra intact. Change only the coverage revision on
 mask edits so resident samples, velocity arrays and scientific results
 remain reusable. Surface patches use `canConnect` on the authoritative
 adjacent distinct-epoch indices.
-The E.8 bidirectional selection backlog remains pending.
+E.8 connects diagnostic observation selection through the existing Dynamic Spectrum identity.
 [E.6.0 verification and measurements](docs/es-ist-gut-e6-0-report.md).
 
 ### Es ist gut E.6 and E.6.1
@@ -2295,7 +2295,7 @@ curves. Surface zips adjacent distinct epochs in physical velocity order
 inside their shared native coverage. Masked Surface uses
 `TemporalCoverage::canConnect`. Missing native samples split finite runs.
 Display vertices at physical boundaries carry native provenance for picking.
-The **Observation** control selects individual files, including duplicate MJD
+The **Choose observation…** control selects individual files, including duplicate MJD
 epochs. Dynamic Spectrum and 3D Spectrum share the selected observation and
 gap settings.
 
@@ -2371,3 +2371,31 @@ spectra retain separate dates, grids and intensity units. The diagnostic
 leaves scientific values and reduction untouched.
 
 Verification commands and artifacts are in the [E.7 report](docs/es-ist-gut-e7-report.md).
+
+### Es ist gut E.8
+
+Dynamic Spectrum owns observation selection. Its `ObservationIdentity`
+combines the published `DatasetView` generation and native observation
+ordinal. RMS diagnostics display that identity and send point and ordinal
+requests through the owner. The 3D workspace retains its native selection
+and physical viewport connections. Frame and channel changes for the same
+observation do not republish the shared observation identity.
+
+Diagnostic series publish their observation-row mapping with the series
+revision. Dense providers borrow dataset order. A filtered provider can share
+an ordered list of native ordinals. Picking searches finite visible points
+near the clicked time and uses an eight-logical-pixel threshold. Exact
+overlaps prefer the current observation, then dataset order. **Plot settings
+→ Choose observation…** provides explicit ordinal access to duplicates and missing
+values. **Go to selected observation** recentres the synchronized diagnostic
+time axes on request. Normal selection leaves all primary plot ranges in
+place.
+
+The diagnostic selection line and marker use QPlotOC's paint overlay.
+Missing samples can still show the time line. The selected spectrum popup
+uses the shared identity when opened. Selection reuses diagnostic providers,
+integration results, and resident rendering resources. The software map
+retains a budgeted viewport raster independently of selection, with
+generation, coverage, display, camera and color keys governing invalidation.
+The active identity and provider mappings retire on dataset replacement or
+close. [E.8 implementation, verification and benchmarks](docs/es-ist-gut-e8-report.md).

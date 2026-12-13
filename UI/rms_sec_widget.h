@@ -28,6 +28,17 @@ public:
                    const rt4plot::DatasetView* = nullptr, std::function<rt4plot::Range()> velocityViewport = {});
     ~Rms_sec_widget() override;
     void clearData();
+    using ObservationIdentity=rt4plot::ObservationIdentity;
+    using ObservationIndices=std::vector<std::size_t>;
+    void bindObservationSelection(std::function<void(ObservationIdentity)> request);
+    void showObservationSelection(std::optional<ObservationIdentity> selection);
+    std::optional<ObservationIdentity> selectedObservation() const;
+    void selectObservationNumber(int ordinal);
+    // A compact ordered subset is optional. Dense series directly borrow the observation order.
+    void setObservationSeries(rt4plot::Series&,std::function<double(std::size_t)> value,
+                              std::shared_ptr<const ObservationIndices> epochs={});
+    struct SelectionTiming {double hitMs=0,propagationMs=0,highlightMs=0;};
+    SelectionTiming selectionTiming() const {return selectionTiming_;}
     void suspendIntegrationForExport(bool suspended);
     bool integrationBusy()const{return integrationTimer_.isActive();}
     std::shared_ptr<const spectral_container::IntegrationResult> displayedIntegration()const{return displayedIntegration_;}
@@ -95,7 +106,7 @@ public:
     // -- dekorator --
 
     // boole
-    bool selectable = false;
+
     // --------------------------
     // -- popup window --
     customPopupWidget * popupWindow = new customPopupWidget(this);
@@ -152,11 +163,29 @@ private:
     void setDarkMode();
     void setLightMode();
     void setCrosshairPen(QPen pen);
-    void setSelectionForPlot(rt4plot::Chart * plotSelection, rt4plot::Chart * plot1, rt4plot::Chart * plot2);
+    struct ObservationRows {
+        rt4plot::Id generation, revision;
+        std::shared_ptr<const ObservationIndices> epochs;
+        std::size_t epoch(std::size_t point) const {return epochs?(*epochs)[point]:point;}
+        std::optional<std::size_t> point(std::size_t epoch) const;
+    };
+    QHash<const rt4plot::Series*,ObservationRows> observationRows_;
+    std::optional<ObservationIdentity> selected_;
+    std::function<void(ObservationIdentity)> requestObservation_;
+    QPushButton* chooseObservation_=new QPushButton(this);
+    QPushButton* goToObservation_=new QPushButton(this);
+    std::array<rt4plot::LineAnnotation*,3> selectionLines_{};
+    QColor selectionColor_="#C2185B";
+    SelectionTiming selectionTiming_;
+    const ObservationRows* rows(const rt4plot::Series&) const;
+    void pickObservation(rt4plot::Chart&, QPointF pixel);
+    void requestObservation(ObservationIdentity);
+    void updateObservationHighlights();
+    void chooseObservation();
+    void goToSelectedObservation();
     void setUpPopupWindow();
     void fillPopupWindowWithData(int index);
     void setLabelOnPopupWindow(int index);
-    void clearGraphSelections();
     void autoscaleTimeAxes();
 
 private slots:
@@ -174,9 +203,6 @@ private slots:
     void exportTintVsTimeSlot();
     void exportAllAboveSlot();
     void recalculateIntegrationSlot();
-    void setSelectionOnRms();
-    void setSelectionOnTsys();
-    void setSelectionOnInt();
     void showPopupWindowSlot();
     void rescaleGraphs();
     void flagActualEpoch();
