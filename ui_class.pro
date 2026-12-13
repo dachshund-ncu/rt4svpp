@@ -40,6 +40,8 @@ SOURCES += \
     data/observation_io.cpp \
     data/spectral_analysis.cpp \
     data/spectral_container.cpp \
+    data/storage_policy.cpp \
+    data/system_memory.cpp \
     main.cpp \
     data/averovervelocity.cpp \
     data/integrate.cpp \
@@ -87,6 +89,8 @@ HEADERS += \
     data/noise.h \
     data/spectral_analysis.h \
     data/spectral_container.h \
+    data/storage_policy.h \
+    interface/storage_settings.h \
     UI/vbox_main.h \
     UI/integrate_widget.h \
     UI/export_dynamic_spectrum_widget.h \

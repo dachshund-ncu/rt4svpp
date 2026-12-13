@@ -8,6 +8,8 @@
 #include <thread>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <future>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -249,16 +251,124 @@ void testUnits(const fs::path& root, const fs::path& original)
 
 }
 
+bool sameSample(double actual, double expected)
+{
+    return (std::isnan(actual) && std::isnan(expected)) ||
+           std::memcmp(&actual, &expected, sizeof(double)) == 0;
+}
+
+void checkExactStokes(const Observation& observation)
+{
+    for (std::size_t channel = 0; channel < observation.channels.size(); ++channel) {
+        const double left = observation.flux[Lhc][channel];
+        const double right = observation.flux[Rhc][channel];
+        require(sameSample(observation.flux[StokesI][channel], (left + right) / 2.) &&
+                sameSample(observation.flux[StokesV][channel], (right - left) / 2.),
+                "Derived sample differed from eager Float64 Stokes");
+    }
+}
+
+void testDerivedRows(const fs::path& input)
+{
+    const double maximum = std::numeric_limits<double>::max();
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    const SampleRow left{0., -0., 0., smallest, maximum, -maximum, missing, 1.};
+    const SampleRow right{0., -0., -0., smallest, maximum, maximum, 1., missing};
+    const auto exact = SampleRow::stokes(left, right);
+    const double expectedI[]{0., -0., 0., smallest, infinity, 0., missing, missing};
+    const double expectedV[]{0., 0., -0., 0., 0., infinity, missing, missing};
+    for (std::size_t channel = 0; channel < left.size(); ++channel) {
+        require(sameSample(exact[0][channel], expectedI[channel]) &&
+                sameSample(exact[1][channel], expectedV[channel]), "Stokes edge arithmetic changed");
+    }
+    const auto floatMaximum = std::numeric_limits<float>::max();
+    const auto floatTiny = std::numeric_limits<float>::denorm_min();
+    const auto mixed = SampleRow::stokes(SampleRow(std::vector<float>{floatMaximum, floatTiny, -0.}),
+                                        SampleRow{floatMaximum, 0., -0.});
+    require(sameSample(mixed[0][0], static_cast<double>(floatMaximum)) &&
+            sameSample(mixed[0][1], static_cast<double>(floatTiny) / 2.) &&
+            sameSample(mixed[0][2], -0.), "Stokes computed at native Float32 precision");
+
+    const auto compact = SampleRow::stokes(SampleRow(std::vector<float>{floatMaximum, floatTiny}),
+                                         SampleRow(std::vector<float>{floatMaximum, 0.f}));
+    require(sameSample(compact[0][0], static_cast<double>(floatMaximum)) &&
+            sameSample(compact[0][1], static_cast<double>(floatTiny) / 2.),
+            "Two compact circular rows produced Float32 Stokes");
+
+    std::vector<Observation> tiny(2);
+    for (std::size_t i = 0; i < tiny.size(); ++i) {
+        tiny[i].channels = SharedAxis{1.};
+        tiny[i].flux[Lhc] = SampleRow{i == 0 ? 2. * smallest : smallest};
+        tiny[i].flux[Rhc] = SampleRow{0.};
+        spectral_analysis::deriveStokes(tiny[i]);
+    }
+    require(sameSample(spectral_analysis::averageOverTime(tiny, 0, 2).flux[StokesI][0], 0.),
+            "AOT contracted a subnormal Stokes value across its rounding boundary");
+
+    std::array<double, 4> chunk{{42., 0., 0., 42.}};
+    exact[1].copyTo(2, 2, chunk.data() + 1);
+    require(sameSample(chunk[1], -0.) && chunk[0] == 42. && chunk[3] == 42.,
+            "Chunk lost signed zero or wrote beyond its bounds");
+    exact[1].copyTo(left.size(), 0, nullptr);
+    expectError([&] { exact[1].copyTo(left.size() - 1, 2, chunk.data()); }, "exceeds the native row");
+
+    spectral_container data;
+    data.setStoragePreference(StoragePreference::ExactLazy);
+    data.load({input.u8string()});
+    const auto revision = data.dataRevision();
+    const auto snapshot = data.observation(0);
+    data.requestIntegration(spectral_container::IntegrationSelection::full());
+
+    // A copy of the row owns the exact circular revision, even when the
+    // dataset changes while a separate consumer scans the captured samples.
+    auto reader = std::async(std::launch::async, [row = snapshot.flux[StokesI]] {
+        double sum = 0.;
+        row.visit([&](const auto& values) {
+            for (std::size_t i = 0; i < values.size(); ++i)
+                sum += values[i];
+        });
+        return sum;
+    });
+    data.rotate(1, 1, true, true, false, false, false);
+    const auto edited = data.observation(0).flux[StokesI];
+    require(data.dataRevision().flux != revision.flux && data.dataRevision().rms != revision.rms &&
+            !data.cachedIntegration(spectral_container::IntegrationSelection::full()) &&
+            data.observation(0).fitsStokesEdited && !edited.isDerived() &&
+            edited.storageBytes() == edited.size() * sizeof(double) &&
+            data.observation(0).flux[StokesV].isDerived(), "Independent I edit ownership or invalidation");
+    data.rotate(1, 2, true, false, false, true, false);
+    data.rotate(1, 5, false, false, false, false, true);
+    require(data.observation(0).flux[StokesI] == edited &&
+            data.observation(0).flux[StokesV] == snapshot.flux[StokesV],
+            "Circular edits changed unrederived FITS Stokes values");
+    data.recalculateIfromPols(true);
+    require(!data.observation(0).fitsStokesEdited && data.observation(0).flux[StokesI].isDerived() &&
+            data.observation(0).flux[StokesV].isDerived(), "Explicit rederivation kept an override");
+    checkExactStokes(data.observation(0));
+    data.load({input.u8string()});
+    data = data.emptyWithCurrentSettings(true);
+    double eagerSum = 0.;
+    for (std::size_t i = 0; i < snapshot.channels.size(); ++i)
+        eagerSum += (snapshot.flux[Lhc][i] + snapshot.flux[Rhc][i]) / 2.;
+    require(sameSample(reader.get(), eagerSum), "Captured Stokes row changed after replacement or close");
+}
+
 void testPrecisionStorage(const fs::path& root, const fs::path& original)
 {
     const auto compact = observation_io::read(original);
     require(compact.flux[Lhc].compact() && compact.flux[Rhc].compact() &&
             !compact.flux[StokesI].compact() && !compact.flux[StokesV].compact(),
             "Native E storage policy failed");
+    for (auto pol : {StokesI, StokesV})
+        require(compact.flux[pol].isDerived() && compact.flux[pol].storageBytes() == 0,
+                "FITS decode retained an eager Stokes array");
+    checkExactStokes(compact);
     require(compact.flux[Lhc].storageBytes() == 2048 * sizeof(float),
             "Native E samples are not compact");
     auto shifted = compact;
-    shifted.flux[Lhc].writable()[100] += 1e-12;
+    shifted.flux[Lhc].edit([](auto& row) { row[100] += 1e-12; });
     require(!shifted.flux[Lhc].compact() && shifted.flux[Lhc][100] != compact.flux[Lhc][100],
             "Edit did not promote precision");
     const auto wide = root / "wide-precision.fits";
@@ -281,6 +391,7 @@ void testPrecisionStorage(const fs::path& root, const fs::path& original)
     const auto precise = observation_io::read(wide);
     require(!precise.flux[Lhc].compact() && precise.flux[Lhc][1947] == samples[100],
             "Native Float64 lost precision");
+    checkExactStokes(precise);
     const auto scaled = root / "scaled-precision.fits";
     fs::copy_file(original, scaled);
     status = 0;
@@ -295,11 +406,114 @@ void testPrecisionStorage(const fs::path& root, const fs::path& original)
     const auto physical = observation_io::read(scaled);
     require(!physical.flux[Lhc].compact() && physical.flux[Lhc][100] == compact.flux[Lhc][100]*scale,
             "Scaled E physical values lost precision");
+    checkExactStokes(physical);
     spectral_container data;
     data.load({original.u8string(), wide.u8string(), scaled.u8string()});
     require(&data.observation(0).channels.values() == &data.observation(1).channels.values() &&
             &data.observation(0).velocityKmPerSecond.values() == &data.observation(1).velocityKmPerSecond.values(),
             "Exact grids are not shared");
+}
+
+void testAdaptiveStorage(const fs::path& root, const fs::path& input)
+{
+    constexpr auto GiB = std::uint64_t{1} << 30;
+    using P = StoragePreference;
+    using S = ExactStorage;
+    StorageEstimate tiny;
+    auto layout = observation_io::inspectLayout(input);
+    require(layout && layout->channels == 2048 && layout->circularBytesPerChannel == 8,
+            "Native E column estimate");
+    auto wide = observation_io::inspectLayout(root / "wide-precision.fits");
+    require(wide && wide->channels == 2048 && wide->circularBytesPerChannel == 12,
+            "Native mixed E/D column estimate");
+    tiny.add(*layout);
+    tiny.add(*wide);
+    tiny.add({2048, 0, true});
+    require(tiny.circular == 2048 * 20 && tiny.fullStokes == 2048 * 32 &&
+            tiny.independent == 2048 * 32 && tiny.axesUpperBound == 3 * 2048 * 16,
+            "Mixed precision estimate arithmetic");
+
+    const MemoryInformation roomy{32 * GiB, 18 * GiB, {}, {}, {}, false};
+    const MemoryInformation small{8 * GiB, 7 * GiB, {}, {}, {}, false};
+    const auto fullDecision = chooseStorage(P::Automatic, roomy, tiny, 0);
+    require(fullDecision.effective == S::Full && fullDecision.availableBudget.has_value(),
+            "Automatic should use full for a small dataset with headroom");
+    require(chooseStorage(P::Automatic, small, tiny, 0).effective == S::Lazy &&
+            chooseStorage(P::Automatic, {}, tiny, 0).effective == S::Lazy &&
+            chooseStorage(P::ExactLazy, roomy, tiny, 0).effective == S::Lazy &&
+            chooseStorage(P::ExactFull, {}, tiny, 0).effective == S::Full,
+            "Low/unknown-memory resolution or explicit priority");
+    auto restricted = roomy;
+    restricted.physicalLimit = 12 * GiB;
+    restricted.limitHeadroom = GiB / 4;
+    require(chooseStorage(P::Automatic, restricted, tiny, 0).effective == S::Lazy &&
+            chooseStorage(P::ExactFull, restricted, tiny, 0).warnFull &&
+            chooseStorage(P::Automatic, roomy, tiny, 30 * GiB).effective == S::Lazy,
+            "Restricted or staged memory budget");
+    auto incomplete = tiny;
+    incomplete.complete = false;
+    require(chooseStorage(P::Automatic, roomy, incomplete, 0).effective == S::Lazy,
+            "Incomplete preflight should leave Auto lazy");
+    const auto native = systemMemoryInformation();
+#if defined(__linux__)
+    require(native.total && native.available && *native.available <= *native.total,
+            "Linux physical memory provider did not return usable bytes");
+#endif
+
+    spectral_container eager, lazy;
+    eager.setMemoryProvider([&] { return roomy; });
+    lazy.setStoragePreference(P::ExactLazy);
+    const std::vector<std::string> paths{input.u8string()};
+    eager.load(paths);
+    lazy.load(paths);
+    require(eager.storageDecision()->effective == S::Full && lazy.storageDecision()->effective == S::Lazy &&
+            !eager.observation(0).flux[StokesI].isDerived() && lazy.observation(0).flux[StokesI].isDerived(),
+            "Resolved mode was not applied to FITS");
+    const auto compare = [&] {
+        for (std::size_t p = 0; p < polarizationCount; ++p) {
+            require(sameSample(eager.observation(0).rms[p], lazy.observation(0).rms[p]), "Noise mode parity");
+            for (std::size_t c = 0; c < eager.commonChannelCount(); ++c)
+                require(sameSample(eager.observation(0).flux[p][c], lazy.observation(0).flux[p][c]), "Exact Full/Lazy sample parity");
+        }
+    };
+    compare();
+    require(eager.storagePayload().fullStokes == 2048 * 16 && lazy.storagePayload().fullStokes == 0,
+            "Actual Stokes ownership");
+    for (auto* data : {&eager, &lazy}) {
+        data->setNoiseConfiguration(data->rmsWindows(), NoiseEstimator::LegacyRms);
+        data->rotate(1, 1, true, true, false, false, false);
+        data->rotate(1, 2, true, false, false, true, false);
+        require(data->storagePayload().overrides == 2048 * 8, "Edited I payload accounting");
+    }
+    require(eager.storagePayload().snapshots == 0 && lazy.storagePayload().snapshots == 2048 * 4,
+            "Frozen compact circular snapshot accounting");
+    compare();
+    for (auto* data : {&eager, &lazy}) data->recalculateIfromPols();
+    compare();
+    require(!eager.observation(0).flux[StokesV].isDerived() && lazy.observation(0).flux[StokesV].isDerived(),
+            "Rederivation lost the dataset representation");
+
+    eager.setLoadConfiguration({1, 1});
+    eager.setStoragePreference(P::ExactFull);
+    const auto revision = eager.dataRevision();
+    const auto cohort = std::vector<std::string>(4, input.u8string());
+    expectError([&] {
+        eager.load(cohort, [](std::size_t done, std::size_t) { if (done == 1) throw std::bad_alloc(); });
+    }, "Exact Full could not allocate");
+    require(eager.size() == 1 && eager.hasEdits() && eager.dataRevision() == revision &&
+            eager.storageDecision()->effective == S::Full, "Explicit failure changed the active dataset");
+
+    eager.setStoragePreference(P::Automatic);
+    std::vector<std::size_t> progress;
+    eager.load(cohort, [&](std::size_t done, std::size_t) {
+        progress.push_back(done);
+        if (done == 1) throw std::bad_alloc();
+    });
+    require(progress == std::vector<std::size_t>{0,1,2,3,4} &&
+            eager.storageDecision()->requested == P::Automatic && eager.storageDecision()->effective == S::Lazy &&
+            eager.storageDecision()->active > 0 && eager.size() == 4 && !eager.hasEdits(),
+            "Automatic retry did not publish the lazy dataset with monotone progress");
+    std::cout << "Adaptive exact storage, ownership, platform memory and allocation recovery passed.\n";
 }
 
 void testSnapshotExports(const fs::path& root, const fs::path& original)
@@ -518,6 +732,9 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
             original.dateTime[5] == 29.25 && original.flux[StokesV][24] == 2. &&
             original.flux[StokesI][23] == 0. && original.flux[Rhc][2023] == 5.999,
             "AVR metadata, polarization offsets or units are incorrect");
+    require(!original.flux[StokesI].isDerived() && !original.flux[StokesV].isDerived() &&
+            original.flux[StokesI][24] != (original.flux[Lhc][24] + original.flux[Rhc][24]) / 2.,
+            "AVR Stokes were reconstructed instead of read independently");
     avrData.rotate(1, 1, true, true, false, false, false);
     require(avrData.observation(0).flux[StokesI][24] == 1.001 &&
             avrData.observation(0).flux[StokesV][24] == 2., "AVR Stokes I edit changed another polarization");
@@ -599,6 +816,8 @@ void testCalibration(const fs::path& root)
             calibrated.flux[StokesI][24] == (calibrated.flux[Lhc][24] + calibrated.flux[Rhc][24]) / 2. &&
             calibrated.flux[StokesV][24] == (calibrated.flux[Rhc][24] - calibrated.flux[Lhc][24]) / 2.,
             "Calibration interpolation, endpoint or polarization conversion is wrong");
+    require(!calibrated.flux[StokesI].isDerived() && !calibrated.flux[StokesV].isDerived(),
+            "Calibrated AVR rows are independently owned");
     require(calibrated.dirty() && calibrated.rms[StokesV] ==
             spectral_analysis::rms(calibrated.flux[StokesV], data.rmsWindows(), data.noiseEstimator()) &&
             calibrated.normalization[StokesI] == calibrated.flux[StokesI][99],
@@ -1048,6 +1267,8 @@ int main(int argc, char** argv)
         fs::copy_file(fixtures / lateFixture, late);
         testUnits(output, early);
         testPrecisionStorage(output, early);
+        testDerivedRows(early);
+        testAdaptiveStorage(output, early);
         testSnapshotExports(output, early);
         testLoading(output, early, late);
         testGrids(output, early, late);

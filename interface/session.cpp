@@ -314,7 +314,8 @@ void Session::validate() const
 }
 
 void Session::load(spectral_container& data, const spectral_container::ProgressCallback& progress,
-                   const spectral_container::CancelCallback& cancelled)
+                   const spectral_container::CancelCallback& cancelled,
+                   const spectral_container::StorageNotice& storageNotice)
 {
     validate();
     const auto cwd = fs::u8path(workingDirectory.toStdString());
@@ -344,9 +345,10 @@ void Session::load(spectral_container& data, const spectral_container::ProgressC
             ? InputType::List : InputType::Files;
     }
 
+    if (options.storageMode) data.setStoragePreference(*options.storageMode);
     data.load(paths, cwd, options.flaggedFile,
               type == InputType::List ? SelectionKind::List : SelectionKind::Files, progress, cancelled,
-              options.noiseEstimator, noiseWindows);
+              options.noiseEstimator, noiseWindows, storageNotice);
     noiseWindows = data.customRmsWindows();
     QStringList resolved;
     for (const auto& path : data.resolvedInputs())

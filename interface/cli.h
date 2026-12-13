@@ -2,6 +2,7 @@
 #define RT4SVPP_CLI_H
 
 #include "../data/noise.h"
+#include "../data/storage_policy.h"
 
 #include <string>
 #include <utility>
@@ -15,6 +16,7 @@ struct CliOptions {
     std::vector<std::string> inputFiles;
     std::string flaggedFile = "flagged_obs.dat";
     NoiseEstimator noiseEstimator = NoiseEstimator::Pooled;
+    std::optional<StoragePreference> storageMode;
 
     std::vector<Range> aovOperations;
     std::vector<Range> aotOperations;

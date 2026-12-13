@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QtGui>
 #include <fstream>
+#include <atomic>
 #include <vector>
 #include <stdlib.h>
 #include "data/spectral_container.h"
@@ -293,7 +294,7 @@ private:
         const std::function<void(
             const spectral_container::ProgressCallback&,
             const spectral_container::CancelCallback&
-        )>& loader
+        )>& loader, const std::atomic<bool>& warnFull, bool* retryLazy = nullptr
     );
     
 public slots:

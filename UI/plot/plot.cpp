@@ -83,11 +83,29 @@ const PaletteTable& paletteTable(Palette palette) {
         }return result;
     }();return tables.at(static_cast<unsigned>(palette));
 }
+namespace {
+struct ColorClassifier
+{
+    Range range;
+    bool log;
+    double factor;
+
+    ColorClassifier(Range colorRange, bool logScale)
+        : range(colorRange), log(logScale),
+          factor(log ? 349. / std::log(range.upper / range.lower) : 349. / range.span()) {}
+
+    int operator()(double value) const
+    {
+        if (!std::isfinite(value)) return -1;
+        if (log) value = std::clamp(value, range.lower, range.upper);
+        const double index = log ? std::log(value / range.lower) * factor
+                                 : (value - range.lower) * factor;
+        return !(index > 0) ? 0 : index >= 349 ? 349 : int(index);
+    }
+};
+}
 int colorIndex(double v,Range r,bool log){
-    if(!std::isfinite(v))return -1;
-    if(log)v=std::clamp(v,r.lower,r.upper);
-    const double index=log?std::log(v/r.lower)*(349./std::log(r.upper/r.lower)):(v-r.lower)*(349./r.span());
-    return !(index>0)?0:index>=349?349:int(index);
+    return ColorClassifier(r,log)(v);
 }
 bool ResourceKey::operator==(const ResourceKey&k)const{return owner==k.owner&&generation==k.generation&&revision==k.revision&&index==k.index&&chunk==k.chunk&&pol==k.pol&&kind==k.kind;}
 std::size_t KeyHash::operator()(const ResourceKey&k)const{
@@ -160,11 +178,38 @@ QImage softwareMap(const Scene&s,const Viewport&v,Range color,std::size_t scratc
         columns[x]={&o,it==mappings.end()?nullptr:&it->second,divisor};
     }
     if(geometryMs)*geometryMs+=geometry.nsecsElapsed()/1e6;
-    for(int y=0;y<size.height();++y){auto*row=reinterpret_cast<QRgb*>(image.scanLine(y));
-        const Observation* previous=nullptr;QRgb colorValue=0;
-        for(int x=0;x<size.width();++x){const auto&col=columns[x];if(col.observation!=previous){previous=col.observation;colorValue=0;if(previous){int ch=col.mapping?(*col.mapping)[y]:VelocityGrid(previous->velocityKmPerSecond).nearest(velocities[y]);if(ch>=0){double value=previous->flux[s.pol][ch]/col.divisor;int idx=colorIndex(value,color,s.logColor);if(idx>=0)colorValue=lut[idx];}}}row[x]=colorValue;}
-    }return image;
+    const ColorClassifier classify(color, s.logColor);
+    const auto stride = image.bytesPerLine() / sizeof(QRgb);
+    auto* pixels = reinterpret_cast<QRgb*>(image.bits());
+    // Resolve the native representation once per column within a short band.
+    // The band also keeps destination writes local across neighboring epochs.
+    constexpr int bandHeight = 32;
+    for (int firstY = 0; firstY < size.height(); firstY += bandHeight) {
+        const int endY = std::min(firstY + bandHeight, size.height());
+        for (int x = 0; x < size.width();) {
+            const auto& column = columns[x];
+            int endX = x + 1;
+            while (endX < size.width() && columns[endX].observation == column.observation)
+                ++endX;
+            if (const auto* record = column.observation) {
+                const VelocityGrid grid(record->velocityKmPerSecond);
+                record->flux[s.pol].visit([&](const auto& values) {
+                    for (int y = firstY; y < endY; ++y) {
+                        const int channel = column.mapping ? (*column.mapping)[y] : grid.nearest(velocities[y]);
+                        if (channel < 0) continue;
+                        const double value = values[channel] / column.divisor;
+                        const int index = classify(value);
+                        if (index >= 0)
+                            std::fill_n(pixels + y * stride + x, endX - x, lut[index]);
+                    }
+                });
+            }
+            x = endX;
+        }
+    }
+    return image;
 }
+
 AxisLayout prepareAxes(const Scene&s,const Viewport&v,const QFont&font){
     AxisLayout a;if(!s.axes&&!s.grid)return a;auto r=v.logicalPlot();QFontMetrics metrics(font);
     a.x=ticks(s.camera.x);int longest=60;for(auto t:a.x)longest=std::max(longest,metrics.horizontalAdvance(t.label)+12);

@@ -419,10 +419,35 @@ struct ResourceManager::Impl {
             encoding.origin=o.velocityKmPerSecond[first];encoding.span=o.velocityKmPerSecond[first+n-1]-encoding.origin;if(encoding.span==0)encoding.span=1;if(!std::isfinite(encoding.span))throw Unavailable("Axis span requires exact software");
             for(std::size_t i=0;i<n;++i){double x=(o.velocityKmPerSecond[first+i]-encoding.origin)/encoding.span;values[i]=float(x);encoding.error=std::max(encoding.error,std::abs(x-double(values[i])));}
         } else {
-            o.flux[pol].visit([&](const auto&row){for(std::size_t i=0;i<n;++i){double x=row[first+i];if(!std::isfinite(x)){values[i]=std::numeric_limits<float>::quiet_NaN();continue;}
-                if(!usableFloat(x))encoding.valid=false;
-                values[i]=float(x);encoding.maxAbs=std::max(encoding.maxAbs,std::abs(x));if(x!=0)encoding.minAbs=std::min(encoding.minAbs,std::abs(x));
-                encoding.error=std::max(encoding.error,std::abs(x-double(values[i])));}});
+            const auto encode = [&](std::size_t sample, double value) {
+                if (!std::isfinite(value)) {
+                    values[sample] = std::numeric_limits<float>::quiet_NaN();
+                    return;
+                }
+                if (!usableFloat(value)) encoding.valid = false;
+                values[sample] = float(value);
+                encoding.maxAbs = std::max(encoding.maxAbs, std::abs(value));
+                if (value != 0) encoding.minAbs = std::min(encoding.minAbs, std::abs(value));
+                encoding.error = std::max(encoding.error, std::abs(value - double(values[sample])));
+            };
+            const auto& row = o.flux[pol];
+            if (row.isDerived()) {
+                // Vectorizable Float64 fill ahead of the existing display
+                // encoding. The scratch lives only for this upload.
+                std::array<double, 256> samples;
+                for (std::size_t offset = 0; offset < n;) {
+                    const auto count = std::min(samples.size(), n - offset);
+                    row.copyTo(first + offset, count, samples.data());
+                    for (std::size_t i = 0; i < count; ++i)
+                        encode(offset + i, samples[i]);
+                    offset += count;
+                }
+            } else {
+                row.visit([&](const auto& samples) {
+                    for (std::size_t i = 0; i < n; ++i)
+                        encode(i, samples[first + i]);
+                });
+            }
             if(!encoding.valid)throw Unavailable("Sample precision requires exact software");
         }
         auto [tex,index]=slot(gl,g);

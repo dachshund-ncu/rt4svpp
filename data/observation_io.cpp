@@ -35,7 +35,7 @@ constexpr int avrSamplesPerRow = 8;
 
 enum class InputKind { Fits, Avr, Text };
 
-InputKind classify(const fs::path& path)
+InputKind classify(const fs::path& path, bool* compressed = nullptr)
 {
     if (!fs::is_regular_file(path))
         throw std::runtime_error("Cannot open input file: " + path.u8string());
@@ -46,9 +46,10 @@ InputKind classify(const fs::path& path)
     std::array<char, 2880> prefix{};
     input.read(prefix.data(), prefix.size());
     const std::string bytes(prefix.data(), static_cast<std::size_t>(input.gcount()));
-    if (bytes.compare(0, 9, "SIMPLE  =") == 0 ||
-        (bytes.size() >= 2 && static_cast<unsigned char>(bytes[0]) == 0x1f &&
-         static_cast<unsigned char>(bytes[1]) == 0x8b))
+    const bool gzip = bytes.size() >= 2 && static_cast<unsigned char>(bytes[0]) == 0x1f &&
+                      static_cast<unsigned char>(bytes[1]) == 0x8b;
+    if (compressed) *compressed = gzip;
+    if (bytes.compare(0, 9, "SIMPLE  =") == 0 || gzip)
         return InputKind::Fits;
     if (const auto start = bytes.find_first_not_of(" \t\r\n");
         start != std::string::npos && bytes.compare(start, 3, "???") == 0 &&
@@ -344,8 +345,7 @@ void readAvr(Observation& observation)
     add("FRQ_END", observation.restFrequencyMHz + observation.bandwidthMHz / 2.);
 
     for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-        auto& flux = observation.flux[pol].writable();
-        flux.resize(avrChannelCount, 0.);
+        std::vector<double> flux(avrChannelCount, 0.);
         std::size_t channel = maskedEdgeChannels;
         for (int row = 0; row < avrRowsPerPolarization; ++row) {
             auto input = numberStream(lines[avrOffsets[pol] + row]);
@@ -360,6 +360,7 @@ void readAvr(Observation& observation)
             if (!input.eof())
                 throw std::runtime_error("Extra data in AVR sample row");
         }
+        observation.flux[pol] = SampleRow(std::move(flux));
     }
 
 }
@@ -369,6 +370,7 @@ void readAvr(Observation& observation)
 void checkFits(int status)
 {
     if (!status) return;
+    if (status == MEMORY_ALLOCATION) throw std::bad_alloc();
     char message[FLEN_STATUS]{};
     fits_get_errstatus(status, message);
     fits_clear_errmsg();
@@ -667,9 +669,9 @@ void readFits(Observation& observation)
             decode(flux, TFLOAT);
             observation.flux[pol] = SampleRow(std::move(flux));
         } else {
-            auto& flux = observation.flux[pol].writable();
-            flux.resize(count);
+            std::vector<double> flux(count);
             decode(flux, TDOUBLE);
+            observation.flux[pol] = SampleRow(std::move(flux));
             if (typeCode == TFLOAT)
                 observation.flux[pol].compactIfExact();
         }
@@ -878,10 +880,57 @@ std::vector<fs::path> resolveInputs(const std::vector<fs::path>& selection, Sele
     return paths;
 }
 
-Observation read(const std::filesystem::path& path)
+std::optional<SpectralLayout> inspectLayout(const std::filesystem::path& path)
+{
+    try {
+        bool compressed = false;
+        const auto kind = classify(path, &compressed);
+        if (kind == InputKind::Avr)
+            return SpectralLayout{avrChannelCount, 0, true};
+        // Opening a gzip FITS can decompress the payload. Leave this case
+        // to the real loader and mark the preflight estimate incomplete.
+        if (kind != InputKind::Fits || compressed) return {};
+        fitsfile* handle = nullptr;
+        int status = 0;
+        fits_open_diskfile(&handle, path.u8string().c_str(), READONLY, &status);
+        const auto close = [](fitsfile* file) {
+            int ignored = 0;
+            fits_close_file(file, &ignored);
+        };
+        const std::unique_ptr<fitsfile, decltype(close)> opened(handle, close);
+        checkFits(status);
+        int hdu = 0;
+        long count = 0;
+        fits_movabs_hdu(handle, 2, &hdu, &status);
+        fits_get_num_rows(handle, &count, &status);
+        checkFits(status);
+        if (hdu != BINARY_TBL || count <= 2 * static_cast<long>(maskedEdgeChannels) ||
+            count > std::numeric_limits<int>::max()) return {};
+        unsigned circularBytes = 0;
+        for (auto name : {std::string("Pol 1"), std::string("Pol 2")}) {
+            int column = 0, type = 0;
+            long repeat = 0, width = 0;
+            fits_get_colnum(handle, CASESEN, name.data(), &column, &status);
+            fits_get_coltype(handle, column, &type, &repeat, &width, &status);
+            checkFits(status);
+            if (repeat != 1 || type < 0) return {};
+            const bool nativeFloat = type == TFLOAT &&
+                fitsColumnScaling(handle, "TSCAL" + std::to_string(column), 1.) == 1. &&
+                fitsColumnScaling(handle, "TZERO" + std::to_string(column), 0.) == 0.;
+            circularBytes += nativeFloat ? sizeof(float) : sizeof(double);
+        }
+        return SpectralLayout{static_cast<std::uint64_t>(count), circularBytes, false};
+    } catch (const std::runtime_error&) {
+        // The real load remains responsible for the original diagnostic.
+        return {};
+    }
+}
+
+Observation read(const std::filesystem::path& path, ExactStorage mode)
 {
     try {
         Observation observation;
+        observation.stokesStorage = mode;
         observation.absolutePath = path.u8string();
         observation.filename = path.filename().u8string();
         observation.fileTime = fs::last_write_time(path);
@@ -895,6 +944,8 @@ Observation read(const std::filesystem::path& path)
         if (observation.fileTime != fs::last_write_time(path) || observation.fileSize != fs::file_size(path))
             throw std::runtime_error("Observation changed while it was being read");
         return observation;
+    } catch (const std::bad_alloc&) {
+        throw;
     } catch (const std::exception& error) {
         throw std::runtime_error(path.u8string() + ": " + error.what());
     }
@@ -927,7 +978,7 @@ bool write(Observation& observation)
         } else {
             writeAvr(path, copy, observation);
         }
-        auto saved = read(copy);
+        auto saved = read(copy, observation.stokesStorage);
         verifyWrite(observation, saved);
         fs::permissions(copy, permissions);
         checkRevision(path, observation);

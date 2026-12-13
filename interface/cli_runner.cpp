@@ -1,5 +1,6 @@
 
 #include "cli_runner.h"
+#include "storage_settings.h"
 #include "data/spectral_container.h"
 
 #include <cstddef>
@@ -183,7 +184,12 @@ int CliRunner::run(Session session) const
 {
     try {
         spectral_container data;
-        session.load(data);
+        data.setStoragePreference(configuredSpectralStorage());
+        session.load(data, {}, {}, [](const StorageDecision& decision) {
+            if (decision.warnFull) std::cerr << "Spectral storage warning: " << decision.reason << '\n';
+        });
+        const auto& decision = *data.storageDecision();
+        std::cerr << "Spectral storage: " << storageId(decision.effective) << " (" << decision.reason << ")\n";
         std::cout << "Loaded " << data.size() << " epochs and "
                   << data.commonChannelCount() << " channels.\n";
 

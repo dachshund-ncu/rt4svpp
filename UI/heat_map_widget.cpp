@@ -931,10 +931,11 @@ void heat_map_widget::fitLinkedPreviews(bool force)
         auto end = data->findEnd(range.upper, true);
         double low = std::numeric_limits<double>::infinity(), high = -low;
         for (auto it = begin; it != end; ++it) {
-            if (!std::isfinite(it->value)) continue;
+            const double value = (*it).value;
+            if (!std::isfinite(value)) continue;
             const double error = errorAt(it - data->constBegin());
-            low = std::min(low, it->value - error);
-            high = std::max(high, it->value + error);
+            low = std::min(low, value - error);
+            high = std::max(high, value + error);
         }
         if (std::isfinite(low) && std::isfinite(high)) {
             const double padding = high > low ? 0.05 * (high-low) : std::max(std::abs(low)*0.05, 1e-6);

@@ -115,6 +115,18 @@ CliOptions CliParser::parse(int argc, char* argv[]) const {
                 );
             }
 
+        } else if (arg == "--storage-mode") {
+            if (i + 1 >= argc || argv[i + 1] == nullptr)
+                throw std::invalid_argument("--storage-mode requires auto, exact-lazy or exact-full");
+            const std::string mode(argv[++i]);
+            StoragePreference preference;
+            if (mode == "auto") preference = StoragePreference::Automatic;
+            else if (mode == "exact-lazy") preference = StoragePreference::ExactLazy;
+            else if (mode == "exact-full") preference = StoragePreference::ExactFull;
+            else throw std::invalid_argument("Unsupported --storage-mode: " + mode + " (expected auto, exact-lazy or exact-full)");
+            if (options.storageMode && *options.storageMode != preference)
+                throw std::invalid_argument("Conflicting repeated --storage-mode options");
+            options.storageMode = preference;
         } else if (arg == "--noise-estimator") {
             if (i + 1 >= argc || argv[i + 1] == nullptr)
                 throw std::invalid_argument("--noise-estimator requires pooled or legacy");
@@ -247,6 +259,7 @@ void CliParser::printHelp(const std::string& programName) {
         << "  --delimiter comma|semicolon  CSV separator (default: comma; CSV only)\n"
         << "  --include-isotime       Include observation ISO timestamps where applicable\n"
         << "  --noise-estimator MODE   pooled (default) or legacy\n"
+        << "  --storage-mode MODE      auto, exact-lazy or exact-full\n"
         << "  --include-velocity-info  Include native velocity/channel provenance where applicable\n"
         << "  -v, --version           Show the application version\n"
         << "  -h, --help              Show this help\n\n"

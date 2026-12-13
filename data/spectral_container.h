@@ -18,6 +18,13 @@ public:
     using ProgressCallback = std::function<void(std::size_t current, std::size_t total)>;
     // Callbacks run only on the coordinating loader thread.
     using CancelCallback = std::function<bool()>;
+    using StorageNotice = std::function<void(const StorageDecision&)>;
+    void setStoragePreference(StoragePreference preference) { storagePreference_ = preference; }
+    void setMemoryProvider(std::function<MemoryInformation()> provider) { memoryProvider_ = std::move(provider); }
+    void setReplacementFootprint(std::uint64_t bytes) { replacementFootprint_ = bytes; }
+    const std::optional<StorageDecision>& storageDecision() const { return storageDecision_; }
+    StoragePayload storagePayload() const;
+
     struct LoadConfiguration {
         std::size_t workers = 0;   // zero: measured automatic policy
         std::size_t batchSize = 0; // zero: automatic
@@ -111,7 +118,8 @@ public:
     void load(const std::vector<std::string>& inputs, const std::filesystem::path& workingDirectory,
               const std::string& flaggedFilename, observation_io::SelectionKind kind,
               ProgressCallback progress = {}, CancelCallback cancelled = {},
-              std::optional<NoiseEstimator> estimator = {}, std::optional<RmsWindows> windows = {});
+              std::optional<NoiseEstimator> estimator = {}, std::optional<RmsWindows> windows = {},
+              const StorageNotice& storageNotice = {});
     void reload(ProgressCallback progress = {}, CancelCallback cancelled = {});
     const std::vector<std::filesystem::path>& resolvedInputs() const { return resolvedInputs_; }
     spectral_container emptyWithCurrentSettings(bool keepRmsWindows) const;
@@ -235,7 +243,8 @@ private:
     void loadSelection(std::vector<std::filesystem::path> selection, std::string exportDirectory,
                        std::string flaggedFilename, observation_io::SelectionKind kind,
                        const ProgressCallback& progress, const CancelCallback& cancelled,
-                       NoiseEstimator estimator, const std::optional<RmsWindows>& windows);
+                       NoiseEstimator estimator, const std::optional<RmsWindows>& windows,
+                       const StorageNotice& storageNotice);
     void refreshDerived(Observation& observation) const;
     std::string exportPath(const std::string& suffix) const;
 
@@ -275,6 +284,10 @@ private:
     };
     mutable IntegrationCache integration_;
     void invalidateIntegration(bool flux,bool rms,bool replacement=false,std::optional<std::size_t> epoch={});
+    StoragePreference storagePreference_ = StoragePreference::Automatic;
+    std::function<MemoryInformation()> memoryProvider_;
+    std::uint64_t replacementFootprint_ = 0;
+    std::optional<StorageDecision> storageDecision_;
     LoadConfiguration loadConfiguration_;
     LoadMetrics lastLoadMetrics_;
     std::vector<Observation> observations_;

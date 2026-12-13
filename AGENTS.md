@@ -14,7 +14,8 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 | `body.{h,cpp}` | `QMainWindow` controller. Builds menus and the central layout, manages view switching and theming, stages asynchronous loads and reloads on one orchestration QThread (bounded decoder workers where CFITSIO is reentrant), publishes on the GUI thread, and calls processing methods from slots. `QSettings` under `NCU` / `RT4SV++` stores geometry, dark mode, export format, CSV delimiter, optional ISO timestamps and `Export/includeVelocityInfo` (default false), `Export/automaticDestination` (default false), and the dynamic spectrum preferences `DynamicSpectrum/logScale` and `DynamicSpectrum/colorGradient`. |
 | `data/spectral_container.{h,cpp}`, `data/observation.{h,cpp}` | Qt-independent dataset and observation records. The dataset owns its records, coordinates bounded deterministic batch decoding with runtime fallback, validates and publishes loads, provides const access, and coordinates processing for both entry points. Observation properties are formatted on demand from typed declarations in the selected record. |
 | `data/velocity_grid.h` | Non-owning ascending physical bin geometry over native monotone SharedAxis, nearest covered native sample and inclusive center intervals. |
-| `data/spectral_storage.h` | Lossless Float32 native circular rows where safe, double authoritative access and promoted edits; shared immutable exact double coordinate arrays. |
+| `data/spectral_storage.h` | Lossless native circular rows, exact lazy or stored Float64 Stokes rows, independent overrides, and shared immutable double coordinate arrays. |
+| `data/storage_policy.*`, `data/system_memory.cpp`, `interface/storage_settings.h` | Qt-independent pre-load sizing and exact mode resolution, native memory probes, and the shared QSettings preference used by Desktop and CLI. |
 | `data/observation_io.*`, `data/observation_flags.*` | Local input classification, list resolution, per-record direct CFITSIO/AVR decoding, runtime reentrancy check, staged format-specific write-back, and flag-list I/O. Already decoded observations can also initialize a dataset directly. |
 | `data/time_series_analysis.*` | Qt-independent exact-MJD-deduplicated time-series preparation, weighted floating-mean GLS, spectral windows, Baluev FAP, phase/model and reproducible exports. |
 | `data/spectral_analysis.*` | Channel and grid validation, Stokes conversion, RMS, integration, averaging, peak extraction, and VI/FI/reduced χ². Computations work on const observation records or rows. |
@@ -2235,3 +2236,35 @@ immutable snapshots and retain their captured estimator and windows. Version
 
 The E.4.1 scan-stage correction applies to SALSA and SSDDR reduction. RT4SV++
 analyzes reduced products and keeps pooled noise as its default.
+
+### Es ist gut E.5
+
+The [E.5 report](docs/es-ist-gut-e5-report.md) records the exact lazy Stokes
+implementation, lifecycle audit, paired scientific verification and measured
+memory and performance gates. The FITS loader retains its native circular
+precision and derives I and V in Float64 from an owned circular snapshot.
+Use `SampleRow::visit` for native traversals and `copyTo` for bounded contiguous
+reads. Independent AVR samples and explicit FITS Stokes edits own their
+values. Follow the existing FITS edit state when deciding whether to
+rederive. A derived peer can retain earlier circular values until explicit
+rederivation. Keep the existing dataset, row and display invalidation rules.
+The pooled and historical RMS modes continue to compute independent errors
+for all four polarizations.
+
+### Es ist gut E.5.1
+
+FITS staging resolves Exact Lazy or Exact Full once per load. Both use the
+same `SampleRow` scientific reader, arithmetic, mutation and invalidation
+contracts. Full owns two Float64 Stokes rows. Lazy owns derived views and
+uses bounded scratch, including an 8 KiB pooled-noise buffer for the common
+two-window case. The persisted `Performance/spectralStorageMode` preference
+applies on the next load or reload. The invocation-only CLI override is
+`--storage-mode auto|exact-lazy|exact-full`. Automatic considers native
+memory headroom and active plus staged ownership. Its single Lazy retry on
+Full allocation failure happens after staged memory has unwound. Explicit
+Full reports the failure and offers a separate Lazy retry in the GUI.
+Keep production storage scientifically exact. The developer-only compact
+evaluation has separate reference outputs and requires maintainer approval
+before any production use.
+[Implementation and verification](docs/es-ist-gut-e5-1-report.md) ·
+[Float32 evaluation](docs/es-ist-gut-e5-1-float32-evaluation.md).

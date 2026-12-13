@@ -1,5 +1,6 @@
 ﻿#include "UI/export_destination.h"
 #include "UI/rendering_diagnostics.h"
+#include "interface/storage_settings.h"
 #include "body.h"
 #include "UI/update_notifications.h"
 #include "interface/cli_runner.h"
@@ -566,7 +567,7 @@ void body::makeActions()
     dynspecWidget->setColorGradient(static_cast<rt4plot::Palette>(selectedColor->data().toInt()));
     auto* exportSettingsAction = advancedM->addAction(tr("Export settings…"));
     connect(exportSettingsAction, &QAction::triggered, this, &body::showExportSettings);
-    renderingControls=new RenderingControls(*this,*advancedM,plotResources);
+    renderingControls=new RenderingControls(*this,*advancedM,plotResources,dataTable);
     advancedM->addSeparator();
     advancedM->addAction(setRmsChannelsA);
     advancedM->addSeparator();
@@ -2287,7 +2288,8 @@ void body::popupMessage(std::string message_type, std::string message_text)
 
 bool body::runLoading(
     const std::function<void(const spectral_container::ProgressCallback&,
-                             const spectral_container::CancelCallback&)>& loader)
+                             const spectral_container::CancelCallback&)>& loader,
+    const std::atomic<bool>& warnFull, bool* retryLazy)
 {
     // The main window remains alive throughout the nested GUI event loop.
     // An application-modal dialog prevents conflicting user mutations. Only
@@ -2313,7 +2315,12 @@ bool body::runLoading(
     bar->setRange(0, 0);
     auto* button = new QPushButton(tr("Cancel"), &dialog);
     button->setObjectName("cancelObservationLoading");
+    auto* storageWarning = new QLabel(tr("The estimated Exact Full load exceeds the available memory budget. You can cancel and choose Memory efficient storage."), &dialog);
+    storageWarning->setWordWrap(true);
+    storageWarning->setObjectName("storageLoadWarning");
+    storageWarning->hide();
     layout->addWidget(label);
+    layout->addWidget(storageWarning);
     layout->addWidget(bar);
     layout->addWidget(button, 0, Qt::AlignRight);
     dialog.setMinimumWidth(350);
@@ -2371,6 +2378,7 @@ bool body::runLoading(
     QTimer progressTimer;
     connect(&progressTimer, &QTimer::timeout, &dialog, [&] {
         if (cancelled.load()) return;
+        storageWarning->setVisible(warnFull.load());
         const auto maximum = total.load();
         const auto count = current.load();
         if (!maximum) return;
@@ -2395,8 +2403,12 @@ bool body::runLoading(
     if (cancelled.load()) return false;
     if (failure) {
         QString message = tr("Unknown observation loading error");
+        bool canRetryLazy = false;
         try {
             std::rethrow_exception(failure);
+        } catch (const StorageAllocationError& error) {
+            message = QString::fromUtf8(error.what());
+            canRetryLazy = retryLazy && error.attempted == ExactStorage::Full;
         } catch (const std::exception& error) {
             message = QString::fromUtf8(error.what());
         } catch (...) {}
@@ -2405,7 +2417,9 @@ bool body::runLoading(
                                 message, QMessageBox::Ok, this);
         errorDialog.setObjectName("sessionLoadError");
         errorDialog.setTextFormat(Qt::PlainText);
+        auto* retry = canRetryLazy ? errorDialog.addButton(tr("Retry with Memory efficient storage"), QMessageBox::ActionRole) : nullptr;
         errorDialog.exec();
+        if (retry && errorDialog.clickedButton() == retry) *retryLazy = true;
         return false;
     }
     return true;
@@ -2422,9 +2436,15 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     // A recorded session restores its own windows. Fresh interactive
     // sessions still inherit explicitly configured windows from the active dataset.
     auto staged = dataTable.emptyWithCurrentSettings(session.id.isEmpty() && !session.options.hasOperations());
+    staged.setStoragePreference(configuredSpectralStorage());
+    staged.setReplacementFootprint(dataTable.storagePayload().accounted());
     lightCurveWidget->cancelAnalyses();
-    if (!runLoading([&](const auto& progress, const auto& cancelled) {
-        session.load(staged, progress, cancelled);
+    std::atomic<bool> warnFull{false};
+    const auto load = [&](const auto& progress, const auto& cancelled) {
+        session.load(staged, progress, cancelled, [&](const StorageDecision& decision) {
+            warnFull.store(decision.warnFull);
+            if (decision.warnFull) std::cerr << "Spectral storage warning: " << decision.reason << '\n';
+        });
         if (session.options.hasOperations()) {
             const auto checkCancelled = [&] {
                 progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
@@ -2433,8 +2453,16 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
             CliRunner::process(staged, session.options, std::cout, checkCancelled);
         }
         progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
-    }))
-        return;
+    };
+    bool retryLazy = false;
+    if (!runLoading(load, warnFull, &retryLazy)) {
+        if (!retryLazy) return;
+        warnFull.store(false);
+        session.options.storageMode = StoragePreference::ExactLazy;
+        if (!runLoading(load, warnFull)) return;
+    }
+    // A command-line override or a one-time retry applies to this load.
+    session.options.storageMode.reset();
 
     closeOtherSections();
     hideNormalizationWindow();

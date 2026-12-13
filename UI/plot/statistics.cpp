@@ -55,12 +55,26 @@ struct RowSlice {
     double divisor,rms;
 };
 template<class F> void scan(const RowSlice&r,std::size_t lo,std::size_t hi,F&&fn){
-    r.row->visit([&](const auto& values){
-        // A division by 1 is exactly the original double value, including
-        // signed zero. Divide in double, never multiply by a reciprocal.
-        if(r.divisor==1.)for(auto c=lo;c<hi;++c)fn(double(values[c]));
-        else for(auto c=lo;c<hi;++c)fn(double(values[c])/r.divisor);
-    });
+    const auto visit = [&](const auto& values, std::size_t first, std::size_t end) {
+        // A division by 1 preserves signed zero and the exact native value.
+        if (r.divisor == 1.)
+            for (auto channel = first; channel < end; ++channel) fn(double(values[channel]));
+        else
+            for (auto channel = first; channel < end; ++channel) fn(double(values[channel]) / r.divisor);
+    };
+    if (r.row->isDerived()) {
+        // The independent Float64 fill can vectorize before the branch-heavy
+        // exact rank scan. A single native block is live per worker.
+        std::array<double, blockSize> samples;
+        for (auto first = lo; first < hi;) {
+            const auto count = std::min(samples.size(), hi - first);
+            r.row->copyTo(first, count, samples.data());
+            visit(samples, 0, count);
+            first += count;
+        }
+    } else {
+        r.row->visit([&](const auto& values) { visit(values, lo, hi); });
+    }
 }
 
 // A worker retains at most K largest values, plus a batch of at most K
@@ -163,7 +177,7 @@ ColorStats legacySelect(const std::vector<RowSlice>& rows,std::size_t k,Statisti
         while(heap.size()>s.finite/1000+1){std::pop_heap(heap.begin(),heap.end(),std::greater<double>{});heap.pop_back();}
         s.floor=static_cast<double>(2.L*rms/nr);s.percentile=heap.front();
     }
-    metrics.scratchBytes=std::max(metrics.scratchBytes,rows.capacity()*sizeof(RowSlice)+heap.capacity()*sizeof(double));
+    metrics.scratchBytes=std::max(metrics.scratchBytes,rows.capacity()*sizeof(RowSlice)+heap.capacity()*sizeof(double)+blockSize*sizeof(double));
     return s;
 }
 
@@ -227,7 +241,7 @@ std::optional<ColorStats> select(const std::vector<RowSlice>& rows,std::size_t k
         metrics.blockHits+=part.hits;metrics.blocksBuilt+=part.built;metrics.scannedCells+=part.scanned;
         retained+=part.top.values.size();storage+=part.top.values.capacity()*sizeof(double);
     }
-    const auto scratch=rows.capacity()*sizeof(RowSlice)+counts.capacity()*sizeof(std::size_t)+storage+parts.capacity()*sizeof(Partition);
+    const auto scratch=rows.capacity()*sizeof(RowSlice)+counts.capacity()*sizeof(std::size_t)+storage+parts.capacity()*sizeof(Partition)+workers*blockSize*sizeof(double);
     metrics.scratchBytes=std::max(metrics.scratchBytes,scratch+retained*sizeof(double));
     if(!s.finite)return s;
     auto rank=s.finite/1000; // zero-based rank from the top (nearest-rank 99.9%)

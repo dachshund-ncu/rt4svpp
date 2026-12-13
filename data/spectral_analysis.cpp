@@ -143,9 +143,13 @@ void validateObservation(const Observation& observation)
     if (!std::isfinite(lastEdge) || (ascending ? lastEdge<=previousEdge : lastEdge>=previousEdge))
         throw std::invalid_argument("Invalid spectral bin endpoint.");
     for (const auto& flux : observation.flux) {
-        if (flux.size() != count || !flux.visit([](const auto& row) {
-                return std::none_of(row.begin(),row.end(),[](auto value){return std::isinf(value);});
-            }))
+        if (flux.size() != count ||
+            (!flux.derivesFromCompact(observation.flux[Lhc], observation.flux[Rhc]) &&
+             flux.visit([](const auto& row) {
+                 for (std::size_t channel = 0; channel < row.size(); ++channel)
+                     if (std::isinf(row[channel])) return true;
+                 return false;
+             })))
             throw std::invalid_argument("Invalid polarization samples or incompatible observation dimensions.");
     }
     if (!finite(observation.rms) ||
@@ -162,9 +166,13 @@ void validateObservation(const Observation& observation)
 
 bool hasMissingSamples(const Observation& observation)
 {
-    return std::any_of(observation.flux.begin(),observation.flux.end(),[](const auto& samples) {
+    return std::any_of(observation.flux.begin(), observation.flux.end(), [&](const auto& samples) {
+        if (samples.derivesFromCompact(observation.flux[Lhc], observation.flux[Rhc]))
+            return false;
         return samples.visit([](const auto& row) {
-            return std::any_of(row.begin(),row.end(),[](auto value){return !std::isfinite(value);});
+            for (std::size_t channel = 0; channel < row.size(); ++channel)
+                if (!std::isfinite(row[channel])) return true;
+            return false;
         });
     });
 }
@@ -186,7 +194,7 @@ double pooledNoise(const SampleRow& samples, const ChannelRange* regions, std::s
     if (count <= regionCount)
         return unavailable;
 
-    return samples.visit([&](const auto& row) {
+    const auto calculate = [&](const auto& row, const ChannelRange* ranges) {
         const auto sumRange = [](int start, int stop, const auto& term) {
             // Fixed independent partial sums keep both passes deterministic
             // and avoid a single dependency chain on long native windows.
@@ -217,7 +225,7 @@ double pooledNoise(const SampleRow& samples, const ChannelRange* regions, std::s
         double squares = 0.;
         const auto valueAt = [&](int channel) { return static_cast<double>(row[channel]); };
         for (std::size_t i = 0; i < regionCount; ++i)
-            squares += sumSquares(regions[i][0], regions[i][1], valueAt);
+            squares += sumSquares(ranges[i][0], ranges[i][1], valueAt);
         const double divisor = std::sqrt(static_cast<double>(count - regionCount));
         if (std::isfinite(squares) && squares >= std::numeric_limits<double>::min())
             return std::sqrt(squares) / divisor;
@@ -226,7 +234,7 @@ double pooledNoise(const SampleRow& samples, const ChannelRange* regions, std::s
         // scaling factor preserves the input's representable differences.
         double result = 0.;
         for (std::size_t i = 0; i < regionCount; ++i) {
-            const auto [start, stop] = regions[i];
+            const auto [start, stop] = ranges[i];
             double magnitude = 0.;
             bool nonconstant = false;
             const double first = valueAt(start);
@@ -246,7 +254,21 @@ double pooledNoise(const SampleRow& samples, const ChannelRange* regions, std::s
             result = std::hypot(result, std::scalbn(norm, exponent));
         }
         return std::isfinite(result) ? result : unavailable;
-    });
+    };
+
+    // The usual two Desktop regions fit in bounded scratch. Evaluate each
+    // derived sample once, then run the same ordered two-pass kernel.
+    constexpr int scratchSamples = 1024;
+    if (samples.isDerived() && regionCount == 2 && count <= scratchSamples) {
+        std::array<double, scratchSamples> scratch;
+        const int firstLength = regions[0][1] - regions[0][0];
+        const int secondLength = regions[1][1] - regions[1][0];
+        samples.copyTo(regions[0][0], firstLength, scratch.data());
+        samples.copyTo(regions[1][0], secondLength, scratch.data() + firstLength);
+        const ChannelRange packed[]{{0, firstLength}, {firstLength, firstLength + secondLength}};
+        return calculate(scratch, packed);
+    }
+    return samples.visit([&](const auto& row) { return calculate(row, regions); });
 }
 
 bool hasNoiseDegreesOfFreedom(const RmsWindows& windows, NoiseEstimator estimator)
@@ -293,7 +315,10 @@ double mean(const SampleRow& flux, int first, int last)
 {
     return flux.visit([&](const auto& row) {
         if (first == last) return static_cast<double>(row[first - 1]);
-        return std::accumulate(row.begin() + first - 1, row.begin() + last, 0.0) / (last - first + 1);
+        double sum = 0.;
+        for (int channel = first - 1; channel < last; ++channel)
+            sum += row[channel];
+        return sum / (last - first + 1);
     });
 }
 
@@ -302,11 +327,16 @@ double integrate(const std::vector<double>& axis, const SampleRow& flux, int fir
     if (axis.size() != flux.size())
         throw std::invalid_argument("Spectrum and velocity axis have different channel counts.");
     validateChannels(first, last, axis.size());
-    return flux.visit([&](const auto& row){
+    if (first == last)
+        return 0.;
+    return flux.visit([&](const auto& row) {
         double result = 0.;
+        double previous = row[first - 1];
         for (int channel = first; channel < last; ++channel) {
+            const double current = row[channel];
             const double width = std::abs(axis[channel] - axis[channel - 1]);
-            result += width * (static_cast<double>(row[channel - 1]) + static_cast<double>(row[channel])) / 2.;
+            result += width * (previous + current) / 2.;
+            previous = current;
         }
         return result;
     });
@@ -329,18 +359,12 @@ double integrationNoise(const std::vector<double>& axis, double rms, int first, 
 
 void deriveStokes(Observation& observation)
 {
-    const auto count = observation.flux[Lhc].size();
-    auto& intensity = observation.flux[StokesI].writable();
-    auto& circular = observation.flux[StokesV].writable();
-    intensity.resize(count);
-    circular.resize(count);
-    for (std::size_t channel = 0; channel < count; ++channel) {
-        const double left = observation.flux[Lhc][channel];
-        const double right = observation.flux[Rhc][channel];
-        intensity[channel] = (left + right) / 2.;
-        circular[channel] = (right - left) / 2.;
-    }
+    const auto mode = observation.format == ObservationFormat::Avr ? ExactStorage::Full : observation.stokesStorage;
+    auto stokes = SampleRow::stokes(observation.flux[Lhc], observation.flux[Rhc], mode);
+    observation.flux[StokesI] = std::move(stokes[0]);
+    observation.flux[StokesV] = std::move(stokes[1]);
     observation.fitsStokesEdited = false;
+    observation.stokesOverrides = 0;
 }
 
 bool compatibleVelocityGrids(const Observation& first, const Observation& second)
@@ -369,24 +393,29 @@ TimeAverage averageOverTime(const std::vector<Observation>& observations, int fi
 {
     TimeAverage result{};
     const auto count = observations.at(first).channels.size();
-    for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-        auto& flux = result.flux[pol];
+    for (auto& flux : result.flux)
         flux.resize(count, 0.);
-        double sumSquares = 0.;
-        for (int epoch = first; epoch < last; ++epoch) {
-            const auto& observation = observations[epoch];
+    std::array<double, polarizationCount> sumSquares{};
+    for (int epoch = first; epoch < last; ++epoch) {
+        const auto& observation = observations[epoch];
+        // Consume all four rows while this epoch's native buffers are hot.
+        // Each channel and noise sum still sees epochs in the original order.
+        for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+            auto& flux = result.flux[pol];
             observation.flux[pol].visit([&](const auto& row) {
                 for (std::size_t channel = 0; channel < count; ++channel)
                     flux[channel] += static_cast<double>(row[channel]);
             });
-            sumSquares += observation.rms[pol] * observation.rms[pol];
+            sumSquares[pol] += observation.rms[pol] * observation.rms[pol];
         }
-        for (auto& sample : flux)
+    }
+    for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+        for (auto& sample : result.flux[pol])
             sample /= last - first;
         if (last - first == 1) {
             result.rms[pol] = observations[first].rms[pol];
-        } else if (std::isfinite(sumSquares)) {
-            result.rms[pol] = std::sqrt(sumSquares) / (last - first);
+        } else if (std::isfinite(sumSquares[pol])) {
+            result.rms[pol] = std::sqrt(sumSquares[pol]) / (last - first);
         } else {
             for (int epoch = first; epoch < last; ++epoch)
                 result.rms[pol] = std::hypot(result.rms[pol], observations[epoch].rms[pol] / (last - first));
@@ -429,13 +458,14 @@ PeakMean peakMean(const Observation& observation, int first, int last)
 
     // Preserve the legacy ordering of tied Stokes I samples. Other
     // polarizations and velocities use those same selected channels.
-    const auto& intensity = observation.flux[StokesI];
-    for (std::size_t left = 0; left + 1 < order.size(); ++left) {
-        for (std::size_t right = left + 1; right < order.size(); ++right) {
-            if (intensity[order[right]] < intensity[order[left]])
-                std::swap(order[left], order[right]);
+    observation.flux[StokesI].visit([&](const auto& intensity) {
+        for (std::size_t left = 0; left + 1 < order.size(); ++left) {
+            for (std::size_t right = left + 1; right < order.size(); ++right) {
+                if (intensity[order[right]] < intensity[order[left]])
+                    std::swap(order[left], order[right]);
+            }
         }
-    }
+    });
 
     PeakMean result{};
     const auto peaks = std::min<std::size_t>(3, order.size());

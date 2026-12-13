@@ -1349,6 +1349,88 @@ private slots:
         QCOMPARE(plot->graph(0)->data()->size(),0);
     }
 
+    void spectralStorageSettings()
+    {
+        const auto GiB = std::uint64_t{1} << 30;
+        body window;
+        window.resize(1150,760);
+        window.show();
+        auto* data = window.dynspecWidget->dataTable;
+        data->setMemoryProvider([GiB] {
+            return MemoryInformation{8 * GiB, 7 * GiB, {}, {}, {}, false};
+        });
+        auto* welcome = window.findChild<WelcomeWidget*>();
+        QVERIFY(welcome);
+        const auto dir = QDir(fixtures_).absolutePath();
+        auto session = definition(dir, InputType::Files, {earlyFixture.toStdString()});
+        emit welcome->sessionRequested(session);
+        QVERIFY(data->storageDecision());
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Lazy);
+        const auto generation = window.dynspecWidget->nativeView().generation();
+
+        auto* action = window.advancedM->findChild<QAction*>("spectralStorageSettings");
+        QVERIFY(action);
+        QString capture = qEnvironmentVariable("RT4SVPP_E51_SCREENSHOTS");
+        if (!capture.isEmpty()) QVERIFY(QDir().mkpath(capture));
+        for (const bool dark : {true,false}) {
+            window.set_dark_mode(dark);
+            bool edited = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto* panel = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!panel) return;
+                auto* choice = panel->findChild<QComboBox*>("spectralStoragePreference");
+                auto* effective = panel->findChild<QLabel*>("effectiveSpectralStorage");
+                if (!choice || !effective) { panel->reject(); return; }
+                choice->setCurrentIndex(2);
+                edited = effective->text().contains("Reload required");
+                if (!capture.isEmpty()) {
+                    QCoreApplication::processEvents();
+                    edited &= panel->grab().save(QDir(capture).filePath(dark ? "storage-dark.png" : "storage-light.png"));
+                }
+                panel->accept();
+            });
+            action->trigger();
+            QVERIFY(edited);
+        }
+        QCOMPARE(QSettings("NCU","RT4SV++").value("Performance/spectralStorageMode").toString(),
+                 QString("exact_full"));
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Lazy);
+        QCOMPARE(window.dynspecWidget->nativeView().generation(), generation);
+        window.reload_slot();
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Full);
+        QVERIFY(!data->observation(0).flux[StokesI].isDerived());
+
+        auto* diagnostics = window.findChild<QToolButton*>("renderingDiagnosticsButton");
+        QVERIFY(diagnostics);
+        diagnostics->click();
+        auto* pane = window.findChild<QPlainTextEdit*>("spectralStorageDiagnostics");
+        QVERIFY(pane);
+        auto* dialog = window.findChild<QDialog*>("renderingDiagnosticsDialog");
+        QVERIFY(dialog);
+        auto* tabs = dialog->findChild<QTabWidget*>();
+        QVERIFY(tabs);
+        tabs->setCurrentWidget(pane);
+        QVERIFY(pane->toPlainText().contains("Active dataset: Exact Full"));
+        QVERIFY(pane->toPlainText().contains("Authoritative sample capacity"));
+        if (!capture.isEmpty()) {
+            for (const bool dark : {true,false}) {
+                window.set_dark_mode(dark);
+                QCoreApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(capture).filePath(dark ? "diagnostics-dark.png" : "diagnostics-light.png")));
+            }
+        }
+        dialog->hide();
+
+        // A startup override can be used without replacing the saved setting.
+        session.options.storageMode = StoragePreference::ExactLazy;
+        emit welcome->sessionRequested(session);
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Lazy);
+        QCOMPARE(QSettings("NCU","RT4SV++").value("Performance/spectralStorageMode").toString(),
+                 QString("exact_full"));
+        window.reload_slot();
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Full);
+    }
+
     void nativeResourcePublication()
     {
         const auto previous=qgetenv("RT4SVPP_MAP_BACKEND");
@@ -2398,7 +2480,7 @@ private slots:
             }
             record.rms.fill(.1*(i+1));
         }
-        records[3].flux[StokesI].writable()[2]=std::numeric_limits<double>::quiet_NaN();
+        records[3].flux[StokesI].edit([](auto& row) { row[2] = std::numeric_limits<double>::quiet_NaN(); });
         spectral_container data(std::move(records));
         heat_map_widget view(&data); view.resize(1300,800); view.show(); view.firstPlotOnDynamicSpectrum();
         QCoreApplication::processEvents();

@@ -143,6 +143,8 @@ struct Observation
     ObservationFormat format = ObservationFormat::Fits;
     bool samplesEdited = false;
     bool fitsStokesEdited = false;
+    std::uint8_t stokesOverrides = 0;
+    ExactStorage stokesStorage = ExactStorage::Lazy;
     bool dirty() const { return samplesEdited || fitsStokesEdited; }
 
     // The identity of the on-disk revision from which these samples came.

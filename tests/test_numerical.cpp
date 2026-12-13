@@ -205,7 +205,7 @@ void testVelocityExportMetadata(const std::filesystem::path& directory)
     auto observations = exampleObservations();
     observations[1].mjd = observations[0].mjd;
     observations[1].velocityKmPerSecond = {10, 12, 15};
-    observations[1].flux[StokesI].writable()[1] = std::numeric_limits<double>::quiet_NaN();
+    observations[1].flux[StokesI].edit([](auto& row) { row[1] = std::numeric_limits<double>::quiet_NaN(); });
     for (std::size_t i = 0; i < observations.size(); ++i) {
         observations[i].intensityUnit = "Jy";
         observations[i].absolutePath = "epoch-" + std::to_string(i + 1) + ".fits";

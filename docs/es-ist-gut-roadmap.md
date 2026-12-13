@@ -103,9 +103,17 @@ implementation, reference inputs and verification.
 
 ### E.5 Derived Stokes memory architecture
 
-#### Current ownership and consumers
+The [E.5 implementation and verification report](es-ist-gut-e5-report.md)
+records the exact Float64 FITS-derived row implementation, independent AVR
+rows, FITS overrides and measured memory and performance gates. The
+maintainer accepted its science, ownership and memory reduction. Cold map
+activation and some zoom and noise finalization carried into E.5.1 as
+performance work. The audit below preserves the eager baseline and original
+design alternatives.
 
-| Consumer | Current behavior and consequence for a derived view |
+#### Starting ownership and consumers
+
+| Consumer | Eager behavior and consequence for a derived view |
 | --- | --- |
 | FITS/AVR load and authoritative science | `observation_io::readFits` reads native samples and immediately invokes `spectral_analysis::deriveStokes` for two Double vectors. `readAvr` imports four independent Double rows. `spectral_container` finalizes RMS for all four polarizations, so full or windowed I/V reads already occur before first display. Exact immutable grids are interned after decode. Preserve input and arithmetic distinctions. |
 | Editing and write-back | `spectral_container::rotate`, `recalculateIfromPols`, `calibrateAll` and staged write-back read or replace owned rows. FITS I or V can be edited independently for inspection/export, and rederive clears those edits. Circular edits rederive and refresh RMS/normalization. AVR and synthetic/predecoded records can carry independent rows. Keep independent authoritative overrides and save eligibility. |
@@ -145,6 +153,20 @@ The independent pilot reconstructed Desktop's reversal, zero mask, velocity and 
 Peak indices were unchanged on these eight rows. Synthetic pairs exercised exact cancellation, one Float64 ULP separation, high dynamic range from E inputs, negative zero and NaN. A finite, weak Float64 V example rounded to zero, and valid large finite Float64 values rounded to Float32 infinity. The limits require maintainer approval. [Pilot results](../build/es-ist-gut/science/precision-beam-probe.json).
 
 Validate real weak-polarization and strongly variable lines, exact/near cancellation, tiny/subnormal and huge finite values, signed zero, nonfinite/masked channels, scaled E/D and independent edited/AVR rows. Test channel-by-channel absolute, relative and ULP differences with explicit zero/sign/NaN rules, RMS per window, interval flux and errors, peak rank and velocity with ties, AOV/AOT, VI/FI/reduced χ², exact-MJD light curves, GLS peaks/FAP, fold values/model and TXT/CSV/DAT output. Include signed weak V, nearly tied/unresolved peaks and inputs near periodogram significance boundaries. Keep original high-precision reference files and report errors in native units, fraction of RMS, peak or model regime and changes in scientific classifications. Proposed contract for the first optimization is exact returned Double values, unchanged valid/missing and signed-zero behavior and byte-stable existing exports. If lossy storage is reconsidered, have the maintainer approve per-observable limits tied to instrument noise/calibration and classification stability, with a fallback to Float64 for exceptional rows. There is no approved numerical tolerance for narrowing. The measured pilot supports exact derivation before any lossy storage candidate.
+
+### E.5.1 Adaptive exact storage and Float32 evaluation
+
+The E.5.1 candidate adds Exact Full alongside Exact Lazy, using the same
+scientific and renderer interfaces. Automatic resolves a mode at load time
+from native memory information, the estimated dataset and the staged
+replacement budget. The user's persistent preference takes priority and
+applies on the next load or reload. A bounded pooled-noise traversal improves
+Lazy's hot path and the reports record the remaining cold-view cost.
+The Float32 results leave compact storage experimental. Contemporary Stokes I
+exceeded the proposed noise-relative screen and all-row narrowing failed
+range and repeated-operation stress cases. E.5.1 stops for maintainer review.
+[Implementation and verification](es-ist-gut-e5-1-report.md) ·
+[Precision evaluation](es-ist-gut-e5-1-float32-evaluation.md).
 
 ### E.6 Three-dimensional Dynamic Spectrum
 
@@ -297,7 +319,8 @@ flowchart TD
 | E.2 — Single Spectrum | Collected traces, visibility and multiple removal, and nearest-native comparison. [Workspace verification](es-ist-gut-e2-report.md). |
 | E.3 — Metadata Browser | Add structured read-only FITS metadata and fix admission of missing optional diagnostic values. Require producer fixture coverage and an explicit decision on missing Tsys in the time series and export. Obtain separate scientific approval for any axis contract. The observed one-channel endpoint difference makes that decision material. |
 | E.4 — Scientific diagnostics and analysis workflows | Shared integrated-flux domain and export controls, instrumented phase reference, presentation-only gap marking and isolated RMS audit. Estimator changes and temporal ownership remain separate decisions. |
-| E.5 — Derived Stokes memory | Land exact view/chunking only after independent parity, lifecycle/concurrency, and performance/memory gates. Agree on the useful memory reduction and acceptable cold/warm latency with matched fixtures. Keep a separate gate for any lossy storage proposal. |
+| E.5 — Derived Stokes memory | Exact science, lifecycle and memory accepted. Measured cold performance carried into E.5.1. |
+| E.5.1 — Adaptive storage | Review exact equivalence, the conservative memory policy and measured latency and memory trade-offs. Keep scientific approval for any lossy storage proposal separate. |
 | E.6 — Three-dimensional waterfall | After the shared row/memory contract and applicable gap presentation, accept a bounded native waterfall with usable CPU fallback, exact selection/export and representative G107 or approved substitute data. |
 | E.7 — Sidelobe diagnostic | Approve exact annular vs handbook approximation, angular/frequency domain, catalogue and model output. Add spectra and time series only under an approved comparison contract. Empirical interpretation needs independent instrument evidence. Independent scientific tests are required even if UI tests pass. |
 | E.8 — Final regression and release preparation | Repeat build, scientific references, mixed producer fixture admission/write-back on copies, independent renderer and native contexts, representative memory benchmarks, and the Linux/Windows/macOS packaging matrix. Review diagnostic/export reproducibility and command-line compatibility. Release operations require separate maintainer authorization. |

@@ -287,9 +287,35 @@ QJsonObject strokeBenchmark(const QCommandLineParser& args, BackendChoice backen
 }
 QString digest(const spectral_container&data){
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    // Exact native double/float bit patterns and axes; no scientific conversion.
-    for(auto&o:data.observations()){hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(&o.mjd),sizeof o.mjd));hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(o.rms.data()),sizeof(double)*o.rms.size()));hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(o.normalization.data()),sizeof(double)*o.normalization.size()));hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(o.velocityKmPerSecond.values().data()),qsizetype(o.velocityKmPerSecond.size()*sizeof(double))));
-        for(const auto&r:o.flux)r.visit([&](const auto&v){hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(v.data()),qsizetype(v.size()*sizeof(typename std::decay_t<decltype(v)>::value_type))));});}
+    // Exact native double/float bit patterns and axes. Derived Stokes are
+    // hashed in bounded double chunks in the same order as stored doubles.
+    const auto append = [&](const auto* samples, std::size_t count) {
+        hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(samples),
+                                            qsizetype(count * sizeof(*samples))));
+    };
+    std::array<double, 512> scratch;
+    for (const auto& o : data.observations()) {
+        append(&o.mjd, 1);
+        append(o.rms.data(), o.rms.size());
+        append(o.normalization.data(), o.normalization.size());
+        append(o.velocityKmPerSecond.values().data(), o.velocityKmPerSecond.size());
+        for (const auto& row : o.flux) {
+            row.visit([&](const auto& samples) {
+                using Values = std::decay_t<decltype(samples)>;
+                if constexpr (std::is_same_v<Values, std::vector<float>> ||
+                              std::is_same_v<Values, std::vector<double>>) {
+                    append(samples.data(), samples.size());
+                } else {
+                    for (std::size_t first = 0; first < samples.size(); first += scratch.size()) {
+                        const auto count = std::min(scratch.size(), samples.size() - first);
+                        for (std::size_t i = 0; i < count; ++i)
+                            scratch[i] = samples[first + i];
+                        append(scratch.data(), count);
+                    }
+                }
+            });
+        }
+    }
     return QString::fromLatin1(hash.result().toHex());
 }
 QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
@@ -298,7 +324,13 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
     std::vector<Observation> observations;
     for(int i=0;i<6;++i){Observation o;o.mjd=60000+(i==1?0:i*.5);o.jd=o.mjd+2400000.5;std::vector<double> grid={-3,-1,.5,2,5};if(i==2)std::reverse(grid.begin(),grid.end());if(i==3)for(auto&x:grid)x+=40;
         o.velocityKmPerSecond=SharedAxis(grid);o.channels=SharedAxis({1,2,3,4,5});o.rms={.1,.2,.3,.4};
-        std::vector<double> values={i==0?-2.:i==4?0.:2.,2.,i==2?missing:7.,1.,-1.};for(auto&r:o.flux)r=SampleRow(values);observations.push_back(std::move(o));}
+        std::vector<double> values={i==0?-2.:i==4?0.:2.,2.,i==2?missing:7.,1.,-1.};
+        for(auto&r:o.flux)r=SampleRow(values);
+        if(i%2==0){
+            o.flux[Lhc]=SampleRow(std::vector<float>(values.begin(),values.end()));
+            spectral_analysis::deriveStokes(o);
+        }
+        observations.push_back(std::move(o));}
     spectral_container d(std::move(observations));DatasetView view;view.publish(d);
     require(view.epochAt(60000)==0,"Duplicate time representative");require(view.channelAt(0,-2)==1,"Velocity midpoint tie");require(view.channelAt(2,-2)==3,"Descending midpoint tie");require(view.channelAt(3,0)<0,"Uncovered grid");++cases;
     auto camera=Camera{{{60000,60000.0000001},false},{{-1e-8,1e-8},false}};auto vp=Viewport::layout({3440,1440},2,false);
@@ -378,12 +410,17 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
     // Real selective mutation on a complete native row, then failed staged
     // load leaves the published generation and unrelated sample keys intact.
     {
-        auto editable=synthetic(4,2048,false,444);view.publish(editable);
+        auto seed=synthetic(4,2048,false,444);
+        auto records=seed.observations();
+        for(auto& record:records)spectral_analysis::deriveStokes(record);
+        spectral_container editable(std::move(records));view.publish(editable);
         auto untouched=view.sampleKey(1,StokesI,0),old=view.sampleKey(0,StokesI,0);
         auto value=view.record(0).flux[StokesI][500];
         editable.rotate(1,1,true,true,false,false,false);view.rowsChanged(0,1u<<StokesI);
         require(!(old==view.sampleKey(0,StokesI,0))&&untouched==view.sampleKey(1,StokesI,0),"Affected row revision");
-        require(value!=view.record(0).flux[StokesI][500],"Real edit did not rotate");
+        require(value!=view.record(0).flux[StokesI][500] &&
+                !view.record(0).flux[StokesI].isDerived() &&
+                view.record(0).flux[StokesV].isDerived(),"Real edit did not produce only one Stokes override");
         auto generation=view.generation();try{spectral_container staged;staged.load({"g1-intentionally-nonexistent-observation.fits"});throw std::logic_error("Unexpected load success");}catch(const std::runtime_error&){}
         require(view.generation()==generation&&view.size()==4,"Failed staging changed published generation");view.clear();++cases;
     }
@@ -489,7 +526,7 @@ QJsonObject benchmark(QCommandLineParser&args,BackendChoice backend){
             QApplication::exec();result["status"]="demo closed";return result;}
         for(auto scenario:scenarios){
             scene.camera=full;scene.map=scenario!="lines";scene.normalized=false;scene.logColor=false;scene.interaction.reset();scene.pol=StokesI;scene.exactColor=!args.isSet("render-only");scene.traces.clear();scene.xLabel="MJD";scene.yLabel="Velocity (km/s)";
-            if(!scene.map){scene.xLabel="Velocity (km/s)";scene.yLabel=QString("Amplitude (%1)").arg(QString::fromStdString(data.polarizationUnit(StokesI).empty()?"undeclared":data.polarizationUnit(StokesI)));scene.camera={{view.velocityRange(),false},{{-1,10},false}};const int traces=std::min(integer("traces"),int(view.size()));Range y{0,1};for(int i=0;i<traces;++i){scene.traces.push_back({std::size_t(i),StokesI,QColor::fromHsv(i*31%360,185,250)});if(!files.empty())data.observation(i).flux[StokesI].visit([&](const auto&row){for(auto value:row)if(std::isfinite(value)){y.lower=std::min(y.lower,double(value));y.upper=std::max(y.upper,double(value));}});}if(!files.empty()&&y.valid())scene.camera.y.range=y;}
+            if(!scene.map){scene.xLabel="Velocity (km/s)";scene.yLabel=QString("Amplitude (%1)").arg(QString::fromStdString(data.polarizationUnit(StokesI).empty()?"undeclared":data.polarizationUnit(StokesI)));scene.camera={{view.velocityRange(),false},{{-1,10},false}};const int traces=std::min(integer("traces"),int(view.size()));Range y{0,1};for(int i=0;i<traces;++i){scene.traces.push_back({std::size_t(i),StokesI,QColor::fromHsv(i*31%360,185,250)});if(!files.empty())data.observation(i).flux[StokesI].visit([&](const auto&row){for(std::size_t i=0;i<row.size();++i){const double value=row[i];if(std::isfinite(value)){y.lower=std::min(y.lower,value);y.upper=std::max(y.upper,value);}}});}if(!files.empty()&&y.valid())scene.camera.y.range=y;}
             if(scenario=="pressure"){scene.camera.x.zoom(.4,.5);scene.camera.y.zoom(.6,.5);}
             if(scenario=="fallback")host.forceSoftware("benchmark forced software");else if(scenario=="lines"&&host.capabilities().reason=="benchmark forced software")host.recreate(backend);
             auto warm=waitFrame(host);collect(host);

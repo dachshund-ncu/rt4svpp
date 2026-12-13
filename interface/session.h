@@ -27,7 +27,8 @@ struct Session {
     static Session fromArguments(const CliOptions& options);
     void validate() const;
     void load(spectral_container& data, const spectral_container::ProgressCallback& progress = {},
-              const spectral_container::CancelCallback& cancelled = {});
+              const spectral_container::CancelCallback& cancelled = {},
+              const spectral_container::StorageNotice& storageNotice = {});
     QString inputTypeLabel() const;
     QString inputSummary() const;
     QString containingDirectory() const;
