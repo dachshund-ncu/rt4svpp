@@ -1,5 +1,6 @@
 ﻿#include "UI/export_destination.h"
 #include "UI/spectrum_3d_widget.h"
+#include "UI/sidelobe_analysis_widget.h"
 #include "UI/rendering_diagnostics.h"
 #include "interface/storage_settings.h"
 #include "body.h"
@@ -376,6 +377,7 @@ void body::closeSession()
     showWelcome();
     rms_sec_w->clearData();
     if(spectrum3D_)spectrum3D_->clearDataset();
+    if(sidelobe_)sidelobe_->clearDataset();
     dynspecWidget->clearDataset();
     dataTable = dataTable.emptyWithCurrentSettings(true);
     currentSession.reset();
@@ -445,6 +447,7 @@ void body::showView(QWidget* view)
     openRmsSectionA->setEnabled(showDataset);
     openLightCurveA->setEnabled(showDataset);
     openSpectrum3D_->setEnabled(showDataset);
+    openSidelobe_->setEnabled(showDataset);
     auto tab = vbox_mainw::NoView;
     if (displayedView == dynspecWidget)
         tab = vbox_mainw::DynamicSpectrum;
@@ -520,6 +523,8 @@ void body::makeActions()
     advancedM->addAction(openDynamicSpectrumA);
     advancedM->addAction(openSingleSpectrumA);
     openSpectrum3D_=advancedM->addAction(tr("3D Spectrum"),this,&body::displaySpectrum3D);
+    openSidelobe_=advancedM->addAction(tr("Sidelobe Analysis"),this,&body::displaySidelobe);
+    openSidelobe_->setObjectName("openSidelobeAnalysis");
     openLightCurveA->setText(tr("Show light curve"));
     advancedM->addAction(openLightCurveA);
     connect(openLightCurveA, &QAction::triggered, this, [this] {
@@ -1203,6 +1208,19 @@ void body::performExtraction()
 }
 //-------------------------------------------------------------------------------
 
+void body::displaySidelobe()
+{
+    if(dataTable.empty())return;
+    if(!sidelobe_){
+        sidelobe_=new SidelobeAnalysisWidget(dataTable,plotResources,&window);
+        sidelobe_->hide();
+        sidelobe_->setDarkMode(darthModeA->isChecked());
+    }
+    sidelobe_->activate(int(dynspecWidget->xIndex),dynspecWidget->selectedPolarization(),
+        QString::fromStdString(working_directory));
+    showView(sidelobe_);
+}
+
 void body::displaySpectrum3D()
 {
     if(dataTable.empty())return;
@@ -1885,6 +1903,7 @@ void body::set_dark_mode(bool mode)
     dynspecWidget->darthMode(mode);
     ssWidget->darthMode(mode);
     if(spectrum3D_)spectrum3D_->setDarkMode(mode);
+    if(sidelobe_)sidelobe_->setDarkMode(mode);
     lightCurveWidget->darthMode(mode);
     rms_sec_w->darthMode(mode);
     left_hand_list->darthMode(mode);
@@ -2509,6 +2528,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
         rms_sec_w->closePopupWindowSlot();
     rms_sec_w->clearData();
     if(spectrum3D_)spectrum3D_->clearDataset();
+    if(sidelobe_)sidelobe_->clearDataset();
     dynspecWidget->clearDataset();
     dataTable = std::move(staged);
     working_directory = session.workingDirectory.toStdString();
@@ -2517,6 +2537,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     if (!keepView || displayedView == welcome)
         showView(dynspecWidget);
     else if(displayedView==rms_sec_w)rms_sec_w->fillWithData();
+    else if(sidelobe_ && displayedView==sidelobe_)displaySidelobe();
     resumableView = displayedView;
 }
 
@@ -2559,6 +2580,7 @@ body::~body()
     delete renderingControls;
     // Release borrowed renderer resources while the dataset and manager live.
     delete spectrum3D_;
+    delete sidelobe_;
     delete lightCurveWidget;
     delete rms_sec_w;
     delete ssWidget;

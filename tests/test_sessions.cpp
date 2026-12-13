@@ -1,5 +1,10 @@
 #include "body.h"
 #include "UI/spectrum_3d_widget.h"
+#include "UI/sidelobe_analysis_widget.h"
+#include <QTableWidget>
+#include <QSpinBox>
+#include <QElapsedTimer>
+#include <QStandardPaths>
 #include "interface/session.h"
 #include "UI/export_destination.h"
 #include "UI/decimal_year_axis.h"
@@ -134,9 +139,10 @@ private slots:
             qputenv("RT4SVPP_MAP_BACKEND","software");
         settings_ = std::make_unique<QTemporaryDir>();
         QVERIFY(settings_->isValid());
-        qputenv("XDG_CONFIG_HOME", settings_->path().toUtf8());
+        const auto configPath=qEnvironmentVariable("RT4SVPP_E7_RESTART_SETTINGS",settings_->path());
+        qputenv("XDG_CONFIG_HOME", configPath.toUtf8());
         QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_->path());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings_->path() + "/system");
         QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
         fixtures_ = qEnvironmentVariable("RT4SVPP_TEST_FIXTURES", "sample_data");
@@ -145,9 +151,410 @@ private slots:
 
     void init()
     {
+        if(qEnvironmentVariableIsSet("RT4SVPP_E7_RESTART_SETTINGS"))return;
         QSettings settings("NCU", "RT4SV++");
         settings.clear();
         settings.setValue("Updates/automatic", false);
+    }
+
+    void sidelobeAnalysisWorkspace()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto oldDataHome=qgetenv("XDG_DATA_HOME");
+        qputenv("XDG_DATA_HOME",root.filePath("local-data").toUtf8());
+        const auto restore=qScopeGuard([&]{
+            if(oldDataHome.isNull())qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME",oldDataHome);
+        });
+        const auto one=root.filePath("epoch-a.fits"),two=root.filePath("epoch-b.fits");
+        copyFixture(earlyFixture,one);
+        copyFixture(nextFixture,two);
+        const auto original=contents(one);
+        QSettings("NCU","RT4SV++").setValue("SidelobeAnalysis/catalogue",
+            QVariantMap{{"snapshot",root.filePath("snapshot.json")}});
+        const auto csv=root.filePath("catalogue.csv");
+        const auto header=QByteArray("detected,source_name,object_id,transition_id,ra,dec,frame,peak,units,is_interf,beam,telescope_ref,ref,date_txt,vpeak\n");
+        const auto rows=QByteArray(
+            "1,Test near,near,ch3oh-6668,344.075,62.0303,J2000,1,Jy,0,35,RT,R,2006-01-02,-9\n"
+            "1,Test bright,bright,ch3oh-6668,344.25,62.03,J2000,2250,Jy,0,35,RT,R,2010-03-04,-6\n"
+            "0,Test bright,bright,ch3oh-6668,344.25,62.03,J2000,0.3,Jy,0,35,RT,NR,2020-12-03,\n"
+            "1,Test methanol 12,met12,ch3oh-12178,344.075,62.0303,J2000,2,Jy,0,31,RT,R,2018-02-02,-6\n"
+            "1,Test water,water,h2o-22235,349.042,59.925,J2000,9,Jy,0,25,RT,R,2019-03-03,-11\n");
+        QVERIFY(put(csv,header+rows));
+        CliOptions options;
+        options.inputFiles={one.toStdString(),two.toStdString()};
+        body window(nullptr,options);
+        window.resize(1440,930);
+        window.show();
+        auto* action=window.advancedM->findChild<QAction*>("openSidelobeAnalysis");
+        QVERIFY(action);
+        QTRY_VERIFY(action->isEnabled());
+        QElapsedTimer ready;
+        ready.start();
+        action->trigger();
+        auto* view=window.findChild<SidelobeAnalysisWidget*>();
+        auto* profile=view->findChild<rt4plot::Chart*>("sidelobeProfile");
+        auto* sky=view->findChild<rt4plot::Chart*>("sidelobeSky");
+        auto* frame=view->findChild<QComboBox*>("sidelobeFrame");
+        auto* frequency=view->findChild<QLineEdit*>("sidelobeFrequency");
+        auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+        auto* history=view->findChild<QTableWidget*>("sidelobeMeasurements");
+        auto* tabs=view->findChild<QTabWidget*>("sidelobeTabs");
+        auto* epoch=view->findChild<QSpinBox*>("sidelobeEpoch");
+        auto* status=view->findChild<QLabel*>("sidelobeStatus");
+        auto* manifest=view->findChild<QLabel*>("sidelobeCatalogue");
+        QVERIFY(profile && sky && frame && frequency && candidates && history && tabs && epoch && status && manifest);
+        QTRY_VERIFY(profile->graphCount()>1 && profile->host()->lastFrame().complete);
+        qInfo() << "E.7 workspace first beam ready ms" << ready.nsecsElapsed()/1.e6;
+        QCOMPARE(candidates->rowCount(),0);
+        QCOMPARE(frame->currentData().toInt(),int(sidelobe::Frame::CatalogueJ2000));
+        QVERIFY(view->findChild<QLabel*>("sidelobeFrameProvenance")->text().contains("Assumed"));
+        QVERIFY(!view->findChild<QLabel*>("sidelobeFrameHint")->isVisible());
+        QVERIFY(sky->graphCount()>1);
+        const auto* ring=sky->graph(0)->data();
+        QVERIFY(!ring->sorted() && ring->size()==121);
+        const auto start=ring->at(0),next=ring->at(1),last=ring->at(120);
+        QVERIFY(std::hypot(start.key-last.key,start.value-last.value)<1.e-10);
+        QVERIFY(std::hypot(start.key-next.key,start.value-next.value)<.2);
+        const double declared=frequency->text().toDouble();
+        QVERIFY(std::abs(declared-6668.584801679781)<1.e-9);
+        if(qEnvironmentVariableIsSet("RT4SVPP_E7_REQUIRE_GPU")){
+            QTRY_VERIFY(profile->host()->lastFrame().gpu && sky->host()->lastFrame().gpu);
+            qInfo() << "E.7 backend" << profile->host()->capabilities().version << profile->host()->capabilities().renderer;
+        }else if(qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software")QVERIFY(!profile->host()->lastFrame().gpu);
+
+        frame->setCurrentIndex(1);
+        QTRY_VERIFY(candidates->isEnabled());
+        view->importFiles({csv},"2026-12-13","synthetic E.7 fixture");
+        QTRY_VERIFY(candidates->isEnabled() && candidates->rowCount()==2);
+        const auto activeManifest=manifest->text();
+        const auto candidatePosition=QPoint(qRound(sky->xAxis->coordToPixel(4.9246)),
+            qRound(sky->yAxis->coordToPixel(-.01)));
+        QTest::mouseClick(sky,Qt::LeftButton,Qt::NoModifier,candidatePosition);
+        QTRY_VERIFY(candidates->currentRow()>=0 && candidates->item(candidates->currentRow(),0)->text()=="Test bright");
+        tabs->setCurrentIndex(1);
+        QCOMPARE(history->rowCount(),2);
+        history->selectRow(0);
+        view->findChild<QPushButton*>("sidelobeUseReference")->click();
+        QTRY_VERIFY(candidates->isEnabled() && candidates->item(0,7)->data(Qt::DisplayRole).toDouble()>1.);
+        view->loadLocalSpectrum(two);
+        tabs->setCurrentIndex(2);
+        auto* local=view->findChild<rt4plot::Chart*>("sidelobeCandidateSpectrum");
+        QTRY_VERIFY(local->graphCount()==1 && local->graph(0)->dataCount()>100);
+        const auto capture=qEnvironmentVariable("RT4SVPP_E7_OUTPUT");
+        QTRY_VERIFY(local->host()->lastFrame().complete);
+        if(qEnvironmentVariableIsSet("RT4SVPP_E7_REQUIRE_GPU"))QTRY_VERIFY(local->host()->lastFrame().gpu);
+        else if(qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software")QVERIFY(!local->host()->lastFrame().gpu);
+        if(!capture.isEmpty()){
+            QVERIFY(QDir().mkpath(capture));
+            QVERIFY(window.grab().save(QDir(capture).filePath("native-spectra.png")));
+        }
+        local->xAxis->setRange(-4.,-1.);
+        const auto* target=view->findChild<rt4plot::Chart*>("sidelobeTargetSpectrum");
+        QVERIFY(target->xAxis->range()!=local->xAxis->range());
+        tabs->setCurrentIndex(0);
+        auto* scenario=view->findChild<QPushButton*>("sidelobeBeamScenario");
+        QVERIFY(scenario);
+        const auto configure=[&](bool onOff){
+            QTimer::singleShot(0,view,[onOff]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                dialog->findChild<QLineEdit*>("sidelobeOffset")->setText("1");
+                dialog->findChild<QCheckBox*>("sidelobeBoundEnabled")->setChecked(true);
+                dialog->findChild<QLineEdit*>("sidelobeBound")->setText("2");
+                dialog->findChild<QComboBox*>("sidelobeObservingMode")->setCurrentIndex(onOff?1:2);
+                if(onOff){
+                    dialog->findChild<QLineEdit*>("sidelobeOffRa")->setText("344.25");
+                    dialog->findChild<QLineEdit*>("sidelobeOffDec")->setText("62.03");
+                    dialog->findChild<QComboBox*>("sidelobeOffFrame")->setCurrentIndex(1);
+                }else dialog->findChild<QLineEdit*>("sidelobePhaseSeparation")->setText("1.2");
+                dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            });
+            scenario->click();
+        };
+        configure(false);
+        QTRY_VERIFY(candidates->isEnabled() && status->text().contains("throw 1.2 MHz"));
+        configure(true);
+        QTRY_VERIFY(candidates->isEnabled() && status->text().contains("ON minus OFF"));
+        QVERIFY(candidates->item(0,17)->data(Qt::DisplayRole).toDouble()<0.);
+        const auto invalid=root.filePath("invalid.csv");
+        QVERIFY(put(invalid,"this,is,not,a,catalogue\n"));
+        view->importFiles({invalid});
+        auto* catalogueMessage=view->findChild<QLabel*>("sidelobeCatalogueMessage");
+        QTRY_VERIFY(catalogueMessage->isVisible() && catalogueMessage->text().contains("supported catalogue CSV schema"));
+        QCOMPARE(manifest->text(),activeManifest);
+        frequency->setText(QString::number(declared,'g',15));
+        QTRY_VERIFY(candidates->isEnabled() && status->text().contains("theoretical"));
+        const auto output=capture.isEmpty()?root.path():capture;
+        const QStringList exports{QDir(output).filePath("candidates.csv"),QDir(output).filePath("diagnostic.json"),
+            QDir(output).filePath("beam.png"),QDir(output).filePath("sky.png")};
+        QVERIFY(view->writeDiagnostic(exports));
+        QCOMPARE(contents(one),original);
+        const auto report=QJsonDocument::fromJson(contents(exports[1])).object();
+        QCOMPARE(report["candidates"].toArray().size(),2);
+        const auto coordinate=report["target"].toObject();
+        QCOMPARE(coordinate["coordinate_frame_source"].toString(),QString("assumed"));
+        QCOMPARE(coordinate["assumed_coordinate_frame"].toString(),QString("Catalogue J2000"));
+        QVERIFY(coordinate["selected_coordinate_frame"].isNull());
+        QVERIFY(report["local_comparison"].toObject()["candidate_minus_target_days"].toDouble()>0.);
+        QVERIFY(!QImage(exports[2]).isNull() && !QImage(exports[3]).isNull());
+        if(!capture.isEmpty()){
+            QVERIFY(window.grab().save(QDir(capture).filePath("workspace-dark.png")));
+            window.set_dark_mode(false);
+            QCoreApplication::processEvents();
+            QVERIFY(candidates->palette().color(QPalette::Base).lightness()>200);
+            QVERIFY(window.grab().save(QDir(capture).filePath("workspace-light.png")));
+            tabs->setCurrentIndex(1);
+            QCoreApplication::processEvents();
+            QVERIFY(window.grab().save(QDir(capture).filePath("measurements-light.png")));
+            tabs->setCurrentIndex(0);
+        }
+
+        ready.restart();
+        for(int i=0;i<8;++i){
+            epoch->setValue(i%2+1);
+            frame->setCurrentIndex(1);
+            frequency->setText(QString::number(6668.5+i/100.));
+            QTest::qWait(12);
+        }
+        QTRY_VERIFY(candidates->isEnabled() && candidates->rowCount()==2);
+        qInfo() << "E.7 eight target/frequency changes ready ms" << ready.nsecsElapsed()/1.e6;
+        const auto testOther=[&](const QString& path,const QString& transition){
+            if(path.isEmpty())return;
+            auto* welcome=window.findChild<WelcomeWidget*>("welcomeScreen");
+            emit welcome->sessionRequested(definition(QFileInfo(path).absolutePath(),InputType::Files,{path.toStdString()}));
+            action->trigger();
+            QTRY_COMPARE(view->findChild<QComboBox*>("sidelobeTransition")->currentData().toString(),transition);
+            frame->setCurrentIndex(1);
+            QTRY_VERIFY(candidates->isEnabled() && candidates->rowCount()>=1);
+            if(!capture.isEmpty())QVERIFY(window.grab().save(QDir(capture).filePath(transition+".png")));
+        };
+        testOther(qEnvironmentVariable("RT4SVPP_E7_12_FIXTURE"),"ch3oh-12178");
+        testOther(qEnvironmentVariable("RT4SVPP_E7_22_FIXTURE"),"h2o-22235");
+        const auto real=qEnvironmentVariable("RT4SVPP_E7_REAL_CSV_DIR");
+        if(!real.isEmpty()){
+            QStringList inputs;
+            for(const auto* name:{"met2.csv","h2o.csv","met2-objects.csv","h2o-objects.csv"})inputs<<QDir(real).filePath(name);
+            view->importFiles(inputs,"2026-12-13");
+            QTRY_VERIFY(candidates->isEnabled() && manifest->text()!=activeManifest);
+            qInfo().noquote() << "E.7" << manifest->toolTip();
+            if(!capture.isEmpty())QVERIFY(window.grab().save(QDir(capture).filePath("real-catalogue.png")));
+        }
+        frequency->setText("22238");
+        window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QTRY_VERIFY(!view->isVisible() && candidates->rowCount()==0);
+        QVERIFY(!action->isEnabled());
+        QCOMPARE(contents(one),original);
+        auto* welcome=window.findChild<WelcomeWidget*>("welcomeScreen");
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{one.toStdString()}));
+        QTRY_VERIFY(action->isEnabled());
+        action->trigger();
+        frame->setCurrentIndex(1);
+        QTRY_VERIFY(candidates->isEnabled() && manifest->text().contains("measurements"));
+    }
+
+    void sidelobeCoordinateConventions()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto first=root.filePath("undeclared.fits"),second=root.filePath("declared.fits");
+        copyFixture(earlyFixture,first);
+        copyFixture(nextFixture,second);
+        fitsfile* file=nullptr;
+        int fitsStatus=0;
+        const auto filename=QFile::encodeName(second);
+        fits_open_diskfile(&file,filename.constData(),READWRITE,&fitsStatus);
+        fits_movabs_hdu(file,1,nullptr,&fitsStatus);
+        char declared[]="ICRS";
+        fits_update_key(file,TSTRING,"RADESYS",declared,nullptr,&fitsStatus);
+        int closeStatus=0;
+        if(file)fits_close_file(file,&closeStatus);
+        QCOMPARE(fitsStatus,0);
+        QCOMPARE(closeStatus,0);
+
+        const auto csv=root.filePath("nearby.csv");
+        const QByteArray header="detected,source_name,transition_id,ra,dec,frame,units\n";
+        QVERIFY(put(csv,header+"1,nearby,ch3oh-6668,344.075,62.0303,J2000,Jy\n"));
+        QSettings("NCU","RT4SV++").setValue("SidelobeAnalysis/catalogue",
+            QVariantMap{{"snapshot",root.filePath("snapshot.json")}});
+        CliOptions options;
+        options.inputFiles={first.toStdString(),second.toStdString()};
+        body window(nullptr,options);
+        window.show();
+        auto* action=window.advancedM->findChild<QAction*>("openSidelobeAnalysis");
+        QVERIFY(action);
+        QTRY_VERIFY(action->isEnabled());
+        action->trigger();
+        auto* view=window.findChild<SidelobeAnalysisWidget*>();
+        QVERIFY(view);
+        auto* frame=view->findChild<QComboBox*>("sidelobeFrame");
+        auto* epoch=view->findChild<QSpinBox*>("sidelobeEpoch");
+        auto* hint=view->findChild<QLabel*>("sidelobeFrameHint");
+        auto* provenance=view->findChild<QLabel*>("sidelobeFrameProvenance");
+        auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+        QVERIFY(frame && epoch && hint && provenance && candidates);
+        const auto choice=[&](sidelobe::Frame f){return frame->findData(int(f));};
+        QCOMPARE(frame->currentIndex(),choice(sidelobe::Frame::CatalogueJ2000));
+        QVERIFY(provenance->text().contains("Assumed coordinate convention"));
+        view->importFiles({csv});
+        QTRY_COMPARE(candidates->rowCount(),1);
+        QVERIFY(!hint->isVisible());
+
+        epoch->setValue(2);
+        QCOMPARE(frame->currentIndex(),choice(sidelobe::Frame::Icrs));
+        QVERIFY(provenance->text().contains("RADESYS = ICRS"));
+        QTRY_VERIFY(hint->isVisible() && candidates->rowCount()==0);
+        QCOMPARE(hint->text(),QString("Select a compatible coordinate frame to display nearby maser sources."));
+        frame->setCurrentIndex(choice(sidelobe::Frame::Unknown));
+        QVERIFY(hint->isVisible());
+        frame->setCurrentIndex(choice(sidelobe::Frame::CatalogueJ2000));
+        QTRY_COMPARE(candidates->rowCount(),1);
+        QVERIFY(!hint->isVisible());
+        const auto json=root.filePath("report.json");
+        QVERIFY(view->writeDiagnostic({root.filePath("report.csv"),json,root.filePath("beam.png"),root.filePath("sky.png")}));
+        const auto target=QJsonDocument::fromJson(contents(json)).object()["target"].toObject();
+        QCOMPARE(target["declared_coordinate_frame"].toString(),QString("ICRS"));
+        QCOMPARE(target["coordinate_frame_source"].toString(),QString("user-selected"));
+        QCOMPARE(target["selected_coordinate_frame"].toString(),QString("Catalogue J2000"));
+        QVERIFY(target["assumed_coordinate_frame"].isNull());
+        const auto declaration=target["coordinate_frame_declarations"].toArray().at(0).toObject();
+        QCOMPARE(declaration["fits_hdu"].toInt(),1);
+        QVERIFY(contents(root.filePath("report.csv")).contains(R"CSV("user-selected","ICRS","","Catalogue J2000")CSV"));
+
+        // A catalogue with an explicitly declared ICRS row also works with the original FITS declaration.
+        QVERIFY(put(csv,header+"1,nearby,ch3oh-6668,344.075,62.0303,ICRS,Jy\n"));
+        auto* catalogue=view->findChild<QLabel*>("sidelobeCatalogue");
+        const auto previous=catalogue->text();
+        view->importFiles({csv});
+        QTRY_VERIFY(catalogue->text()!=previous && hint->isVisible());
+        epoch->setValue(1);
+        epoch->setValue(2);
+        QCOMPARE(frame->currentIndex(),choice(sidelobe::Frame::Icrs));
+        QTRY_COMPARE(candidates->rowCount(),1);
+        QVERIFY(!hint->isVisible());
+    }
+
+    void sidelobeCataloguePersistence()
+    {
+        const auto activate=[](body& window){
+            window.show();
+            auto* action=window.advancedM->findChild<QAction*>("openSidelobeAnalysis");
+            QVERIFY(action);
+            QTRY_VERIFY(action->isEnabled());
+            action->trigger();
+        };
+        const auto parentSettings=qEnvironmentVariable("RT4SVPP_E7_RESTART_SETTINGS");
+        if(!parentSettings.isEmpty()){
+            const auto paths=QSettings("NCU","RT4SV++").value("SidelobeAnalysis/catalogue").toMap().value("files").toStringList();
+            QCOMPARE(paths.size(),2);
+            for(const auto& path:paths)QVERIFY(!QFile::exists(path));
+            CliOptions options;
+            options.inputFiles={qEnvironmentVariable("RT4SVPP_E7_RESTART_FITS").toStdString()};
+            body window(nullptr,options);
+            activate(window);
+            auto* view=window.findChild<SidelobeAnalysisWidget*>();
+            QVERIFY(view);
+            auto* manifest=view->findChild<QLabel*>("sidelobeCatalogue");
+            auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+            QTRY_COMPARE(candidates->rowCount(),1);
+            QVERIFY(manifest->text().contains(qEnvironmentVariable("RT4SVPP_E7_RESTART_DIGEST").left(16)));
+            QVERIFY(manifest->toolTip().contains("Opened offline"));
+            QVERIFY(manifest->toolTip().contains("test-release 2026-12-13"));
+            return;
+        }
+
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto fits=root.filePath("observation.fits");
+        const auto csv=root.filePath("observations.csv"),refs=root.filePath("bibliography.csv");
+        const auto snapshot=root.filePath("validated.json");
+        copyFixture(earlyFixture,fits);
+        const QByteArray source="detected,source_name,transition_id,ra,dec,frame,units\n"
+            "1,nearby,ch3oh-6668,344.075,62.0303,J2000,Jy\n";
+        QVERIFY(put(csv,source));
+        QVERIFY(put(refs,"ref,bibcode,title\nTEST,TestBibcode,Test bibliography\n"));
+        QSettings settings("NCU","RT4SV++");
+        settings.setValue("SidelobeAnalysis/catalogue",QVariantMap{{"snapshot",snapshot}});
+        settings.sync();
+
+        QString hash;
+        {
+            CliOptions options;
+            options.inputFiles={fits.toStdString()};
+            body window(nullptr,options);
+            activate(window);
+            auto* view=window.findChild<SidelobeAnalysisWidget*>();
+            QVERIFY(view);
+            auto* reload=view->findChild<QPushButton*>("sidelobeReloadCatalogue");
+            QVERIFY(reload && view->findChild<QPushButton*>("sidelobeChangeCatalogue"));
+            auto* status=view->findChild<QLabel*>("sidelobeCatalogueMessage");
+            auto* manifest=view->findChild<QLabel*>("sidelobeCatalogue");
+            auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+            QVERIFY(status && manifest && candidates);
+            view->importFiles({csv,refs},"2026-12-13","test-release");
+            QTRY_COMPARE(candidates->rowCount(),1);
+            QSettings persisted("NCU","RT4SV++");
+            const auto config=persisted.value("SidelobeAnalysis/catalogue").toMap();
+            QCOMPARE(config["files"].toStringList(),QStringList({csv,refs}));
+            QCOMPARE(config["snapshot"].toString(),snapshot);
+            QCOMPARE(config["retrievedDate"].toString(),QString("2026-12-13"));
+            QCOMPARE(config["version"].toString(),QString("test-release"));
+            hash=config["sha256"].toString();
+            QCOMPARE(hash.size(),64);
+            const auto accepted=contents(snapshot);
+            QVERIFY(!accepted.isEmpty());
+
+            reload->click();
+            QTRY_VERIFY(reload->isEnabled() && !status->isVisible());
+            QCOMPARE(contents(snapshot),accepted);
+
+            QVERIFY(put(csv,source+"1,extra,ch3oh-6668,344.076,62.0303,J2000,Jy\n"));
+            reload->click();
+            QTRY_VERIFY(reload->isEnabled() && status->text().contains("have changed"));
+            QCOMPARE(contents(snapshot),accepted);
+            QCOMPARE(candidates->rowCount(),1);
+            QVERIFY(put(csv,source));
+            QVERIFY(QFile::rename(csv,csv+".moved"));
+            reload->click();
+            QTRY_VERIFY(reload->isEnabled() && status->text().contains("unavailable"));
+            QCOMPARE(contents(snapshot),accepted);
+            QCOMPARE(candidates->rowCount(),1);
+            QCOMPARE(persisted.value("SidelobeAnalysis/catalogue").toMap(),config);
+            QVERIFY(manifest->text().contains(hash.left(16)));
+        }
+        QVERIFY(QFile::rename(refs,refs+".moved"));
+        QProcess child;
+        auto environment=QProcessEnvironment::systemEnvironment();
+        environment.insert("XDG_CONFIG_HOME",settings_->path());
+        environment.insert("RT4SVPP_E7_RESTART_SETTINGS",settings_->path());
+        environment.insert("RT4SVPP_E7_RESTART_FITS",fits);
+        environment.insert("RT4SVPP_E7_RESTART_DIGEST",hash);
+        child.setProcessEnvironment(environment);
+        child.start(QCoreApplication::applicationFilePath(),{"sidelobeCataloguePersistence"});
+        QVERIFY(child.waitForStarted());
+        QVERIFY(child.waitForFinished(20000));
+        const auto output=child.readAllStandardOutput()+child.readAllStandardError();
+        QVERIFY2(child.exitStatus()==QProcess::NormalExit && child.exitCode()==0,output.constData());
+
+        QVERIFY(QFile::rename(csv+".moved",csv));
+        QVERIFY(QFile::rename(refs+".moved",refs));
+        QVERIFY(QFile::rename(snapshot,snapshot+".moved"));
+        CliOptions options;
+        options.inputFiles={fits.toStdString()};
+        body window(nullptr,options);
+        activate(window);
+        auto* view=window.findChild<SidelobeAnalysisWidget*>();
+        QVERIFY(view);
+        auto* status=view->findChild<QLabel*>("sidelobeCatalogueMessage");
+        auto* reload=view->findChild<QPushButton*>("sidelobeReloadCatalogue");
+        auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+        QTRY_VERIFY(reload->isEnabled() && status->text().contains("snapshot is unavailable"));
+        QCOMPARE(candidates->rowCount(),0);
+        reload->click();
+        QTRY_COMPARE(candidates->rowCount(),1);
+        QVERIFY(!status->isVisible());
+        QCOMPARE(contents(snapshot),contents(snapshot+".moved"));
     }
 
     void renderingLatencyPairing()

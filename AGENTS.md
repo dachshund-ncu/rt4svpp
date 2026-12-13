@@ -10,6 +10,7 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 | `interface/cli.{h,cpp}` | Standard C++ argument parser and `CliOptions`. Positional paths and repeatable `--input` supply inputs and quoted filename patterns. Shell-expanded paths are accepted. `--flagged_files` selects a flag list. Batch export options select DAT (default), TXT or CSV, CSV delimiter and optional ISO/velocity provenance. |
 | `interface/cli_runner.cpp` | Coordinates headless loading and shares batch processing with restored GUI sessions. Resolves `all` against the shortest observation for AOV and the loaded epoch count for AOT. Validates bounds and time-averaging grids before writing, runs all `--aov` operations before `--aot`, and reports paths after successful writes. A scoped batch configuration temporarily overrides all four export preferences and restores them on exit. Optional GUI-worker cancellation checkpoints run between exports. Ranges are inclusive and 1-based. |
 | `interface/session.{h,cpp}`, `UI/welcome_widget.*` | Session definitions and the Welcome screen. History stores up to 20 successful opens in versioned JSON under `Sessions/history` in the same `QSettings` store. A recent session has its own working directory, inputs, flag file, averaging ranges, CLI export configuration and last resolved paths. |
+| `data/sidelobe_analysis.*`, `interface/maser_catalogue.*`, `interface/sidelobe_diagnostic.*`, `UI/sidelobe_analysis_widget.*` | Read-only theoretical RT4 beam model, spherical geometry, local MaserDB catalogue, candidate analysis and QPlotOC diagnostic workspace. |
 | `interface/update_checker.*`, `UI/update_notifications.*` | GUI-only update checks against GitHub's latest stable release endpoint. The checker uses Qt Network asynchronously and persists the enabled preference, most recent attempt, rate-limit backoff and skipped version under `Updates/` in `QSettings`. The UI adds Advanced menu actions and presents the check result, passes the validated returned project release URL to the desktop browser and offers a copy fallback. |
 | `body.{h,cpp}` | `QMainWindow` controller. Builds menus and the central layout, manages view switching and theming, stages asynchronous loads and reloads on one orchestration QThread (bounded decoder workers where CFITSIO is reentrant), publishes on the GUI thread, and calls processing methods from slots. `QSettings` under `NCU` / `RT4SV++` stores geometry, dark mode, export format, CSV delimiter, optional ISO timestamps and `Export/includeVelocityInfo` (default false), `Export/automaticDestination` (default false), and the dynamic spectrum preferences `DynamicSpectrum/logScale` and `DynamicSpectrum/colorGradient`. |
 | `data/spectral_container.{h,cpp}`, `data/observation.{h,cpp}` | Qt-independent dataset and observation records. The dataset owns its records, coordinates bounded deterministic batch decoding with runtime fallback, validates and publishes loads, provides const access, and coordinates processing for both entry points. Observation properties are formatted on demand from typed declarations in the selected record. |
@@ -2330,3 +2331,43 @@ right-drag pans, and the wheel zooms. PNG uses the current camera and render
 options through the software canvas path. Camera, LOD and amplitude
 exaggeration affect display only. [E.6 prototype](docs/es-ist-gut-e6-report.md) ·
 [E.6.1 implementation and verification](docs/es-ist-gut-e6-1-report.md).
+
+
+### Es ist gut E.7
+
+**Advanced → Sidelobe Analysis** starts from the active Dynamic Spectrum
+observation. The workspace borrows the active model and releases spectral
+providers and comparisons on session replacement or close. It uses the
+standard QPlotOC charts and grouped export destination policy.
+
+Use **Change catalogue…** to import the local MaserDB Class II methanol and
+water observation CSVs. Grouped object and user bibliography CSVs are optional.
+The bounded schema-v1 snapshot retains original bytes and SHA-256 values and
+is replaced atomically. `SidelobeAnalysis/catalogue` in QSettings keeps the
+successful import's original file paths, snapshot path, hash, and supplied
+provenance. Subsequent sessions open and validate the snapshot asynchronously
+without reading the external CSVs. **Reload catalogue** restores the snapshot
+from the recorded local CSVs only when their contents match its saved hash.
+Unavailable or changed inputs leave the valid catalogue in place. Use
+**Change catalogue…** to locate moved files or adopt updated contents.
+Import, offline initialization and diagnostic preparation share one background
+worker. Current target and model inputs determine which results can publish.
+MaserDB data stay local pending redistribution permission.
+
+The transition registry covers 6.7 and 12.2 GHz methanol and 22 GHz water.
+Catalogue measurements preserve separate emission positions, original aliases,
+dates, statuses, units and bibliography. When a target lacks a frame
+declaration, **Frame** defaults to an explicitly labeled catalogue J2000
+assumption. FITS `RADESYS`, legacy `RADECSYS`, and the applicable equinox
+inform initialization. Incompatible declarations remain visible and block the
+query until the user chooses a compatible convention. The JSON diagnostic
+records declarations, assumptions, and user selections separately. The
+Float64 annular aperture uses the actual
+recorded observing frequency or an explicit override and a shared theoretical
+illumination profile. Pointing offsets, radial bounds and nominal OFF
+coordinates are explicit scenarios. Historical single-dish peak flux supports
+a conditional estimate only after reference selection. Native comparison
+spectra retain separate dates, grids and intensity units. The diagnostic
+leaves scientific values and reduction untouched.
+
+Verification commands and artifacts are in the [E.7 report](docs/es-ist-gut-e7-report.md).

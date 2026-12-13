@@ -19,6 +19,8 @@ const std::vector<MetadataField> fields{
     {"SRC_RA", "Right ascension", "", Group::Pointing, Type::LegacyText, 1, true},
     {"SRC_DEC", "Declination", "", Group::Pointing, Type::LegacyText, 1, true},
     {"EQUINOX", "Equinox", "", Group::Pointing, Type::Number, 1, true},
+    {"RADESYS", "Celestial reference frame", "", Group::Pointing, Type::Text},
+    {"RADECSYS", "Legacy celestial reference frame", "", Group::Pointing, Type::Text},
     {"AZ", "Azimuth", "°", Group::Pointing, Type::Number, 1, true},
     {"Z", "Zenith distance", "°", Group::Pointing, Type::Number, 1, true},
     {"ELEVATION", "Elevation", "°", Group::Pointing, Type::Number}, // AVR derived field

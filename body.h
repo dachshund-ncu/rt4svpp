@@ -35,6 +35,7 @@ using namespace std;
 
 class RenderingControls;
 class Spectrum3DWidget;
+class SidelobeAnalysisWidget;
 
 class body : public QMainWindow
 {
@@ -46,6 +47,8 @@ class body : public QMainWindow
     RenderingControls* renderingControls=nullptr;
     Spectrum3DWidget* spectrum3D_=nullptr;
     QAction* openSpectrum3D_=nullptr;
+    SidelobeAnalysisWidget* sidelobe_=nullptr;
+    QAction* openSidelobe_=nullptr;
 
 public:
     explicit body(
@@ -309,6 +312,7 @@ public slots:
     void reload_slot();
     // -- single widmo --
     void displaySpectrum3D();
+    void displaySidelobe();
     void display_single_spectrum();
     void kill_single_spectrum();
     // -- widmo dynamiczne --

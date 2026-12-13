@@ -57,6 +57,10 @@ SOURCES += \
     UI/calsection.cpp \
     UI/heat_map_widget.cpp \
     UI/single_spec_widget.cpp \
+    data/sidelobe_analysis.cpp \
+    interface/maser_catalogue.cpp \
+    interface/sidelobe_diagnostic.cpp \
+    UI/sidelobe_analysis_widget.cpp \
     UI/spectrum_3d_widget.cpp \
     UI/spectrum_workspace_models.cpp \
     UI/light_curve_widget.cpp \
@@ -102,6 +106,10 @@ HEADERS += \
     UI/heat_map_widget.h \
     UI/plot_backend_choice.h \
     UI/single_spec_widget.h \
+    data/sidelobe_analysis.h \
+    interface/maser_catalogue.h \
+    interface/sidelobe_diagnostic.h \
+    UI/sidelobe_analysis_widget.h \
     UI/spectrum_3d_widget.h \
     UI/spectrum_workspace_models.h \
     data/spectrum_comparison.h \

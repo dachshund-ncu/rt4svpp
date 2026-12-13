@@ -189,6 +189,16 @@ Surface clips adjacent compatible native spectra to the requested domain. Every 
 
 ### E.7 Sidelobe contamination diagnostics
 
+E.7 is implemented for maintainer review. **Advanced → Sidelobe Analysis**
+uses a local MaserDB snapshot, the versioned tapered annular aperture model,
+spherical candidate geometry, user-supplied pointing and observing scenarios,
+and native spectral comparison. The supported lines are 6.7 and 12.2 GHz
+methanol and 22 GHz water. The workspace exposes the assumptions behind
+conditional coupling and writes CSV, JSON and QPlotOC PNG diagnostics.
+[Implementation and verification](es-ist-gut-e7-report.md).
+
+The design notes below record the E.0 scientific audit that informed E.7.
+
 #### G.1 Instrument reference and verified model
 
 The RT4 Observer's Handbook v6.0 (February 2004) §II.2 gives the 32.0 m primary and 3.2 m secondary, a circularly symmetric Hankel transform and the taper in equation (II.1). Figure II.3 shows voltage and power for the annulus and `β=0.75`. §II.3 and Figure II.4 handle the secondary shadow and the eight support legs separately. [Handbook index](https://www.astro.uni.torun.pl/~kb/HandbRT32/HandbookRT32e.htm) · [Chapter II](https://www.astro.uni.torun.pl/~kb/HandbRT32/ChapterII.htm).
@@ -335,7 +345,7 @@ flowchart TD
 | E.5.1 — Adaptive storage | Review exact equivalence, the conservative memory policy and measured latency and memory trade-offs. Keep scientific approval for any lossy storage proposal separate. |
 | E.6 — Native 3D Spectrum | Review the bounded Waterfall and Surface, verified shared gap connectivity, native selection, CPU and GPU rendering, PNG and representative workload measurements. |
 | E.6.1 — Shared 3D viewport and temporal coverage | Review independent axis navigation, bidirectional velocity/MJD synchronization, complete eligible adjacency, native detail after narrowing the domain, and bounded, labeled coverage overviews. |
-| E.7 — Sidelobe diagnostic | Approve exact annular vs handbook approximation, angular/frequency domain, catalogue and model output. Add spectra and time series only under an approved comparison contract. Empirical interpretation needs independent instrument evidence. Independent scientific tests are required even if UI tests pass. |
+| E.7 — Sidelobe diagnostic | Local catalogue, exact annular model, signed pointing scenarios, native spectra and reproducible export are implemented. Maintainer review covers the forward domain and scientific limitations. Empirical interpretation still needs independent instrument evidence. [E.7 report](es-ist-gut-e7-report.md). |
 | E.8 — Final regression and release preparation | Repeat build, scientific references, mixed producer fixture admission/write-back on copies, independent renderer and native contexts, representative memory benchmarks, and the Linux/Windows/macOS packaging matrix. Review diagnostic/export reproducibility and command-line compatibility. Bidirectional observation selection between Dynamic Spectrum and `rms_section_widget` remains pending. Release operations require separate maintainer authorization. |
 
 Keep the proposed phase order. E.3 read-only fixture and metadata design, E.4 threshold review and E.7 model/catalogue decisions can proceed independently of UI implementation. Defer three-dimensional engineering until the E.5 ownership gate, and defer any empirically calibrated contamination estimates pending appropriate pointing and beam evidence. No requested item depends on G.7 renderer extraction.
