@@ -12,6 +12,7 @@
 #include <QStatusBar>
 #include <QSizeGrip>
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QInputDialog>
 #include <fitsio.h>
 #include <QFileDialog>
@@ -131,6 +132,12 @@ struct MapProbe {
     Colors gradient()const{return {view.colorMapping().palette()};}
     QImage viewportRaster()const{view.renderHost()->capture();return rt4plot::softwareMap(view.heatMapPlot->scene(),view.renderHost()->viewport(),dataRange());}
 };
+class CatalogueUrlReceiver : public QObject {
+    Q_OBJECT
+signals:
+    void opened(const QUrl& url);
+};
+
 class SessionTests : public QObject {
     Q_OBJECT
 
@@ -483,6 +490,17 @@ private slots:
         const auto fits=root.filePath("observation.fits");
         const auto methanol=root.filePath("methanol.csv"),water=root.filePath("water.csv");
         const auto snapshot=root.filePath("validated.json");
+        const QUrl downloadUrl("https://maserdb.net/download.pl");
+        const auto verifyDownloadHelp=[&](QDialog* dialog,const QColor& linkColor){
+            auto* link=dialog->findChild<QLabel*>("sidelobeCatalogueDownload");
+            QVERIFY(link && link->isVisible());
+            QVERIFY(link->text().contains(downloadUrl.toString()));
+            QCOMPARE(link->palette().color(QPalette::Link),linkColor);
+            auto* hint=dialog->findChild<QLabel*>("sidelobeCatalogueDownloadHint");
+            QVERIFY(hint && hint->isVisible());
+            QCOMPARE(hint->text(),QString("Download the CH₃OH (II class) and H₂O observation CSV files. "
+                                          "Grouped-object CSV files are optional."));
+        };
         copyFixture(earlyFixture,fits);
         const QByteArray header="detected,source_name,transition_id,ra,dec,frame,units\n";
         const QByteArray methanolBytes=header+"1,Methanol,ch3oh-6668,344.075,62.0303,J2000,Jy\n";
@@ -503,6 +521,13 @@ private slots:
             auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
             QVERIFY(reload && manage && candidates);
             QTRY_VERIFY(candidates->isEnabled());
+            QTimer::singleShot(0,view,[&]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto close=qScopeGuard([&]{dialog->reject();});
+                verifyDownloadHelp(dialog,QColor("#8CC9FF"));
+            });
+            manage->click();
             view->importFiles({methanol},"2026-12-13","met-release");
             QTRY_VERIFY(candidates->rowCount()==1 && candidates->isEnabled());
             const auto config=settings.value(settingsKey).toMap();
@@ -560,11 +585,43 @@ private slots:
         QTRY_VERIFY(status->isVisible() && status->text().contains("supported catalogue CSV schema"));
         QCOMPARE(contents(snapshot),original);
 
+        window.set_dark_mode(false);
         QTimer::singleShot(0,view,[&]{
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
             QVERIFY(dialog);
             const auto close=qScopeGuard([&]{dialog->reject();});
             QCOMPARE(dialog->objectName(),QString("sidelobeCatalogueManager"));
+            verifyDownloadHelp(dialog,QColor("#8E3D61"));
+            auto* link=dialog->findChild<QLabel*>("sidelobeCatalogueDownload");
+            QVERIFY(link);
+            {
+                CatalogueUrlReceiver receiver;
+                QSignalSpy opened(&receiver,&CatalogueUrlReceiver::opened);
+                QDesktopServices::setUrlHandler("https",&receiver,"opened");
+                const auto reset=qScopeGuard([]{QDesktopServices::unsetUrlHandler("https");});
+                QTest::mouseClick(link,Qt::LeftButton);
+                QCOMPARE(opened.size(),1);
+                QCOMPARE(opened.front().front().toUrl(),downloadUrl);
+            }
+            if(QGuiApplication::platformName()=="offscreen"){
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* fallback=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                    QVERIFY(fallback);
+                    auto closeFallback=qScopeGuard([&]{fallback->reject();});
+                    QCOMPARE(fallback->objectName(),QString("sidelobeCatalogueDownloadFallback"));
+                    QVERIFY(fallback->text().contains(downloadUrl.toString()));
+                    for(auto* button:fallback->buttons()){
+                        if(fallback->buttonRole(button)==QMessageBox::AcceptRole){
+                            closeFallback.dismiss();
+                            button->click();
+                            return;
+                        }
+                    }
+                    QFAIL("Copy URL button is missing");
+                });
+                QTest::mouseClick(link,Qt::LeftButton);
+                QCOMPARE(QApplication::clipboard()->text(),downloadUrl.toString());
+            }
             auto* files=dialog->findChild<QTableWidget*>("sidelobeCatalogueFiles");
             auto* details=dialog->findChild<QPlainTextEdit*>("sidelobeCatalogueDetails");
             auto* add=dialog->findChild<QPushButton*>("sidelobeCatalogueAdd");

@@ -8,6 +8,7 @@
 #include "data/velocity_grid.h"
 
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
 #include <QDesktopServices>
@@ -17,6 +18,7 @@
 #include <QDoubleValidator>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QLabel>
@@ -536,6 +538,32 @@ void SidelobeAnalysisWidget::manageCatalogues()
     dialog.setWindowTitle(tr("Manage catalogues"));
     dialog.resize(780,480);
     auto* layout=new QVBoxLayout(&dialog);
+    const QUrl downloadUrl(QStringLiteral("https://maserdb.net/download.pl"));
+    auto* download=new QLabel(&dialog);
+    download->setObjectName("sidelobeCatalogueDownload");
+    download->setTextFormat(Qt::RichText);
+    download->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    auto downloadPalette=download->palette();
+    downloadPalette.setColor(QPalette::Link,QColor(dark_?"#8CC9FF":"#8E3D61"));
+    download->setPalette(downloadPalette);
+    download->setText(QStringLiteral("<a href=\"%1\">%2</a>")
+        .arg(downloadUrl.toString(),tr("MaserDB download page").toHtmlEscaped()));
+    layout->addWidget(download,0,Qt::AlignLeft);
+    auto* downloadHint=label(tr("Download the CH₃OH (II class) and H₂O observation CSV files. "
+                                "Grouped-object CSV files are optional."),&dialog);
+    downloadHint->setObjectName("sidelobeCatalogueDownloadHint");
+    layout->addWidget(downloadHint);
+    connect(download,&QLabel::linkActivated,&dialog,[&dialog,downloadUrl]{
+        if(QDesktopServices::openUrl(downloadUrl))return;
+        QMessageBox fallback(QMessageBox::Warning,tr("Could not open MaserDB"),
+            tr("Copy the URL and open it manually.\n%1").arg(downloadUrl.toString()),QMessageBox::Close,&dialog);
+        fallback.setObjectName("sidelobeCatalogueDownloadFallback");
+        fallback.setTextFormat(Qt::PlainText);
+        fallback.setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        auto* copy=fallback.addButton(tr("Copy URL"),QMessageBox::AcceptRole);
+        fallback.exec();
+        if(fallback.clickedButton()==copy)QGuiApplication::clipboard()->setText(downloadUrl.toString());
+    });
     auto* files=table({tr("Original file"),tr("Catalogue type"),tr("Supported transitions"),tr("Accepted"),tr("Retrieved")},&dialog);
     files->setObjectName("sidelobeCatalogueFiles");
     files->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
