@@ -6,9 +6,18 @@ export RT4SVPP_VERSION
 architecture=$(uname -m)
 [[ "$architecture" == arm64 || "$architecture" == x86_64 ]]
 export CXX=clang++
-brew list --versions qtbase qtsvg ccfits cfitsio
-qt="$(brew --prefix qtbase)"
-qt_svg="$(brew --prefix qtsvg)"
+brew_formulae=(ccfits cfitsio)
+if [[ -n "${RT4SVPP_QT_PREFIX:-}" ]]; then
+  qt="$RT4SVPP_QT_PREFIX"
+  qt_svg="$qt"
+else
+  brew_formulae+=(qtbase qtsvg)
+  qt="$(brew --prefix qtbase)"
+  qt_svg="$(brew --prefix qtsvg)"
+fi
+brew list --versions "${brew_formulae[@]}"
+qt_version=$("$qt/bin/qmake" -query QT_VERSION)
+printf 'Packaging macOS %s with Qt %s from %s\n' "$architecture" "$qt_version" "$qt"
 export CCFITS_PREFIX=$(brew --prefix ccfits)
 export PKG_CONFIG_PATH="$(brew --prefix cfitsio)/lib/pkgconfig"
 work="$PWD/build/macos"
@@ -46,8 +55,8 @@ cp LICENSE.md "$notices/RT4SVPP.txt"
 cp packaging/GPL-3.0.txt "$notices/"
 cp images/lucide/LICENSE "$notices/Lucide.txt"
 # Include notices and record the exact Homebrew kegs for third-party source lookup.
-dependencies=$(brew deps --installed --union qtbase qtsvg ccfits cfitsio)
-printf '%s\n' qtbase qtsvg ccfits cfitsio "$dependencies" | sort -u |
+dependencies=$(brew deps --installed --union "${brew_formulae[@]}")
+printf '%s\n' "${brew_formulae[@]}" "$dependencies" | sort -u |
   while read -r formula; do
     [[ -z "$formula" ]] || brew list --versions "$formula"
   done > "$notices/Homebrew-formulas.txt"
@@ -61,14 +70,32 @@ while read -r formula _; do
   fi
 done < "$notices/Homebrew-formulas.txt"
 
-# Some bottles omit the upstream license files. Fetch the source archives
-# through the installed formulas so Homebrew verifies their checksums.
+# Extract Qt notices from source archives matching the deployed SDK or kegs.
 for formula in qtbase qtsvg; do
-  brew fetch --build-from-source "$formula"
-  source_archive=$(brew --cache --build-from-source "$formula")
+  if [[ -n "${RT4SVPP_QT_PREFIX:-}" ]]; then
+    case "$qt_version/$formula" in
+      6.12.1/qtbase) checksum=cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53 ;;
+      6.12.1/qtsvg) checksum=6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1 ;;
+      *) echo "No Qt SDK source checksum recorded for $qt_version/$formula" >&2; exit 1 ;;
+    esac
+    archive_name="$formula-everywhere-src-$qt_version.tar.xz"
+    source_archive="$work/$archive_name"
+    curl --fail --location --retry 3 --output "$source_archive" \
+      "https://download.qt.io/official_releases/qt/${qt_version%.*}/$qt_version/submodules/$archive_name"
+    printf '%s  %s\n' "$checksum" "$source_archive" | shasum -a 256 -c -
+  else
+    brew fetch --build-from-source "$formula"
+    source_archive=$(brew --cache --build-from-source "$formula")
+  fi
+  mkdir -p "$notices/$formula"
   tar -xf "$source_archive" -C "$notices/$formula" --strip-components 1 --include '*/LICENSES/*'
   test -f "$notices/$formula/LICENSES/LGPL-3.0-only.txt"
 done
+if [[ -n "${RT4SVPP_QT_PREFIX:-}" ]]; then
+  printf 'Qt SDK %s (qtbase, qtsvg)\nhttps://download.qt.io/official_releases/qt/%s/%s/submodules/\n' \
+    "$qt_version" "${qt_version%.*}" "$qt_version" > "$notices/Qt-SDK.txt"
+fi
+# Homebrew can omit the upstream CFITSIO notice from its bottle.
 if [[ ! -f "$notices/cfitsio/License.txt" ]]; then
   brew fetch --build-from-source cfitsio
   source_archive=$(brew --cache --build-from-source cfitsio)
@@ -82,16 +109,62 @@ fi
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-staging="$work/dmg"
-mkdir "$staging"
+image="$PWD/dist/rt4svpp-${RT4SVPP_VERSION}-macos-${architecture}.dmg"
+# Keep partial images out of the artifact set and on the same filesystem as the final DMG.
+dmg_work=$(mktemp -d "$PWD/dist/.dmg.XXXXXXXX")
+staging="$dmg_work/staging"
+mountpoint="$dmg_work/volume"
+mounted=false
+cleanup_dmg() {
+  local status=$?
+  if "$mounted" && ! hdiutil detach "$mountpoint"; then
+    echo "Could not detach $mountpoint during cleanup. Leaving $dmg_work in place." >&2
+    return 1
+  fi
+  # Never recursively remove a path that may still contain a mounted volume.
+  if [[ -d "$mountpoint" ]] && ! rmdir "$mountpoint"; then
+    echo "Could not remove $mountpoint safely. Leaving $dmg_work in place." >&2
+    return 1
+  fi
+  rm -rf -- "$dmg_work" || return 1
+  return "$status"
+}
+trap cleanup_dmg EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir "$staging" "$mountpoint"
 ditto "$app" "$staging/RT4SV++.app"
 ln -s /Applications "$staging/Applications"
-image="$PWD/dist/rt4svpp-${RT4SVPP_VERSION}-macos-${architecture}.dmg"
-hdiutil create -volname RT4SVPP -srcfolder "$staging" -format UDZO "$image"
-mountpoint=$(mktemp -d)
-trap 'rmdir "$mountpoint"' EXIT
-hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$image"
-trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
+
+create_log="$dmg_work/hdiutil-create.log"
+for attempt in 1 2 3 4; do
+  candidate="$dmg_work/attempt-$attempt.dmg"
+  echo "Creating macOS $architecture disk image (attempt $attempt/4)"
+  if LC_ALL=C hdiutil create -verbose -volname RT4SVPP -srcfolder "$staging" -format UDZO \
+    "$candidate" > "$create_log" 2>&1; then
+    cat "$create_log"
+    break
+  else
+    create_status=$?
+  fi
+  cat "$create_log" >&2
+  rm -f -- "$candidate"
+  if [[ "$attempt" -eq 4 ]] || ! grep -qi '^hdiutil: create failed - resource busy[[:space:]]*$' "$create_log"; then
+    echo "hdiutil create failed on attempt $attempt (exit $create_status)" >&2
+    df -h "$dmg_work" >&2 || true
+    hdiutil info >&2 || true
+    exit "$create_status"
+  fi
+  delay=$((attempt * 2))
+  echo "Disk image creation was busy. Retrying in ${delay}s." >&2
+  sleep "$delay"
+done
+if [[ ! -s "$candidate" ]]; then
+  echo "hdiutil reported success without producing a nonempty disk image: $candidate" >&2
+  exit 1
+fi
+hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$candidate"
+mounted=true
 codesign --verify --deep --strict "$mountpoint/RT4SV++.app"
 plist="$mountpoint/RT4SV++.app/Contents/Info.plist"
 for key in CFBundleShortVersionString CFBundleVersion; do
@@ -99,3 +172,6 @@ for key in CFBundleShortVersionString CFBundleVersion; do
 done
 python3 packaging/smoke-test.py "$mountpoint/RT4SV++.app/Contents/MacOS/rt4sv++" \
   --expected-version "$RT4SVPP_VERSION" --clean-runtime --gui-platform cocoa
+hdiutil detach "$mountpoint"
+mounted=false
+mv -f "$candidate" "$image"
