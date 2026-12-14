@@ -40,7 +40,8 @@ spectral_container::VelocityAverage spectral_container::averageOverVelocity(int 
     validateChannelRange(first, last);
     const auto& velocity = observation(0).velocityKmPerSecond;
     VelocityAverage result{first, last, velocity[first - 1], velocity[last - 1],
-                          spectral_analysis::mean(velocity.values(), first, last), intensityUnit(), {}, VelocityAverage::Mode::LegacyChannels, {}, 0};
+                          spectral_analysis::mean(velocity.values(), first, last), intensityUnit(), {}, VelocityAverage::Mode::LegacyChannels, {}, 0,
+                          noiseEstimator(), rmsWindows()};
     result.epochs.reserve(size());
     for (const auto& epoch : observations()) {
         result.epochs.push_back(nativeRow(epoch, result.epochs.size()+1, first, last));
@@ -54,7 +55,8 @@ spectral_container::VelocityAverage spectral_container::lightCurveAtVelocity(dou
 {
     validateEpochRange(1,1);
     if (!std::isfinite(velocity)) throw std::invalid_argument("Invalid requested velocity");
-    VelocityAverage result{referenceChannel,referenceChannel,velocity,velocity,velocity,intensityUnit(),{},VelocityAverage::Mode::LegacyChannels,{},0};
+    VelocityAverage result{referenceChannel,referenceChannel,velocity,velocity,velocity,intensityUnit(),{},VelocityAverage::Mode::LegacyChannels,{},0,
+                          noiseEstimator(), rmsWindows()};
     result.mode=VelocityAverage::Mode::NearestVelocity;
     if (referenceEpoch) {
         validateEpochRange(referenceEpoch,referenceEpoch);
@@ -79,7 +81,8 @@ spectral_container::VelocityAverage spectral_container::averageVelocityInterval(
     validateEpochRange(1,1);
     if (!std::isfinite(lower) || !std::isfinite(upper) || lower>upper)
         throw std::invalid_argument("Invalid velocity interval (km/s)");
-    VelocityAverage result{first,last,lower,upper,lower+(upper-lower)/2,intensityUnit(),{},VelocityAverage::Mode::LegacyChannels,{},0};
+    VelocityAverage result{first,last,lower,upper,lower+(upper-lower)/2,intensityUnit(),{},VelocityAverage::Mode::LegacyChannels,{},0,
+                          noiseEstimator(), rmsWindows()};
     result.mode=VelocityAverage::Mode::VelocityInterval;
     if (ref) {
         validateEpochRange(ref,ref);
@@ -141,6 +144,7 @@ void spectral_container::exportVelocityAverage(const VelocityAverage& result, bo
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(averVel, exportSeparator());
+    table.noiseProvenance(result.noiseEstimator, result.noiseWindows);
     const bool mixed = result.unitDiagnostic().mixed();
     table.intensityComment(result.intensityUnit);
     table.unitWarning(result.unitDiagnostic());

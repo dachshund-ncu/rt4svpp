@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QtGui>
 #include <fstream>
+#include <atomic>
 #include <vector>
 #include <stdlib.h>
 #include "data/spectral_container.h"
@@ -33,6 +34,8 @@
 using namespace std;
 
 class RenderingControls;
+class Spectrum3DWidget;
+class SidelobeAnalysisWidget;
 
 class body : public QMainWindow
 {
@@ -42,6 +45,10 @@ class body : public QMainWindow
     spectral_container dataTable;
     rt4plot::ResourceManager plotResources;
     RenderingControls* renderingControls=nullptr;
+    Spectrum3DWidget* spectrum3D_=nullptr;
+    QAction* openSpectrum3D_=nullptr;
+    SidelobeAnalysisWidget* sidelobe_=nullptr;
+    QAction* openSidelobe_=nullptr;
 
 public:
     explicit body(
@@ -67,10 +74,11 @@ public:
     // -- do widma dynamicznego --
     heat_map_widget * dynspecWidget = new heat_map_widget(&dataTable, &plotResources);
     // -- do single spectrum --
-    single_spec_widget * ssWidget = new single_spec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView());
+    single_spec_widget * ssWidget = new single_spec_widget(&dataTable,dynspecWidget->nativeView(),&plotResources);
     // -- do RMS section --
     light_curve_widget* lightCurveWidget = new light_curve_widget(&dataTable,&plotResources);
-    Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView());
+    Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView(),
+        [this]{return dynspecWidget->heatMapPlot->yAxis->range();});
     QComboBox* integrationExportMode = nullptr;
     QSpinBox* integrationReference = nullptr;
     QLineEdit *integrationExportLower=nullptr,*integrationExportUpper=nullptr;
@@ -156,7 +164,6 @@ public:
     QAction * showCV = new QAction(dynSpecM);
     // SINGLE SPECTRUM
     QAction * exportAllSpectraA = new QAction(singSpecM);
-    QAction * displayOnSingleSpecA = new QAction(singSpecM);
     QAction * setDefaultRangeA = new QAction(singSpecM);
     QAction * eraseLastGraphA = new QAction(singSpecM);
     QAction * exportSpectraFromGraphA = new QAction(singSpecM);
@@ -293,7 +300,7 @@ private:
         const std::function<void(
             const spectral_container::ProgressCallback&,
             const spectral_container::CancelCallback&
-        )>& loader
+        )>& loader, const std::atomic<bool>& warnFull, bool* retryLazy = nullptr
     );
     
 public slots:
@@ -304,6 +311,8 @@ public slots:
     void loadTimeSeriesWrapper(QFileDialog * fileDialog);
     void reload_slot();
     // -- single widmo --
+    void displaySpectrum3D();
+    void displaySidelobe();
     void display_single_spectrum();
     void kill_single_spectrum();
     // -- widmo dynamiczne --

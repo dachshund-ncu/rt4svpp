@@ -99,7 +99,7 @@ public:
     // coordinate mutation. Ordinary setSource remains valid for live accessors.
     void setStableSource(std::size_t count,SeriesData::Accessor access,bool sorted=true){native_.reset();data_.set(count,std::move(access),sorted,true);}
     void setData(QVector<double> keys,QVector<double> values,bool sorted=false); // explicit small results/annotations
-    void setNative(const DatasetView&,std::size_t epoch,Polarization,bool normalized=false);
+    void setNative(const DatasetView&,std::size_t epoch,Polarization,bool normalized=false,bool residentOnly=false);
     void setPen(QPen p){pen_=std::move(p);}
     QPen pen()const{return pen_;}
     void setName(QString name){name_=std::move(name);}
@@ -304,6 +304,8 @@ public:
     void setInteractions(Interactions i){interactions_=i;}
     Interactions interactions()const{return interactions_;}
     void setSelectionRectMode(SelectionRectMode m){selectionMode_=m;}
+    // A custom picker owns point selection for this chart.
+    void setPointSelectionHandler(std::function<void(QPointF)> handler){pointSelectionHandler_=std::move(handler);}
     void replot(RefreshPriority=Queued);
     void collectObsolete();
     void setRetainHiddenSurface(bool retain){retainHiddenSurface_=retain;}
@@ -319,6 +321,7 @@ signals:
     void beforeReplot();
     void afterReplot();
     void selectionChangedByUser();
+    void plotClicked(QPointF coordinate);
     void mouseMoveSignal(QMouseEvent*);
 protected:
     void mousePressEvent(QMouseEvent*)override;
@@ -336,6 +339,7 @@ private:
     std::shared_ptr<QList<QPointer<Chart>>> marginGroup_;
     void rebuildScene();
     void selectAt(QPointF);
+    std::function<void(QPointF)> pointSelectionHandler_;
     Scene ownedScene_;Scene& scene_;ResourceManager* resources_;RenderHost* host_;ChartArea area_{this};ChartLegend legend_;
     QList<Series*> graphs_;QList<ErrorSeries*> errors_;QList<Annotation*> annotations_;
     Interactions interactions_=Zoom;SelectionRectMode selectionMode_=NoBox;

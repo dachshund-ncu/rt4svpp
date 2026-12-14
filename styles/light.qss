@@ -41,8 +41,23 @@ QTabWidget#rmsTools::pane {
     border-color: #D6C4CC;
 }
 
+QTableView[spectrumWorkspaceTable="true"] {
+    background-color: #FFF8FA;
+    border: 1px solid #D6C4CC;
+    border-radius: 6px;
+}
+
+QTableView[spectrumWorkspaceTable="true"] QHeaderView::section,
+QSplitter#singleSpectrumSplitter::handle {
+    background-color: #F3DFE7;
+}
+
 QDialog,
 QWidget[appSurface="dialog"] {
+    background-color: #F5E9EE;
+}
+
+QTextEdit#updateMessage {
     background-color: #F5E9EE;
 }
 

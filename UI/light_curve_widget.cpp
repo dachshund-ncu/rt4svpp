@@ -1,3 +1,4 @@
+#include "scientific_stroke.h"
 #include "UI/plot_backend_choice.h"
 #include "decimal_year_axis.h"
 #include "export_destination.h"
@@ -293,7 +294,7 @@ void light_curve_widget::style()
     for (std::size_t i = 0; i < curves.size(); ++i) {
         auto& curve = curves[i];
         QColor color = QColor::fromRgb((dark ? night : light)[i % 8]);
-        curve.graph->setPen(QPen(color, curveList->currentRow()==int(i)?2:1));
+        curve.graph->setPen(scientific_stroke::trace(color, curveList->currentRow()==int(i)?scientific_stroke::emphasized:scientific_stroke::ordinary));
         const bool visible=curveList->item(int(i))&&curveList->item(int(i))->checkState()==Qt::Checked;
         curve.graph->setVisible(visible);curve.errors->setVisible(visible);
         QPixmap swatch(28,28);swatch.setDevicePixelRatio(2);swatch.fill(Qt::transparent);
@@ -302,7 +303,7 @@ void light_curve_widget::style()
         curve.graph->setLineStyle(connected->isChecked() ? rt4plot::Series::Connected : rt4plot::Series::Disconnected);
         curve.graph->setScatterStyle(markers->isChecked() ? rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, color, 5) : rt4plot::MarkerStyle());
         color.setAlpha(90);
-        curve.errors->setPen(QPen(color));
+        curve.errors->setPen(QPen(color, scientific_stroke::errorBar));
     }
     plot->legend->setVisible(legend->isChecked() && !curves.empty());
     plot->replot(rt4plot::Chart::Queued);
@@ -336,9 +337,9 @@ void light_curve_widget::exportCurves()
     const auto initial = QString::fromStdString(dataset->getVelocityAverageFileName(*curves.front().result));
     if (curves.size() == 1) {
         const auto path = chooseExportPath(this, initial.toStdString());
-        if (path) runDataAction(this, tr("Light curve export error"), [&] {
+        if (path && runDataAction(this, tr("Light curve export error"), [&] {
             dataset->exportVelocityAverage(*curves.front().result, dataset->includesIsoTime(), *path);
-        });
+        }) && automaticExportDestination()) showExportComplete(this, {*path});
         return;
     }
     const auto directory = automaticExportDestination() ? QFileInfo(initial).absolutePath() :
@@ -358,8 +359,8 @@ void light_curve_widget::exportCurves()
     if (std::any_of(paths.begin(), paths.end(), [](const auto& path) { return QFileInfo::exists(QString::fromStdString(path)); }) &&
         QMessageBox::question(this, tr("Overwrite exports?"), tr("Replace existing files with the collected results?")) != QMessageBox::Yes)
         return;
-    runDataAction(this, tr("Light curve export error"), [&] {
+    if (runDataAction(this, tr("Light curve export error"), [&] {
         for (std::size_t i = 0; i < curves.size(); ++i)
             dataset->exportVelocityAverage(*curves[i].result, dataset->includesIsoTime(), paths[i]);
-    });
+    }) && automaticExportDestination()) showExportComplete(this, paths);
 }

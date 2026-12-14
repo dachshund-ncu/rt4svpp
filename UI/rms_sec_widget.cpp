@@ -1,16 +1,19 @@
+#include "scientific_stroke.h"
 #include <QElapsedTimer>
 #include <QSignalBlocker>
 #include <QLocale>
 #include <QScopeGuard>
 #include <QShowEvent>
 #include <QHideEvent>
+#include <QInputDialog>
 #include "UI/plot_backend_choice.h"
 #include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "rms_sec_widget.h"
 
-Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,const rt4plot::DatasetView* native)
-               : dataTable(dataTable),native_(native?native:&localView_)
+Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,
+                               const rt4plot::DatasetView* native, std::function<rt4plot::Range()> velocityViewport)
+               : dataTable(dataTable),native_(native?native:&localView_),velocityViewport_(std::move(velocityViewport))
 {
     RmsVsTime=new rt4plot::Chart(RmsVsTime_w,resources,nullptr,applicationPlotBackend());tsysVsTime=new rt4plot::Chart(tsysVsTime_w,resources,nullptr,applicationPlotBackend());intVsTime=new rt4plot::Chart(intVsTime_w,resources,nullptr,applicationPlotBackend());
     spectrumOnPopupWindow=new rt4plot::Chart(spectrumOnPopupWindow_w,resources,nullptr,applicationPlotBackend());
@@ -32,9 +35,17 @@ setUpPopupWindow();
     integrationTimer_.setInterval(5);
     connect(&integrationTimer_,&QTimer::timeout,this,&Rms_sec_widget::pollIntegration);
     connect(integrationMode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{
+        if (integrationMode->currentIndex() == ViewportSnapshot) {
+            if (!capturedViewport_) {
+                captureIntegrationViewport();
+                return;
+            }
+            showCapturedBounds();
+        }
         integrationControlsChanged();
         if(isVisible())startIntegration(true);
     });
+    connect(captureViewport_, &QPushButton::clicked, this, &Rms_sec_widget::captureIntegrationViewport);
     for(auto* edit:{integrationLower,integrationUpper}){
         connect(edit,&QLineEdit::textChanged,this,[this]{integrationControlsChanged();});
         connect(edit,&QLineEdit::returnPressed,this,[this]{startIntegration(true);});
@@ -44,7 +55,14 @@ setUpPopupWindow();
 
 Rms_sec_widget::~Rms_sec_widget(){stopIntegration();delete RmsVsTime;delete tsysVsTime;delete intVsTime;delete spectrumOnPopupWindow;}
 void Rms_sec_widget::clearData(){
+    capturedViewport_.reset();
     stopIntegration();preparedRevision_.reset();requestedRevision_.reset();displayedIntegration_.reset();integrationFailed_=false;
+    selected_.reset();
+    observationRows_.clear();
+    if(native_==&localView_)localView_.clear();
+    closePopupWindowSlot();
+    indexOfTheSpectrum=0;
+    updateObservationHighlights();
     for(auto* plot:{RmsVsTime,tsysVsTime,intVsTime,spectrumOnPopupWindow}){
         for(auto* graph:plot->graphs())graph->data()->clear();
         plot->collectObsolete();plot->replot();
@@ -70,7 +88,9 @@ void Rms_sec_widget::setUpButtons()
     // -- teksty --
     recalculateIntegration->setText("Recalculate integration");
     exportRmsVsTme->setText("Export rms vs time");
-    exportTintVsTme->setText("Export Integrated flux vs time");
+    exportTintVsTme->setText(tr("Export…"));
+    exportTintVsTme->setAccessibleName(tr("Export integrated flux"));
+    exportTintVsTme->setToolTip(tr("Export integrated flux for the displayed domain."));
     exportTsysVsTme->setText("Export Tsys vs time");
     exportAllVSTme->setText("Export all of the above");
     showSelectedSpectrum->setText("Show selected spectrum");
@@ -78,7 +98,12 @@ void Rms_sec_widget::setUpButtons()
     flagOnPopupWindow->setText("Flag");
     autoscaleGraphs->setText("Rescale");
     // -- text edity --
-    integrationMode->addItems({tr("Full native range"),tr("Velocity interval")});
+    integrationMode->addItems({tr("Full native velocity range"),tr("Manual velocity bounds")});
+    if (velocityViewport_) integrationMode->addItem(tr("Captured Dynamic Spectrum viewport"));
+    captureViewport_->setText(tr("Use current viewport"));
+    captureViewport_->setObjectName("diagnosticUseViewport");
+    captureViewport_->setToolTip(tr("Capture the Dynamic Spectrum velocity bounds for all observation times."));
+    captureViewport_->setVisible(bool(velocityViewport_));
     integrationMode->setObjectName("diagnosticIntegrationMode");
     integrationLower->setObjectName("diagnosticIntegrationLower");
     integrationUpper->setObjectName("diagnosticIntegrationUpper");
@@ -254,9 +279,9 @@ void Rms_sec_widget::setUpPlottables()
         spectrumOnPopupWindow->graph(i)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
         // -- selected pens --
         // -- setting pens --
-        RmsVsTime->graph(i)->setPen(pensForGraphs[i]);
-        intVsTime->graph(i)->setPen(pensForGraphs[i]);
-        spectrumOnPopupWindow->graph(i)->setPen(pensForGraphs[i]);
+        RmsVsTime->graph(i)->setPen(scientific_stroke::trace(pensForGraphs[i].color()));
+        intVsTime->graph(i)->setPen(scientific_stroke::trace(pensForGraphs[i].color()));
+        spectrumOnPopupWindow->graph(i)->setPen(scientific_stroke::trace(pensForGraphs[i].color()));
         // -- setting visibilities --
         if (i != 0)
         {
@@ -270,19 +295,26 @@ void Rms_sec_widget::setUpPlottables()
         spectrumOnPopupWindow->graph(i)->setName(names[i].c_str());
         // ---------------------------
         // -- selection --
-        RmsVsTime->graph(i)->setSelectable(true);
-        intVsTime->graph(i)->setSelectable(true);
         spectrumOnPopupWindow->graph(i)->setSelectable(true);
     }
     // -- setup tsys vs time --
     tsysVsTime->addGraph();
     tsysVsTime->graph(0)->setLineStyle(rt4plot::Series::Disconnected);
     tsysVsTime->graph(0)->setScatterStyle(rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc, 4));
-    tsysVsTime->graph(0)->setPen(pensForGraphs[0]);
-    tsysVsTime->graph(0)->setSelectable(true);
-    connect(RmsVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnRms() ) );
-    connect(tsysVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnTsys() ) );
-    connect(intVsTime, SIGNAL( selectionChangedByUser() ), this, SLOT(setSelectionOnInt() ) );
+    tsysVsTime->graph(0)->setPen(scientific_stroke::trace(pensForGraphs[0].color()));
+    const std::array<rt4plot::Chart*,3> plots{RmsVsTime,tsysVsTime,intVsTime};
+    for(std::size_t i=0;i<plots.size();++i){
+        auto* plot=plots[i];
+        plot->setPointSelectionHandler([this,plot](QPointF pixel){pickObservation(*plot,pixel);});
+        auto* line=new rt4plot::StraightLineAnnotation(plot);
+        line->setVisible(false);
+        line->setPen(scientific_stroke::trace(selectionColor_));
+        selectionLines_[i]=line;
+        for(auto* graph:plot->graphs()){
+            graph->selectionPen=scientific_stroke::trace(selectionColor_);
+            graph->selectionRadius=4.5;
+        }
+    }
 }
 
 void Rms_sec_widget::placeOnGrid()
@@ -290,7 +322,10 @@ void Rms_sec_widget::placeOnGrid()
     RmsVsTime_layout->addWidget(RmsVsTime);
     tsysVsTime_layout->addWidget(tsysVsTime);
     intVsTime_layout->addWidget(intVsTime,1);
-    intVsTime_layout->addWidget(activeIntegration);
+    auto* integrationStatus = new QHBoxLayout;
+    integrationStatus->addWidget(activeIntegration,1);
+    integrationStatus->addWidget(exportTintVsTme);
+    intVsTime_layout->addLayout(integrationStatus);
     // -- grid ma szerokość 16x16 --
     // -- dodajemy trzy ploty --
     grid->addWidget(RmsVsTime_w, 0, 0, 8, 8);
@@ -310,10 +345,17 @@ void Rms_sec_widget::placeOnGrid()
     plotSettingsGrid->addWidget(showCross,             3,3,1,1);
     plotSettingsGrid->addWidget(showSelectedSpectrum, 4,0,1,2);
     plotSettingsGrid->addWidget(autoscaleGraphs,      4,2,1,2);
+    chooseObservation_->setObjectName("diagnosticChooseObservation");
+    chooseObservation_->setText(tr("Choose observation…"));
+    goToObservation_->setObjectName("diagnosticGoToObservation");
+    goToObservation_->setText(tr("Go to selected observation"));
+    plotSettingsGrid->addWidget(chooseObservation_,5,0,1,2);
+    plotSettingsGrid->addWidget(goToObservation_,5,2,1,2);
+    connect(chooseObservation_,&QPushButton::clicked,this,&Rms_sec_widget::chooseObservation);
+    connect(goToObservation_,&QPushButton::clicked,this,&Rms_sec_widget::goToSelectedObservation);
     // -- data export --
     exportVbox->addWidget(exportRmsVsTme);
     exportVbox->addWidget(exportTsysVsTme);
-    exportVbox->addWidget(exportTintVsTme);
     exportVbox->addWidget(exportAllVSTme);
     dataExportGrid->addLayout(exportVbox, 0,0);
     // ---- row stretche ---
@@ -329,7 +371,8 @@ void Rms_sec_widget::placeOnGrid()
     otherToolsGrid->addWidget(endIntegrateLabel,3,0,1,2);
     otherToolsGrid->addWidget(integrationUpper,3,2,1,2);
     otherToolsGrid->addWidget(recalculateIntegration,4,0,1,4);
-    otherToolsGrid->setRowStretch(5,1);
+    otherToolsGrid->addWidget(captureViewport_,5,0,1,4);
+    otherToolsGrid->setRowStretch(6,1);
     tabTools->setObjectName("rmsTools");
     tabTools->addTab(plotSettings,tr("Plot settings"));
     tabTools->addTab(dataExport,tr("Data export"));
@@ -494,11 +537,10 @@ void Rms_sec_widget::fillWithData()
     const bool fresh=!preparedRevision_||preparedRevision_->dataset!=revision.dataset;
     const bool rmsChanged=fresh||preparedRevision_->rms!=revision.rms;
     if(fresh){
-        clearGraphSelections();indexOfTheSpectrum=0;
+        indexOfTheSpectrum=0;
         if(popupWindowOpened)closePopupWindowSlot();
         if(native_==&localView_)localView_.publish(*dataTable);
         const auto unit=QString::fromStdString(dataTable->intensityUnit());
-        RmsVsTime->yAxis->setLabel(unit.isEmpty()?tr("RMS (undeclared)"):tr("RMS (%1)").arg(unit));
         integralLabel_=unit.isEmpty()?tr("Integral (undeclared × km/s)"):tr("Integral (%1 km/s)").arg(unit);
         spectrumOnPopupWindow->yAxis->setLabel(unit.isEmpty()?tr("Amplitude (undeclared)"):tr("Amplitude (%1)").arg(unit));
         // New datasets default to full coverage, not the map camera.
@@ -509,23 +551,25 @@ void Rms_sec_widget::fillWithData()
             low=std::min(low,std::min(axis.front(),axis.back()));
             high=std::max(high,std::max(axis.front(),axis.back()));
         }
-        integrationMode->setCurrentIndex(0);
+        integrationMode->setCurrentIndex(FullNative);
+        capturedViewport_.reset();
         integrationLower->setText(QString::number(low,'g',17));
         integrationUpper->setText(QString::number(high,'g',17));
         integrationControlsChanged();
-        tsysVsTime->graph(0)->setStableSource(dataTable->size(),[this](std::size_t i){
-            if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
-            const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.systemTemperature};});
+        setObservationSeries(*tsysVsTime->graph(0),[this](std::size_t i){return dataTable->observation(i).systemTemperature;});
         fitY(tsysVsTime);tsysVsTime->replot();
     }
     if(rmsChanged){
-        for(int pol=0;pol<4;++pol)RmsVsTime->graph(pol)->setStableSource(dataTable->size(),[this,pol](std::size_t i){
-            if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
-            const auto& o=dataTable->observation(i);return rt4plot::Point{o.mjd,o.rms[pol]};});
+        const auto unit = QString::fromStdString(dataTable->intensityUnit());
+        const auto label = QString::fromLatin1(noiseEstimatorLabel(dataTable->noiseEstimator()));
+        RmsVsTime->yAxis->setLabel(unit.isEmpty() ? label : tr("%1 (%2)").arg(label, unit));
+        for(int pol=0;pol<4;++pol)
+            setObservationSeries(*RmsVsTime->graph(pol),[this,pol](std::size_t i){return dataTable->observation(i).rms[pol];});
         fitY(RmsVsTime);RmsVsTime->replot();
     }
     if(fresh)autoscaleTimeAxes();
     preparedRevision_=revision;
+    updateObservationHighlights();
     startIntegration();
 }
 void Rms_sec_widget::fitY(rt4plot::Chart* plot)
@@ -641,11 +685,12 @@ void Rms_sec_widget::publishIntegration(std::shared_ptr<const IntegrationResult>
     displayedIntegration_=std::move(result);
     if(fluxChanged){
         intVsTime->yAxis->setLabel(integralLabel_);
-        intVsTime->setToolTip({});
+        const auto warning = dataTable->unitDiagnostic().warning();
+        intVsTime->setToolTip(QString::fromStdString(warning));
         const auto values=displayedIntegration_->flux;
-        for(int pol=0;pol<4;++pol)intVsTime->graph(pol)->setStableSource((*values)[pol].size(),[this,values,pol](std::size_t i){
-            if(i>=dataTable->size())return rt4plot::Point{NAN,NAN};
-            return rt4plot::Point{dataTable->observation(i).mjd,(*values)[pol][i]};});
+        for(int pol=0;pol<4;++pol)
+            setObservationSeries(*intVsTime->graph(pol),[values,pol](std::size_t i){return (*values)[pol][i];});
+        updateObservationHighlights();
         fitY(intVsTime);intVsTime->replot();
     }
     exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
@@ -676,7 +721,11 @@ plot->yAxis->setRange(min_y - (0.05 * diffrence_y), max_y + (0.05 * diffrence_y)
 
 Rms_sec_widget::Selection Rms_sec_widget::selectedIntegration() const
 {
-    if(integrationMode->currentIndex()==0)return Selection::full();
+    if(integrationMode->currentIndex()==FullNative)return Selection::full();
+    if (integrationMode->currentIndex() == ViewportSnapshot) {
+        if (!capturedViewport_) throw std::invalid_argument("Capture a Dynamic Spectrum velocity viewport.");
+        return Selection::velocity(capturedViewport_->lower, capturedViewport_->upper);
+    }
     bool a=false,b=false;
     const auto lo=QLocale::c().toDouble(integrationLower->text(),&a);
     const auto hi=QLocale::c().toDouble(integrationUpper->text(),&b);
@@ -684,9 +733,33 @@ Rms_sec_widget::Selection Rms_sec_widget::selectedIntegration() const
         throw std::invalid_argument("Enter finite, ordered velocity bounds (lower <= upper).");
     return Selection::velocity(lo,hi);
 }
+void Rms_sec_widget::showCapturedBounds()
+{
+    const QSignalBlocker lower(integrationLower), upper(integrationUpper);
+    integrationLower->setText(QString::number(capturedViewport_->lower,'g',17));
+    integrationUpper->setText(QString::number(capturedViewport_->upper,'g',17));
+}
+
+void Rms_sec_widget::captureIntegrationViewport()
+{
+    if (!velocityViewport_ || dataTable->empty()) return;
+    const auto range = velocityViewport_();
+    if (!range.valid()) return;
+    capturedViewport_ = range;
+    const QSignalBlocker mode(integrationMode);
+    integrationMode->setCurrentIndex(ViewportSnapshot);
+    showCapturedBounds();
+    integrationControlsChanged();
+    startIntegration();
+}
+
 void Rms_sec_widget::integrationControlsChanged()
 {
-    const bool explicitRange=integrationMode->currentIndex()==1;
+    const bool explicitRange=integrationMode->currentIndex()!=FullNative;
+    const bool snapshot = integrationMode->currentIndex() == ViewportSnapshot;
+    integrationLower->setReadOnly(snapshot);
+    integrationUpper->setReadOnly(snapshot);
+    recalculateIntegration->setVisible(!snapshot);
     for(auto* field:{static_cast<QWidget*>(integrationLower),static_cast<QWidget*>(integrationUpper),static_cast<QWidget*>(startIntegrateLabel),static_cast<QWidget*>(endIntegrateLabel)})field->setVisible(explicitRange);
     stopIntegration();requestedRevision_.reset();integrationFailed_=false;
     // The plot continues to identify the last applied interval, not drafts.
@@ -708,17 +781,17 @@ QPen spinesPen(Qt::white);
 QPen background(Qt::transparent);
 colorCanvas(background, spinesPen);
     // -- dane --
-QPen dataPen(QColor(135,206,250));
+const auto dataPen=scientific_stroke::trace(QColor(135,206,250));
     RmsVsTime->graph(0)->setPen(dataPen);
-    RmsVsTime->graph(1)->setPen(QPen(Qt::white));
+    RmsVsTime->graph(1)->setPen(scientific_stroke::trace(Qt::white));
     intVsTime->graph(0)->setPen(dataPen);
-    intVsTime->graph(1)->setPen(QPen(Qt::white));
+    intVsTime->graph(1)->setPen(scientific_stroke::trace(Qt::white));
     tsysVsTime->graph(0)->setPen(dataPen);
     spectrumOnPopupWindow->graph(0)->setPen(dataPen);
-    spectrumOnPopupWindow->graph(1)->setPen(QPen(Qt::white));
+    spectrumOnPopupWindow->graph(1)->setPen(scientific_stroke::trace(Qt::white));
     for (auto* plot : {RmsVsTime, intVsTime, spectrumOnPopupWindow}) {
-        plot->graph(2)->setPen(QPen(Qt::red));
-        plot->graph(3)->setPen(QPen(Qt::green));
+        plot->graph(2)->setPen(scientific_stroke::trace(Qt::red));
+        plot->graph(3)->setPen(scientific_stroke::trace(Qt::green));
     }
     // -- crosshair --
 QPen crossPen(Qt::white);
@@ -745,9 +818,9 @@ void Rms_sec_widget::setLightMode()
                                      QPen(QColor("#9C3D53")), QPen(QColor("#286B55"))};
     for (auto* plot : {RmsVsTime, intVsTime, spectrumOnPopupWindow}) {
         for (int index = 0; index < 4; ++index)
-            plot->graph(index)->setPen(polarizationPens[index]);
+            plot->graph(index)->setPen(scientific_stroke::trace(polarizationPens[index].color()));
     }
-    tsysVsTime->graph(0)->setPen(polarizationPens[0]);
+    tsysVsTime->graph(0)->setPen(scientific_stroke::trace(polarizationPens[0].color()));
 
     QPen crossPen(foreground);
     crossPen.setStyle(Qt::DashLine);
@@ -816,6 +889,10 @@ plot->yAxis2->setLabelColor(pendulum.color());
 
 void Rms_sec_widget::darthMode(bool darthModeEnabled)
 {
+    selectionColor_=darthModeEnabled?QColor("#FF78AA"):QColor("#9C2052");
+    for(auto* line:selectionLines_)line->setPen(scientific_stroke::trace(selectionColor_));
+    for(auto* plot:{RmsVsTime,tsysVsTime,intVsTime})
+        for(auto* graph:plot->graphs())graph->selectionPen=scientific_stroke::trace(selectionColor_);
     if(darthModeEnabled)
 setDarkMode();
     else
@@ -993,9 +1070,22 @@ QString::fromStdString(message));
 
 void Rms_sec_widget::exportAllAboveSlot()
 {
-exportRmsVsTimeSlot();
-exportTsysVsTimeSlot();
-exportTintVsTimeSlot();
+    const auto result = displayedIntegration_;
+    if (!result || result->revision != dataTable->dataRevision()) return;
+    const auto paths = chooseGroupedExportPaths(this, tr("Export RMS diagnostics"), {
+        {tr("RMS"), dataTable->getFileNameForExportedRms()},
+        {tr("System temperature"), dataTable->getFileNameForExportedTsys()},
+        {tr("Integrated flux"), dataTable->getIntegrationFileName(result->selection)}
+    });
+    if (!paths || result->revision != dataTable->dataRevision()) return;
+
+    writeGroupedExports(this, *paths, [&](std::size_t index, const std::string& path) {
+        switch (index) {
+        case 0: dataTable->exportRmsData(path); break;
+        case 1: dataTable->exportTsysData(path); break;
+        case 2: dataTable->exportIntegration(*result, dataTable->includesIsoTime(), path); break;
+        }
+    });
 }
 
 void Rms_sec_widget::recalculateIntegrationSlot()
@@ -1003,87 +1093,164 @@ void Rms_sec_widget::recalculateIntegrationSlot()
     startIntegration(true);
 }
 
-void Rms_sec_widget::setSelectionOnRms()
+void Rms_sec_widget::bindObservationSelection(std::function<void(ObservationIdentity)> request)
 {
-  // -- gdy klinkie się tak, żeby selection się wyzerowało --
-  if(RmsVsTime->selectedGraphs().size() == 0)
-  {
-rt4plot::SelectedPoint selection;
-      for(int i = 0; i < 4; i++)
-          {
-              RmsVsTime->graph(i)->setSelection(selection);
-              intVsTime->graph(i)->setSelection(selection);
-          }
-          tsysVsTime->graph(0)->setSelection(selection);
-replotGraphs();
-      return;
-  }
-setSelectionForPlot(RmsVsTime, tsysVsTime, intVsTime);
-replotGraphs();
+    requestObservation_=std::move(request);
 }
 
-void Rms_sec_widget::setSelectionOnTsys()
+std::optional<Rms_sec_widget::ObservationIdentity> Rms_sec_widget::selectedObservation() const
 {
-    // -- gdy klinkie się tak, żeby selection się wyzerowało --
-    if(tsysVsTime->selectedGraphs().size() == 0)
-    {
-rt4plot::SelectedPoint selection;
-        for(int i = 0; i < 4; i++)
-            {
-                RmsVsTime->graph(i)->setSelection(selection);
-                intVsTime->graph(i)->setSelection(selection);
+    return selected_ && selected_->validFor(*native_)?selected_:std::nullopt;
+}
+
+void Rms_sec_widget::showObservationSelection(std::optional<ObservationIdentity> selection)
+{
+    if(selection && !selection->validFor(*native_))return;
+    if(selected_==selection)return;
+    selected_=selection;
+    if(isVisible())updateObservationHighlights();
+}
+
+std::optional<std::size_t> Rms_sec_widget::ObservationRows::point(std::size_t epoch) const
+{
+    if(!epochs)return epoch;
+    const auto found=std::lower_bound(epochs->begin(),epochs->end(),epoch);
+    if(found==epochs->end() || *found!=epoch)return {};
+    return std::size_t(found-epochs->begin());
+}
+
+void Rms_sec_widget::setObservationSeries(rt4plot::Series& series,std::function<double(std::size_t)> value,
+                                          std::shared_ptr<const ObservationIndices> epochs)
+{
+    const auto generation=native_->generation();
+    const auto count=epochs?epochs->size():dataTable->size();
+    series.setStableSource(count,[this,generation,epochs,value=std::move(value)](std::size_t point){
+        const auto epoch=epochs?(*epochs)[point]:point;
+        if(generation!=native_->generation() || epoch>=dataTable->size())return rt4plot::Point{NAN,NAN};
+        return rt4plot::Point{dataTable->observation(epoch).mjd,value(epoch)};
+    });
+    observationRows_.insert(&series,{generation,series.data()->revision(),std::move(epochs)});
+}
+
+const Rms_sec_widget::ObservationRows* Rms_sec_widget::rows(const rt4plot::Series& series) const
+{
+    const auto found=observationRows_.constFind(&series);
+    if(found==observationRows_.cend() || found->generation!=native_->generation() ||
+       found->revision!=series.data()->revision())return nullptr;
+    return &*found;
+}
+
+void Rms_sec_widget::pickObservation(rt4plot::Chart& plot,QPointF pixel)
+{
+    QElapsedTimer clock;
+    clock.start();
+    constexpr double radius=8.;
+    double distance=radius*radius;
+    const auto current=selectedObservation();
+    std::optional<ObservationIdentity> hit;
+    const double low=plot.xAxis->pixelToCoord(pixel.x()-radius),high=plot.xAxis->pixelToCoord(pixel.x()+radius);
+    const auto viewport=QRectF(plot.axisRect()->rect());
+    for(const auto* graph:plot.graphs()){
+        if(!graph->visible() || (graph->lineStyle()==rt4plot::Series::Disconnected &&
+           graph->scatterStyle().shape()==rt4plot::MarkerStyle::None))continue;
+        const auto* mapping=rows(*graph);
+        if(!mapping)continue;
+        const auto* data=graph->data();
+        const auto end=data->findEnd(high);
+        for(auto point=data->findBegin(low);point!=end;++point){
+            const auto sample=*point;
+            if(!std::isfinite(sample.key) || !std::isfinite(sample.value))continue;
+            const QPointF screen(plot.xAxis->coordToPixel(sample.key),plot.yAxis->coordToPixel(sample.value));
+            if(!viewport.contains(screen))continue;
+            const auto delta=screen-pixel;
+            const double squared=delta.x()*delta.x()+delta.y()*delta.y();
+            const auto epoch=mapping->epoch(std::size_t(point-data->begin()));
+            const ObservationIdentity identity{mapping->generation,epoch};
+            // For a tie, keep the current observation if present. Otherwise use dataset order.
+            if(squared<distance || (squared==distance && (!hit || identity==current ||
+                (*hit!=current && epoch<hit->epoch)))){
+                hit=identity;
+                distance=squared;
             }
-            tsysVsTime->graph(0)->setSelection(selection);
-replotGraphs();
-        return;
+        }
     }
-setSelectionForPlot(tsysVsTime, RmsVsTime, intVsTime);
-replotGraphs();
+    selectionTiming_={clock.nsecsElapsed()/1e6,0.,0.};
+    if(hit)requestObservation(*hit);
 }
 
-void Rms_sec_widget::setSelectionOnInt()
+void Rms_sec_widget::requestObservation(ObservationIdentity identity)
 {
-    // -- gdy klinkie się tak, żeby selection się wyzerowało --
-    if(intVsTime->selectedGraphs().size() == 0)
-    {
-rt4plot::SelectedPoint selection;
-        for(int i = 0; i < 4; i++)
-            {
-                RmsVsTime->graph(i)->setSelection(selection);
-                intVsTime->graph(i)->setSelection(selection);
+    if(!identity.validFor(*native_) || selectedObservation()==identity)return;
+    QElapsedTimer clock;clock.start();
+    selectionTiming_.highlightMs=0.;
+    if(requestObservation_)requestObservation_(identity);
+    else showObservationSelection(identity);
+    selectionTiming_.propagationMs=std::max(0.,clock.nsecsElapsed()/1e6-selectionTiming_.highlightMs);
+}
+
+void Rms_sec_widget::updateObservationHighlights()
+{
+    QElapsedTimer clock;clock.start();
+    const auto selection=selectedObservation();
+    chooseObservation_->setEnabled(native_->size()>0);
+    goToObservation_->setEnabled(bool(selection));
+    showSelectedSpectrum->setEnabled(bool(selection));
+    const std::array<rt4plot::Chart*,3> plots{RmsVsTime,tsysVsTime,intVsTime};
+    for(std::size_t i=0;i<plots.size();++i){
+        auto* plot=plots[i];
+        auto* line=selectionLines_[i];
+        line->setVisible(bool(selection));
+        if(selection){
+            const auto time=native_->record(selection->epoch).mjd;
+            line->start->setCoords(time,0.);
+            line->end->setCoords(time,1.);
+        }
+        for(auto* graph:plot->graphs()){
+            graph->selection().clear();
+            const auto* mapping=rows(*graph);
+            if(!selection || !mapping)continue;
+            if(const auto point=mapping->point(selection->epoch);point && *point<std::size_t(graph->dataCount())){
+                const auto sample=graph->data()->at(*point);
+                if(std::isfinite(sample.key) && std::isfinite(sample.value))graph->setSelection({int(*point)});
             }
-            tsysVsTime->graph(0)->setSelection(selection);
-replotGraphs();
-        return;
+        }
+        if(isVisible())plot->replot();
     }
-setSelectionForPlot(intVsTime, RmsVsTime, tsysVsTime);
-replotGraphs();
+    selectionTiming_.highlightMs=clock.nsecsElapsed()/1e6;
 }
 
-void Rms_sec_widget::setSelectionForPlot(rt4plot::Chart *plotSelection, rt4plot::Chart *plot1, rt4plot::Chart *plot2)
+void Rms_sec_widget::selectObservationNumber(int ordinal)
 {
-    // -- bierzemy selection --
-rt4plot::SelectedPoint selection = plotSelection->selectedGraphs().constFirst()->selection();
-    // -- zaznaczamy selection na graphah --
-    for(int i = 0; i < plotSelection->graphCount(); i++)
-plotSelection->graph(i)->setSelection(selection);
-    for(int i = 0; i < plot1->graphCount(); i++)
-plot1->graph(i)->setSelection(selection);
-    for(int i = 0; i < plot2->graphCount(); i++)
-plot2->graph(i)->setSelection(selection);
+    if(ordinal>0)requestObservation({native_->generation(),std::size_t(ordinal-1)});
+}
+
+void Rms_sec_widget::chooseObservation()
+{
+    if(!native_->size())return;
+    const auto generation=native_->generation();
+    const auto current=selectedObservation();
+    bool accepted=false;
+    const int ordinal=QInputDialog::getInt(this,tr("Choose observation"),
+        tr("Observation number in the session, including duplicate epochs"),
+        current?int(current->epoch)+1:1,1,int(native_->size()),1,&accepted);
+    if(accepted && generation==native_->generation())selectObservationNumber(ordinal);
+}
+
+void Rms_sec_widget::goToSelectedObservation()
+{
+    if(const auto selection=selectedObservation()){
+        auto* time=RmsVsTime->xAxis;
+        const double mjd=native_->record(selection->epoch).mjd;
+        const auto range=time->range();
+        if(!range.contains(mjd))time->moveRange(mjd-range.center());
+    }
 }
 
 void Rms_sec_widget::showPopupWindowSlot()
 {
-    // -- zabezpieczenie --
-    if(RmsVsTime->selectedGraphs().size() == 0)
-        return;
-    // wyciągamy indeks (xD ile tego)
-    int index = RmsVsTime->selectedGraphs().constFirst()->selection().index;
-    if (index > (int) dataTable->size()-1)
-        return;
-    // zapełniamy popup window danymi
-fillPopupWindowWithData(index);
+    const auto selection=selectedObservation();
+    if(!selection)return;
+    fillPopupWindowWithData(int(selection->epoch));
     popupWindow->setVisible(true);
     popupWindowOpened = true;
 }
@@ -1117,14 +1284,23 @@ void Rms_sec_widget::setLabelOnPopupWindow(int index)
     label_to_popup_window = "Filename: " + dataTable->observation(index).filename + "\n";
     label_to_popup_window += "MJD: " + std::to_string(dataTable->observation(index).mjd) + "\n";
     label_to_popup_window += "Date (YYYY MM DD): " + dataTable->observation(index).isoTime +  "\n\n";
-    label_to_popup_window += "Tsys (K): " + std::to_string(dataTable->observation(index).systemTemperature) +"\n\n";
+    const double temperature = dataTable->observation(index).systemTemperature;
+    label_to_popup_window += "Tsys (K): " +
+        (std::isfinite(temperature) ? std::to_string(temperature) : tr("Unavailable").toStdString()) + "\n\n";
     const auto unit = dataTable->observation(index).unitSummary();
     spectrumOnPopupWindow->yAxis->setLabel(tr("Amplitude (%1)").arg(QString::fromStdString(unit.empty()?"undeclared":unit)));
-    label_to_popup_window += "RMS unit: " + (unit.empty() ? "undeclared" : unit) + "\n";
-    label_to_popup_window += "RMS (I): " + std::to_string(dataTable->observation(index).rms[StokesI]) + " " + dataTable->observation(index).displayUnit(StokesI) +"\n";
-    label_to_popup_window += "RMS (V): " + std::to_string(dataTable->observation(index).rms[StokesV]) + " " + dataTable->observation(index).displayUnit(StokesV) +"\n";
-    label_to_popup_window += "RMS (LHC): " + std::to_string(dataTable->observation(index).rms[Lhc]) + " " + dataTable->observation(index).displayUnit(Lhc) +"\n";
-    label_to_popup_window += "RMS (RHC): " + std::to_string(dataTable->observation(index).rms[Rhc]) + " " + dataTable->observation(index).displayUnit(Rhc) +"\n\n";
+    const auto& observation = dataTable->observation(index);
+    const auto& windows = dataTable->rmsWindows();
+    label_to_popup_window += std::string(noiseEstimatorLabel(dataTable->noiseEstimator())) + "\n";
+    const char* names[] = {"I", "V", "LHC", "RHC"};
+    for (std::size_t p = 0; p < polarizationCount; ++p) {
+        const auto polarization = static_cast<Polarization>(p);
+        const auto left = spectral_analysis::mean(observation.flux[p], windows[0], windows[1]);
+        const auto right = spectral_analysis::mean(observation.flux[p], windows[2], windows[3]);
+        label_to_popup_window += std::string(names[p]) + ": " + std::to_string(observation.rms[p]) +
+            " " + observation.displayUnit(polarization) + ", means " + std::to_string(left) + ", " +
+            std::to_string(right) + ", difference (right − left) " + std::to_string(right - left) + "\n";
+    }
     labelOnPopupWindow->setText(QString::fromStdString(label_to_popup_window));
 }
 
@@ -1141,16 +1317,6 @@ void Rms_sec_widget::rescaleGraphs()
 void Rms_sec_widget::flagActualEpoch()
 {
     runDataAction(this, "Flagging error", [&] { dataTable->flag(indexOfTheSpectrum + 1); });
-}
-
-void Rms_sec_widget::clearGraphSelections()
-{
-    for(auto &i: RmsVsTime->selectedGraphs())
-        i->selection().clear();
-    for(auto &i: tsysVsTime->selectedGraphs())
-        i->selection().clear();
-    for(auto &i: intVsTime->selectedGraphs())
-        i->selection().clear();
 }
 
 void Rms_sec_widget::showCrosshairSlot()

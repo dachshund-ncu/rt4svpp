@@ -111,6 +111,9 @@ void testIntegration(spectral_container& data)
     expectNear(data.getIntegrate(2, 3).at(0).at(1), 18.0, "integration subrange");
     expectNear(data.getIntegrate(2, 2).at(0).at(1), 0.0, "single-channel trapezoidal integral");
     expectNear(spectral_analysis::integrationNoise({0}, 2, 1, 1), 0.0, "single-channel uncertainty");
+    const SampleRow negative{0.,-4.,-4.};
+    expectNear(spectral_analysis::integrate({0.,1.,3.},negative,1,3),-10.,
+               "masked zero edge retains its trapezoid weight for a negative spectrum");
     expectNear(spectral_analysis::integrate({5, 2, 0}, {2, 10, 20}, 1, 3), 48.0,
                "descending-axis integral");
     expectInvalid([&] { spectral_analysis::integrate({0, 2}, {2, 4}, 1, 3); });
@@ -202,7 +205,7 @@ void testVelocityExportMetadata(const std::filesystem::path& directory)
     auto observations = exampleObservations();
     observations[1].mjd = observations[0].mjd;
     observations[1].velocityKmPerSecond = {10, 12, 15};
-    observations[1].flux[StokesI].writable()[1] = std::numeric_limits<double>::quiet_NaN();
+    observations[1].flux[StokesI].edit([](auto& row) { row[1] = std::numeric_limits<double>::quiet_NaN(); });
     for (std::size_t i = 0; i < observations.size(); ++i) {
         observations[i].intensityUnit = "Jy";
         observations[i].absolutePath = "epoch-" + std::to_string(i + 1) + ".fits";

@@ -1,3 +1,4 @@
+#include "scientific_stroke.h"
 #include "UI/plot_backend_choice.h"
 #include "time_series_widget.h"
 #include "light_curve_plot.h"
@@ -153,7 +154,7 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     auto* zoom=new QToolButton(this);zoom->setText(tr("Reset zoom"));zoom->setToolTip(tr("Reset zoom"));zoom->setAccessibleName(tr("Reset zoom"));zoom->setProperty("analysisIcon","maximize");connect(zoom,&QToolButton::clicked,this,&TimeSeriesWidget::resetZoom);buttons->addWidget(zoom);
     logarithmicX=new QCheckBox(tr("Logarithmic X scale"),this);logarithmicX->setObjectName("logarithmicXScale");buttons->addWidget(logarithmicX);
     connect(logarithmicX,&QCheckBox::toggled,this,&TimeSeriesWidget::setLogarithmicX);
-    auto* png=new QPushButton(tr("Export plots as PNG"),details);png->setProperty("analysisIcon","save");detailLayout->addWidget(png);
+    auto* png=new QPushButton(tr("Export plots as PNG"),details);png->setObjectName("exportAnalysisPng");png->setProperty("analysisIcon","save");detailLayout->addWidget(png);
     connect(png,&QPushButton::clicked,this,[this]{
         auto path=chooseExportPath(this,exportPath("plots.png").toStdString());
         if(!path)return;
@@ -167,7 +168,10 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
             painter.save();painter.translate(chart->pos());chart->renderToPainter(painter,chart->size(),dpr);painter.restore();
         }
         painter.end();
-        if(!image.save(QString::fromStdString(*path)))QMessageBox::warning(this,tr("Export error"),tr("Could not save PNG."));
+        if (!image.save(QString::fromStdString(*path)))
+            QMessageBox::warning(this, tr("Export error"), tr("Could not save PNG."));
+        else if (automaticExportDestination())
+            showExportComplete(this, {*path});
     });
     detailLayout->addStretch();split->addWidget(controlTabs);
     auto* plots=new QSplitter(Qt::Vertical,split);plots->setObjectName("analysisSplitter");split->addWidget(plots);split->setStretchFactor(1,1);split->setSizes({320,900});
@@ -248,6 +252,7 @@ void TimeSeriesWidget::compute()
         auto input=ts::prepare(source_,pol_,selection());auto grid=ts::makeGrid(input,read(periodMin),read(periodMax),read(samplesPerPeak));
         job_=std::make_shared<Job>();job_->count=grid.count;auto state=job_;
         stale_=true;foldValid_=false;computeButton->setEnabled(false);status->setText(result_?tr("Computing — previous result shown"):tr("Queued / computing…"));progressBar->setValue(0);updateButtons();
+        setProperty("glsScanRequests", property("glsScanRequests").toULongLong()+1);
         pool_->start([state,input=std::move(input),grid]() mutable {
             try {state->result=ts::scan(std::move(input),grid,0,[state]{return state->cancel.load();},[state](std::size_t done,std::size_t){state->progress=done;});}
             catch(const std::exception& e){state->error=e.what();}
@@ -352,6 +357,7 @@ void TimeSeriesWidget::updateFold()
         const double f=1/period;
         const bool periodChanged=modelPeriod_!=period;
         if (periodChanged) {
+            setProperty("selectedPeriodFits", property("selectedPeriodFits").toULongLong()+1);
             foldModel_=ts::fit(r.input,f);
             foldSignificance_=f>=r.grid.minimum&&f<=r.grid.maximum?ts::fap(r.input,foldModel_.power,r.grid.maximum):ts::missing;
             modelPeriod_=period;
@@ -498,7 +504,12 @@ void TimeSeriesWidget::exportData(ts::ExportKind kind)
     const auto csv=dataset_->getExportFormat()==spectral_container::ExportFormat::Csv;
     const auto name=kind==ts::ExportKind::Periodogram?"periodogram":kind==ts::ExportKind::Window?"window":"folded";
     auto path=chooseExportPath(this,exportPath(QString(name)+(csv?".csv":".txt")).toStdString());if(!path)return;
-    runDataAction(this,tr("Analysis export error"),[&]{ts::exportResult(*result_,kind,foldValid_?read(selectedPeriod):ts::missing,foldValid_?read(referenceMjd):ts::missing,weightedWindow->isChecked(),label_.toStdString(),*path,csv?dataset_->getCsvSeparator():'\0',dataset_->includesVelocityInfo());});
+    if (runDataAction(this, tr("Analysis export error"), [&] {
+        ts::exportResult(*result_, kind, foldValid_ ? read(selectedPeriod) : ts::missing,
+                         foldValid_ ? read(referenceMjd) : ts::missing, weightedWindow->isChecked(),
+                         label_.toStdString(), *path, csv ? dataset_->getCsvSeparator() : '\0',
+                         dataset_->includesVelocityInfo());
+    }) && automaticExportDestination()) showExportComplete(this, {*path});
 }
 void TimeSeriesWidget::exportPeriodogram(){exportData(ts::ExportKind::Periodogram);}
 void TimeSeriesWidget::exportWindow(){exportData(ts::ExportKind::Window);}
@@ -510,10 +521,10 @@ void TimeSeriesWidget::darthMode(bool dark)
     const QColor ink=dark?Qt::white:QColor("#514349"),line=dark?QColor("#68AFFF"):QColor("#1764B7");
     for(auto* plot:{periodogram,spectralWindow,phasePlot}){
         for(auto* axis:{plot->xAxis,plot->yAxis}){axis->setBasePen(QPen(ink));axis->setTickPen(QPen(ink));axis->setSubTickPen(QPen(ink));axis->setTickLabelColor(ink);axis->setLabelColor(ink);axis->grid()->setPen(QPen(dark?QColor("#454545"):QColor("#DDDDDD")));}
-        plot->setBackground(dark?QColor("#1a1a1a"):QColor("#fffdfd"));plot->graph(0)->setPen(QPen(line));
+        plot->setBackground(dark?QColor("#1a1a1a"):QColor("#fffdfd"));plot->graph(0)->setPen(scientific_stroke::trace(line));
     }
-    phasePlot->graph(1)->setPen(QPen(dark?QColor("#FFD27E"):QColor("#A34C00"),1.5));
-    errors_->setPen(QPen(dark?QColor("#999999"):QColor("#82737A")));
+    phasePlot->graph(1)->setPen(scientific_stroke::trace(dark?QColor("#FFD27E"):QColor("#A34C00"),scientific_stroke::fittedModel));
+    errors_->setPen(QPen(dark?QColor("#999999"):QColor("#82737A"),scientific_stroke::errorBar));
     for(auto* marker:{periodMarker_,windowMarker_})marker->setPen(QPen(dark?QColor("#FFD27E"):QColor("#A34C00"),1,Qt::DashLine));
     const QColor palette[]={QColor("#808080"),QColor("#D18341"),QColor("#C24C72")};
     for(std::size_t i=0;i<levels_.size();++i)levels_[i]->setPen(QPen(palette[i],1,Qt::DashLine));
@@ -589,7 +600,7 @@ bool TimeSeriesWidget::eventFilter(QObject* watched,QEvent* event)
     if(plot==phasePlot&&event->type()==QEvent::ToolTip&&currentResult()&&foldValid_&&!plotted_.empty()){
         auto* help=static_cast<QHelpEvent*>(event);const auto pos=help->pos();double best=64;int index=-1;
         for(int i=0;i<phasePlot->graph(0)->data()->size();++i){auto p=phasePlot->graph(0)->data()->at(i);double dx=plot->xAxis->coordToPixel(p.key)-pos.x(),dy=plot->yAxis->coordToPixel(p.value)-pos.y();if(dx*dx+dy*dy<best){best=dx*dx+dy*dy;index=i;}}
-        if(index>=0){const auto& point=plotted_[index%plotted_.size()];const auto& s=result_->input.samples[point.sampleIndex];const auto& e=source_->epochs[s.sourceIndex];QToolTip::showText(help->globalPos(),tr("Observation %1 · MJD %2\nPhase %3 · Flux %4\nRMS %5 · Effective %6\nRequested %7–%8 km/s · Sampled %9 km/s").arg(e.observationNumber).arg(num(s.mjd,17),num(point.phase),num(s.amplitude),num(s.rms),num(s.effective),num(source_->lowerVelocity),num(source_->upperVelocity),num(e.native.mean)),plot);}
+        if(index>=0){const auto& point=plotted_[index%plotted_.size()];const auto& s=result_->input.samples[point.sampleIndex];const auto& e=source_->epochs[s.sourceIndex];QToolTip::showText(help->globalPos(),tr("Observation %1 · MJD %2\nPhase %3 · Flux %4\nChannel noise %5 · Effective %6\nRequested %7–%8 km/s · Sampled %9 km/s").arg(e.observationNumber).arg(num(s.mjd,17),num(point.phase),num(s.amplitude),num(s.rms),num(s.effective),num(source_->lowerVelocity),num(source_->upperVelocity),num(e.native.mean)),plot);}
         else QToolTip::hideText();return true;
     }
     return QWidget::eventFilter(watched,event);

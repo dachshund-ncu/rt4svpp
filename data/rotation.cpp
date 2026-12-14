@@ -21,25 +21,39 @@ void spectral_container::rotate(int epoch, int channels, bool direction,
     const std::array<bool, polarizationCount> selected{rotateI, rotateV, rotateLhc, rotateRhc};
     if (spectral_analysis::hasMissingSamples(observation))
         throw std::invalid_argument("Rotation is unavailable for spectra containing missing samples.");
-    invalidateIntegration(true,true,false,static_cast<std::size_t>(epoch-1));
     const auto offset = direction ? shift : channelCount - shift;
-    for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+    const bool independentStokes = fits && !rotateAll && (rotateI || rotateV);
+    const bool rederive = fits && !observation.fitsStokesEdited && !independentStokes &&
+                          (rotateLhc || rotateRhc);
+    Observation updated;
+    updated.format = observation.format;
+    updated.stokesStorage = observation.stokesStorage;
+    updated.flux = observation.flux;
+    for (std::size_t pol = rederive ? Lhc : StokesI; pol < polarizationCount; ++pol) {
         if (!selected[pol])
             continue;
-        auto& flux = observation.flux[pol].writable();
-        std::rotate(flux.begin(), flux.begin() + offset, flux.end());
-        if (canReload()) {
-            // Both file readers mask these channels and AVR stores only the interior.
-            std::fill_n(flux.begin(), maskedEdgeChannels, 0.);
-            std::fill_n(flux.rbegin(), maskedEdgeChannels, 0.);
-        }
+        updated.flux[pol].edit([&](auto& flux) {
+            std::rotate(flux.begin(), flux.begin() + offset, flux.end());
+            if (canReload()) {
+                // Both file readers mask these channels and AVR stores only the interior.
+                std::fill_n(flux.begin(), maskedEdgeChannels, 0.);
+                std::fill_n(flux.rbegin(), maskedEdgeChannels, 0.);
+            }
+        });
     }
 
-    if (fits && !rotateAll && (rotateI || rotateV))
-        observation.fitsStokesEdited = true;
-    if (fits && !observation.fitsStokesEdited && (rotateLhc || rotateRhc))
-        spectral_analysis::deriveStokes(observation);
+    if (rederive)
+        spectral_analysis::deriveStokes(updated);
 
+    // All new buffers exist before publishing the edit and its revisions.
+    invalidateIntegration(true,true,false,static_cast<std::size_t>(epoch-1));
+    observation.flux = std::move(updated.flux);
+    if (independentStokes)
+        observation.fitsStokesEdited = true;
+    if (fits && observation.fitsStokesEdited) {
+        if (rotateI) observation.stokesOverrides |= 1u << StokesI;
+        if (rotateV) observation.stokesOverrides |= 1u << StokesV;
+    }
     if (!fits || rotateLhc || rotateRhc)
         observation.samplesEdited = true;
     refreshDerived(observation);

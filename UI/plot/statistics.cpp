@@ -23,11 +23,6 @@ using Interval=std::pair<std::size_t,std::size_t>;
 
 double milliseconds(const QElapsedTimer& t){return t.nsecsElapsed()/1e6;}
 
-Interval timeOverlap(const std::vector<double>& edges,Range r){
-    if(edges.size()<2||!r.valid()||r.upper<=edges.front()||r.lower>=edges.back())return {};
-    return {std::size_t(std::upper_bound(edges.begin(),edges.end(),r.lower)-edges.begin()-1),
-            std::size_t(std::lower_bound(edges.begin(),edges.end(),r.upper)-edges.begin())};
-}
 Interval nativeOverlap(const Observation& o,Range v){
     VelocityGrid grid(o.velocityKmPerSecond);
     auto [l,h]=grid.overlap(v.lower,v.upper);
@@ -55,12 +50,26 @@ struct RowSlice {
     double divisor,rms;
 };
 template<class F> void scan(const RowSlice&r,std::size_t lo,std::size_t hi,F&&fn){
-    r.row->visit([&](const auto& values){
-        // A division by 1 is exactly the original double value, including
-        // signed zero. Divide in double, never multiply by a reciprocal.
-        if(r.divisor==1.)for(auto c=lo;c<hi;++c)fn(double(values[c]));
-        else for(auto c=lo;c<hi;++c)fn(double(values[c])/r.divisor);
-    });
+    const auto visit = [&](const auto& values, std::size_t first, std::size_t end) {
+        // A division by 1 preserves signed zero and the exact native value.
+        if (r.divisor == 1.)
+            for (auto channel = first; channel < end; ++channel) fn(double(values[channel]));
+        else
+            for (auto channel = first; channel < end; ++channel) fn(double(values[channel]) / r.divisor);
+    };
+    if (r.row->isDerived()) {
+        // The independent Float64 fill can vectorize before the branch-heavy
+        // exact rank scan. A single native block is live per worker.
+        std::array<double, blockSize> samples;
+        for (auto first = lo; first < hi;) {
+            const auto count = std::min(samples.size(), hi - first);
+            r.row->copyTo(first, count, samples.data());
+            visit(samples, 0, count);
+            first += count;
+        }
+    } else {
+        r.row->visit([&](const auto& values) { visit(values, lo, hi); });
+    }
 }
 
 // A worker retains at most K largest values, plus a batch of at most K
@@ -163,7 +172,7 @@ ColorStats legacySelect(const std::vector<RowSlice>& rows,std::size_t k,Statisti
         while(heap.size()>s.finite/1000+1){std::pop_heap(heap.begin(),heap.end(),std::greater<double>{});heap.pop_back();}
         s.floor=static_cast<double>(2.L*rms/nr);s.percentile=heap.front();
     }
-    metrics.scratchBytes=std::max(metrics.scratchBytes,rows.capacity()*sizeof(RowSlice)+heap.capacity()*sizeof(double));
+    metrics.scratchBytes=std::max(metrics.scratchBytes,rows.capacity()*sizeof(RowSlice)+heap.capacity()*sizeof(double)+blockSize*sizeof(double));
     return s;
 }
 
@@ -227,7 +236,7 @@ std::optional<ColorStats> select(const std::vector<RowSlice>& rows,std::size_t k
         metrics.blockHits+=part.hits;metrics.blocksBuilt+=part.built;metrics.scannedCells+=part.scanned;
         retained+=part.top.values.size();storage+=part.top.values.capacity()*sizeof(double);
     }
-    const auto scratch=rows.capacity()*sizeof(RowSlice)+counts.capacity()*sizeof(std::size_t)+storage+parts.capacity()*sizeof(Partition);
+    const auto scratch=rows.capacity()*sizeof(RowSlice)+counts.capacity()*sizeof(std::size_t)+storage+parts.capacity()*sizeof(Partition)+workers*blockSize*sizeof(double);
     metrics.scratchBytes=std::max(metrics.scratchBytes,scratch+retained*sizeof(double));
     if(!s.finite)return s;
     auto rank=s.finite/1000; // zero-based rank from the top (nearest-rank 99.9%)
@@ -246,7 +255,7 @@ std::optional<ColorStats> select(const std::vector<RowSlice>& rows,std::size_t k
 } // namespace
 
 struct StatisticsCache::Impl {
-    struct ViewResult {Range t,v;Polarization pol;bool normalized;ColorStats stats;};
+    struct ViewResult {Range t,v;Polarization pol;bool normalized;Id coverage;ColorStats stats;};
     Id owner=0,generation=0,display=0;
     std::vector<ViewResult> results;
     std::array<std::vector<RowSummary>,8> summaries;
@@ -313,10 +322,17 @@ struct StatisticsCache::Impl {
     ColorStats compute(const DatasetView& d,Range t,Range v,Polarization p,bool norm,StatisticsMetrics&m){
         const unsigned mode=unsigned(p)+4*unsigned(norm);
         if(!geometryValid||!(geometryRange==v)){geometry.clear();geometryRange=v;geometryValid=true;}
-        auto [a,b]=timeOverlap(d.timeEdges(),t);
+        if(!t.valid())return {};
+        const auto& coverage=d.temporalCoverage();
+        auto [a,b]=coverage.overlapping({t.lower,t.upper});
+        const bool masked=coverage.hasMaskedCoverage();
         std::vector<RowSlice> rows;rows.reserve(b-a);
         std::size_t count=0,validCells=0;
         for(auto i=a;i<b;++i){
+            if(masked){
+                const auto cell=coverage.visibleCell(i);
+                if(!(cell.lower<cell.upper))continue;
+            }
             auto e=d.representatives()[i];const auto& o=d.record(e);
             auto id=d.axisId(e);auto it=geometry.find(id);Interval interval;
             if(it==geometry.end()){
@@ -367,7 +383,7 @@ ColorStats StatisticsCache::calculate(const DatasetView& d,Range t,Range v,Polar
     d.checkThread();
     auto& cache=*impl_;QElapsedTimer lookup;lookup.start();
     cache.reset(d,m);
-    auto it=std::find_if(cache.results.begin(),cache.results.end(),[&](const Impl::ViewResult& e){return e.t==t&&e.v==v&&e.pol==p&&e.normalized==norm;});
+    auto it=std::find_if(cache.results.begin(),cache.results.end(),[&](const Impl::ViewResult& e){return e.t==t&&e.v==v&&e.pol==p&&e.normalized==norm&&e.coverage==d.coverageRevision();});
     m.lookupMs+=milliseconds(lookup);
     if(it!=cache.results.end()){
         ++m.hits;auto result=*it;std::rotate(it,it+1,cache.results.end());m.cacheBytes=cache.bytes();return result.stats;
@@ -375,7 +391,7 @@ ColorStats StatisticsCache::calculate(const DatasetView& d,Range t,Range v,Polar
     ++m.misses;
     auto result=cache.compute(d,t,v,p,norm,m);
     if(cache.results.size()==viewportLimit)cache.results.erase(cache.results.begin());
-    cache.results.push_back({t,v,p,norm,result});
+    cache.results.push_back({t,v,p,norm,d.coverageRevision(),result});
     m.cacheBytes=cache.bytes();return result;
 }
 ColorStats exactStatistics(const DatasetView& d,Range t,Range v,Polarization p,bool norm){

@@ -1,9 +1,12 @@
+#include "UI/plot/spectrum3d.h"
 #include "gpu_synthetic.h"
 // Standalone G.1 renderer verification and hardware benchmark. No production
 // widgets, settings, or on-disk synthetic FITS files are needed.
 #include "UI/plot/renderer.h"
+#include "UI/plot/chart.h"
 #include "data/velocity_grid.h"
 #include <QApplication>
+#include <QBuffer>
 #include <QCommandLineParser>
 #include <QCryptographicHash>
 #include <QElapsedTimer>
@@ -146,11 +149,174 @@ void saveCsv(const QString&path,const QJsonArray&frames){
     const QStringList columns={"id","scenario","gpu","usable","first_usable_ms","reason","stats_ms","stats_hits","stats_misses","stats_invalidated","stats_block_hits","stats_blocks_built","stats_blocks_invalidated","stats_scanned_cells","stats_retries","stats_workers","stats_cache_bytes","stats_scratch_bytes","stats_lookup_ms","stats_invalidation_ms","layout_ms","upload_ms","cpu_ms","gpu_ms","changed_ms","swap_ms","lookup_ms","sample_uploads","sample_bytes","axis_bytes","other_bytes","hits","misses","evictions","cache_bytes","surface_bytes","framebuffer_bytes","geometry_bytes","overlay_bytes","software_raster_bytes","rss_bytes","peak_rss_bytes"};
     QTextStream out(&f);out<<columns.join(',')<<'\n';for(auto v:frames){auto o=v.toObject();QStringList row;for(auto key:columns){auto value=o[key];QString x=value.isString()?value.toString():value.isBool()?QString::number(value.toBool()):QString::number(value.toDouble(),'g',16);x.replace("\"","");row<<("\""+x+"\"");}out<<row.join(',')<<'\n';}out.flush();require(f.commit(),"Cannot write CSV");
 }
+QJsonObject strokeBenchmark(const QCommandLineParser& args, BackendChoice backend)
+{
+    const int observations = args.value("observations").toInt();
+    const int channels = args.value("channels").toInt();
+    const int repetitions = args.value("frames").toInt();
+    require(observations > 0 && channels >= 128 && repetitions > 0, "Invalid stroke workload");
+    const auto estimate = qint64(observations) * channels * 24;
+    require(availableMemory() < 0 || availableMemory() > estimate + qint64(768 * MiB), "Insufficient measured memory for stroke workload");
+    auto data = synthetic(observations, channels, args.isSet("heterogeneous"), 726141, 1, true);
+    DatasetView view;
+    view.publish(data);
+    std::vector<std::size_t> epochs;
+    for (std::size_t i = 0; i < data.size() && epochs.size() < 48; ++i) {
+        const auto epoch = (i + data.size() / 2) % data.size();
+        if (view.channelAt(epoch, 1.) >= 0) epochs.push_back(epoch);
+    }
+    require(epochs.size() >= 2, "Stroke workload needs two covered epochs");
+    QJsonArray cases;
+    const QStringList routes = args.value("stroke-workload").split(',');
+    const auto style = args.value("stroke-style");
+    require(style=="mixed"||style=="solid"||style=="dash"||style=="dash-dot","Unknown stroke style");
+    const auto fixedStyle = style=="solid" ? Qt::SolidLine : style=="dash" ? Qt::DashLine : Qt::DashDotLine;
+    const std::array styles{Qt::SolidLine,Qt::DashLine,Qt::DashDotLine};
+    const int pngRepetitions = args.value("stroke-png-repeats").toInt();
+    require(pngRepetitions>0,"Invalid PNG repetition count");
+    for (const auto& route : routes) {
+        const bool generic=route=="generic"||route=="generic-thin";
+        const bool thin=route=="thin"||route=="generic-thin";
+        require(generic||thin||route=="native","Unknown stroke route");
+        for (const int count : {2, int(epochs.size())}) {
+            ResourceManager resources;
+            resources.setDetailedProfiling(true);
+            Chart chart(nullptr, &resources, nullptr, backend);
+            chart.setWindowTitle("RT4SV++ stroke benchmark");
+            chart.resize(1050, 620);
+            const Range homeX(-38., 38.);
+            chart.xAxis->setRange(homeX);
+            chart.yAxis->setRange(-.4, 8.5);
+            auto setPolarization = [&](Polarization pol) {
+                for (int i = 0; i < count; ++i) {
+                    auto* series = chart.graph(i);
+                    const auto epoch = epochs[i];
+                    if (generic) {
+                        const auto& row = view.record(epoch);
+                        series->setStableSource(row.channels.size(), [&,epoch,pol](std::size_t channel) {
+                            return Point{view.record(epoch).velocityKmPerSecond[channel], view.sample(epoch,channel,pol,false)};
+                        }, row.velocityKmPerSecond.front() < row.velocityKmPerSecond.back());
+                    } else series->setNative(view, epoch, pol);
+                }
+            };
+            const std::array<QColor,4> colors{QColor("#73BDF3"), QColor("#FAC070"), QColor("#67D69C"), QColor("#F45B97")};
+            for (int i = 0; i < count; ++i) {
+                auto* series = chart.addGraph();
+                series->setPen(QPen(colors[i % colors.size()], thin ? 1. : (i == 0 ? 2.5 : 1.5),
+                                     style=="mixed"?styles[i%styles.size()]:fixedStyle));
+                series->setLineStyle(Series::Connected);
+            }
+            setPolarization(StokesI);
+            chart.graph(0)->setSelection(SelectedPoint{16});
+            QJsonArray frames;
+            auto* host = chart.host();
+            std::map<Id,double> gpuTimes;
+            auto collectGpuTime = [&] {
+                const auto timing = host->diagnostics().gpuTiming;
+                if (timing.ms >= 0) gpuTimes[timing.frame] = timing.ms;
+            };
+            auto measure = [&](const QString& name, const std::function<void()>& action) {
+                const auto before = resources.counters();
+                const auto frame = waitAction(*host, action);
+                require(frame.usable, "Stroke frame unusable");
+                if (args.isSet("require-gpu") && !frame.gpu)
+                    throw std::runtime_error(("Stroke draw fell back: " + frame.reason).toStdString());
+                require(chart.scene().traces.size() == (generic ? 0u : std::size_t(count)),
+                        "Unexpected native stroke route");
+                auto row = frameJson(frame, before, resources.counters(), name, -1, 0);
+                row["pss_bytes"] = statusValue("/proc/self/smaps_rollup", "Pss");
+                frames.append(row);
+                collectGpuTime();
+            };
+            measure("activation", [&] { chart.show(); chart.replot(); });
+            for (int i = 0; i < repetitions; ++i) {
+                measure("warm", [&] { host->requestFrame(); });
+                measure("zoom", [&] { chart.xAxis->setRange(-16. + i*.01, 16. - i*.01); chart.replot(); });
+                measure("pan", [&] { chart.xAxis->moveRange(i%2 ? -.4 : .4); chart.replot(); });
+                measure("polarization", [&] { setPolarization(i%2 ? StokesI : StokesV); chart.replot(); });
+                chart.xAxis->setRange(homeX);
+                measure("return", [&] { chart.replot(); });
+            }
+            if (backend != BackendChoice::Software) {
+                for (int i = 0; i < 3; ++i) {
+                    waitFrame(*host);
+                    collectGpuTime();
+                }
+                for (int i = 0; i < frames.size(); ++i) {
+                    auto row = frames[i].toObject();
+                    const auto timing = gpuTimes.find(Id(row["id"].toInteger()));
+                    if (timing != gpuTimes.end()) {
+                        row["gpu_ms"] = timing->second;
+                        frames[i] = row;
+                    }
+                }
+            }
+            const auto directory = args.value("capture");
+            const auto capture = directory.isEmpty() ? QString{} : directory + "-" + route + "-" + QString::number(count);
+            if (!capture.isEmpty()) require(host->capture().save(capture + "-screen.png"), "Stroke screen capture failed");
+            QJsonArray pngFrames;
+            double firstRender2x = -1.;
+            if(!args.isSet("stroke-no-png")){
+                for(double scale:{1.,2.})for(int i=0;i<pngRepetitions;++i){
+                    QElapsedTimer png;
+                    png.start();
+                    const auto image=chart.renderImage(chart.size(),scale);
+                    const auto renderMs=ms(png);
+                    QByteArray encoded;
+                    QBuffer buffer(&encoded);
+                    buffer.open(QIODevice::WriteOnly);
+                    png.restart();
+                    require(image.save(&buffer,"PNG"),"Stroke PNG encoding failed");
+                    pngFrames.append(QJsonObject{{"dpr",scale},{"render_ms",renderMs},{"encode_ms",ms(png)},
+                        {"width",image.width()},{"height",image.height()},{"encoded_bytes",qint64(encoded.size())}});
+                    if(i==0){
+                        if(scale==2.)firstRender2x=renderMs;
+                        if(!capture.isEmpty()){
+                            const auto suffix=scale==2.?QStringLiteral("-export.png"):QStringLiteral("-export-1x.png");
+                            require(image.save(capture+suffix),"Stroke PNG capture failed");
+                        }
+                    }
+                }
+            }
+            cases.append(QJsonObject{{"route", route}, {"overlay_count", count}, {"frames", frames},
+                {"png_render_ms",firstRender2x}, {"png_frames",pngFrames}, {"viewport", viewportJson(host->viewport())},
+                {"capabilities", caps(host->capabilities())}, {"resources", counters(resources.counters())}});
+        }
+    }
+    return {{"status", "completed"}, {"observations", observations}, {"channels", channels},{"style",style},
+            {"heterogeneous", args.isSet("heterogeneous")}, {"platform", QApplication::platformName()}, {"cases", cases}};
+}
 QString digest(const spectral_container&data){
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    // Exact native double/float bit patterns and axes; no scientific conversion.
-    for(auto&o:data.observations()){hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(&o.mjd),sizeof o.mjd));hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(o.rms.data()),sizeof(double)*o.rms.size()));hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(o.normalization.data()),sizeof(double)*o.normalization.size()));hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(o.velocityKmPerSecond.values().data()),qsizetype(o.velocityKmPerSecond.size()*sizeof(double))));
-        for(const auto&r:o.flux)r.visit([&](const auto&v){hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(v.data()),qsizetype(v.size()*sizeof(typename std::decay_t<decltype(v)>::value_type))));});}
+    // Exact native double/float bit patterns and axes. Derived Stokes are
+    // hashed in bounded double chunks in the same order as stored doubles.
+    const auto append = [&](const auto* samples, std::size_t count) {
+        hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(samples),
+                                            qsizetype(count * sizeof(*samples))));
+    };
+    std::array<double, 512> scratch;
+    for (const auto& o : data.observations()) {
+        append(&o.mjd, 1);
+        append(o.rms.data(), o.rms.size());
+        append(o.normalization.data(), o.normalization.size());
+        append(o.velocityKmPerSecond.values().data(), o.velocityKmPerSecond.size());
+        for (const auto& row : o.flux) {
+            row.visit([&](const auto& samples) {
+                using Values = std::decay_t<decltype(samples)>;
+                if constexpr (std::is_same_v<Values, std::vector<float>> ||
+                              std::is_same_v<Values, std::vector<double>>) {
+                    append(samples.data(), samples.size());
+                } else {
+                    for (std::size_t first = 0; first < samples.size(); first += scratch.size()) {
+                        const auto count = std::min(scratch.size(), samples.size() - first);
+                        for (std::size_t i = 0; i < count; ++i)
+                            scratch[i] = samples[first + i];
+                        append(scratch.data(), count);
+                    }
+                }
+            });
+        }
+    }
     return QString::fromLatin1(hash.result().toHex());
 }
 QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
@@ -159,7 +325,13 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
     std::vector<Observation> observations;
     for(int i=0;i<6;++i){Observation o;o.mjd=60000+(i==1?0:i*.5);o.jd=o.mjd+2400000.5;std::vector<double> grid={-3,-1,.5,2,5};if(i==2)std::reverse(grid.begin(),grid.end());if(i==3)for(auto&x:grid)x+=40;
         o.velocityKmPerSecond=SharedAxis(grid);o.channels=SharedAxis({1,2,3,4,5});o.rms={.1,.2,.3,.4};
-        std::vector<double> values={i==0?-2.:i==4?0.:2.,2.,i==2?missing:7.,1.,-1.};for(auto&r:o.flux)r=SampleRow(values);observations.push_back(std::move(o));}
+        std::vector<double> values={i==0?-2.:i==4?0.:2.,2.,i==2?missing:7.,1.,-1.};
+        for(auto&r:o.flux)r=SampleRow(values);
+        if(i%2==0){
+            o.flux[Lhc]=SampleRow(std::vector<float>(values.begin(),values.end()));
+            spectral_analysis::deriveStokes(o);
+        }
+        observations.push_back(std::move(o));}
     spectral_container d(std::move(observations));DatasetView view;view.publish(d);
     require(view.epochAt(60000)==0,"Duplicate time representative");require(view.channelAt(0,-2)==1,"Velocity midpoint tie");require(view.channelAt(2,-2)==3,"Descending midpoint tie");require(view.channelAt(3,0)<0,"Uncovered grid");++cases;
     auto camera=Camera{{{60000,60000.0000001},false},{{-1e-8,1e-8},false}};auto vp=Viewport::layout({3440,1440},2,false);
@@ -207,6 +379,113 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
       host.forceSoftware();require(!waitFrame(host).gpu,"Independent software fallback");++cases;
     }
     require(manager.counters().cacheBytes==0&&manager.counters().surfaceBytes==0&&manager.counters().entries==0,"Final resource ownership");++cases;
+    std::cerr<<"masked temporal coverage on CPU and GPU"<<std::endl;
+    for (auto storage : {ExactStorage::Lazy, ExactStorage::Full}) {
+        std::vector<Observation> rows;
+        for (double t : {60000.,60001.,60002.,60042.,60043.}) {
+            Observation row;
+            row.mjd = t;
+            row.channels = {1,2,3,4,5};
+            row.velocityKmPerSecond = t == 60042. ? SharedAxis{2,1,0,-1,-2} : SharedAxis{-2,-1,0,1,2};
+            row.flux[Lhc] = SampleRow(std::vector<float>(5,2.F));
+            row.flux[Rhc] = SampleRow(std::vector<float>(5,4.F));
+            row.stokesStorage = storage;
+            spectral_analysis::deriveStokes(row);
+            rows.push_back(std::move(row));
+        }
+        spectral_container fixture(std::move(rows));
+        view.setTemporalCoverage(GapDisplayMode::Disabled, 0.);
+        view.publish(fixture);
+        scene=sceneFor(view,false);
+        scene.exactColor=false;
+        scene.fixedColor={.5,6.};
+        scene.camera.y.range={-2.,2.};
+        RenderHost host(scene,manager,backend);
+        host.resize(316,164);host.show();
+        for (unsigned p=0; p<polarizationCount; ++p) {
+            scene.pol=Polarization(p);
+            if(gpu) require(waitFrame(host).gpu,"Preloaded exact map uses GL");
+            else waitFrame(host);
+        }
+        const auto unmasked=host.capture();
+        const auto before=manager.counters();
+        const auto generation=view.generation();
+        const auto display=view.displayRevision();
+        StatisticsCache viewportStats;
+        StatisticsMetrics measurements;
+        require(viewportStats.calculate(view,{60008,60036},{-2,2},StokesI,false,measurements).finite==10,
+                "Historical exact viewport population");
+        view.setTemporalCoverage(GapDisplayMode::Markers,10.);
+        waitFrame(host);
+        require(unmasked==host.capture(),"Marker mode shares historical raster geometry");
+        view.setTemporalCoverage(GapDisplayMode::Masked,10.);
+        require(view.epochAt(60007.)==2 && view.epochAt(60037.)==3 &&
+                !hit(view,60022.,0.,StokesI,false),"Masked MJD hit and closed covered endpoints");
+        require(viewportStats.calculate(view,{60008,60036},{-2,2},StokesI,false,measurements).finite==0 &&
+                viewportStats.calculate(view,{60006,60008},{-2,2},StokesI,false,measurements).finite==5,
+                "Coverage revision separates exact viewport populations");
+        const auto originalCamera=scene.camera;
+        for (unsigned p=0; p<polarizationCount; ++p) {
+            scene.pol=Polarization(p);
+            scene.logColor=p%2;
+            scene.normalized=p>=2;
+            scene.palette=p%2 ? Palette::Thermal : Palette::Grayscale;
+            scene.background=p%2 ? QColor(249,249,249) : QColor(35,35,37);
+            const auto frame=waitFrame(host);
+            if(gpu) require(frame.gpu,"Covered runs stay on GL");
+            const auto screen=host.capture().convertToFormat(QImage::Format_ARGB32);
+            const auto vp=host.viewport();
+            const auto raster=softwareMap(scene,vp,scene.fixedColor);
+            const auto checkColor=[&](QRgb pixel, int idx) {
+                const auto& palette=paletteTable(scene.palette);
+                return pixel==palette[idx] || (idx>0 && pixel==palette[idx-1]) ||
+                    (idx<349 && pixel==palette[idx+1]);
+            };
+            const double amplitudes[]={3.,1.,2.,4.};
+            const int index=colorIndex(amplitudes[p],scene.fixedColor,scene.logColor);
+            for(int x=0;x<raster.width();++x) {
+                const double t=vp.physicalCenter(scene.camera,x,0).x();
+                const bool missingTime=t>60007. && t<60037.;
+                for(int y=0;y<raster.height();++y) {
+                    if (missingTime) {
+                        require(raster.pixel(x,y)==0 && screen.pixel(x,y)==scene.background.rgb(),
+                                "Analytical gap pixel is transparent on CPU and neutral on canvas");
+                    } else {
+                        require(raster.pixel(x,y)==paletteTable(scene.palette)[index] && checkColor(screen.pixel(x,y),index),
+                                "Analytical covered pixel preserves its spectral value");
+                    }
+                }
+            }
+        }
+        scene.interaction.selectNative(view,2,2,StokesI,false);
+        waitFrame(host);
+        const auto selectedFrame=host.capture().convertToFormat(QImage::Format_ARGB32);
+        const auto viewport=host.viewport();
+        for (int x=0;x<selectedFrame.width();++x) {
+            const double mjd=viewport.physicalCenter(scene.camera,x,0).x();
+            if (!(mjd>60007. && mjd<60037.)) continue;
+            for (int y=0;y<selectedFrame.height();++y)
+                require(selectedFrame.pixel(x,y)==scene.background.rgb(),"Crosshair and cell outline spare gap pixels");
+        }
+        scene.camera.x.range={60008,60036};
+        if(gpu) require(waitFrame(host).gpu,"Gap-only viewport still uses GL");
+        else waitFrame(host);
+        const auto empty=host.capture().convertToFormat(QImage::Format_ARGB32);
+        for(int y=0;y<empty.height();++y) for(int x=0;x<empty.width();++x)
+            require(empty.pixel(x,y)==scene.background.rgb(),"Selection ink stays out of an uncovered viewport");
+        scene.camera=originalCamera;
+        scene.interaction.reset();
+        view.setTemporalCoverage(GapDisplayMode::Masked,8.);
+        waitFrame(host);
+        view.setTemporalCoverage(GapDisplayMode::Disabled,10.);
+        waitFrame(host);
+        const auto after=manager.counters();
+        require(before.sampleBytes==after.sampleBytes && before.axisBytes==after.axisBytes &&
+                generation==view.generation() && display==view.displayRevision(),"Coverage changes keep resident payload and scientific revisions");
+        view.clear();host.collectObsolete();
+        require(view.temporalCoverage().capacityBytes()==0,"Temporal geometry is released on close");
+        ++cases;
+    }
     std::cerr<<"shared group, cache pressure, replacement and reparent"<<std::endl;
     // Wide irregular grid, real multi-surface share group and cache pressure.
     auto big=synthetic(84,2048,false,123);view.publish(big);scene=sceneFor(view,false);scene.exactColor=false;scene.fixedColor={-.5,7};
@@ -239,12 +518,17 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
     // Real selective mutation on a complete native row, then failed staged
     // load leaves the published generation and unrelated sample keys intact.
     {
-        auto editable=synthetic(4,2048,false,444);view.publish(editable);
+        auto seed=synthetic(4,2048,false,444);
+        auto records=seed.observations();
+        for(auto& record:records)spectral_analysis::deriveStokes(record);
+        spectral_container editable(std::move(records));view.publish(editable);
         auto untouched=view.sampleKey(1,StokesI,0),old=view.sampleKey(0,StokesI,0);
         auto value=view.record(0).flux[StokesI][500];
         editable.rotate(1,1,true,true,false,false,false);view.rowsChanged(0,1u<<StokesI);
         require(!(old==view.sampleKey(0,StokesI,0))&&untouched==view.sampleKey(1,StokesI,0),"Affected row revision");
-        require(value!=view.record(0).flux[StokesI][500],"Real edit did not rotate");
+        require(value!=view.record(0).flux[StokesI][500] &&
+                !view.record(0).flux[StokesI].isDerived() &&
+                view.record(0).flux[StokesV].isDerived(),"Real edit did not produce only one Stokes override");
         auto generation=view.generation();try{spectral_container staged;staged.load({"g1-intentionally-nonexistent-observation.fits"});throw std::logic_error("Unexpected load success");}catch(const std::runtime_error&){}
         require(view.generation()==generation&&view.size()==4,"Failed staging changed published generation");view.clear();++cases;
     }
@@ -272,6 +556,70 @@ QJsonObject verify(bool requireGpu,BackendChoice backend,const QString&output){
         require(count>100&&bad==0,"Line geometry/NaN gap parity");
         view.clear();h.collectObsolete();view.publish(lineData);auto countersBefore=manager.counters();waitFrame(h);
         require(manager.counters().sampleBytes==countersBefore.sampleBytes,"Stale trace uploaded after generation replacement");view.clear();h.collectObsolete();++cases;
+    }
+    {
+        std::cerr<<"bounded 3D surface and waterfall rendering"<<std::endl;
+        spectrum3d::Source source;
+        const std::array<double,5> days{60000,60001,60002,60042,60043};
+        const TemporalCoverage coverage(days.size(),[&](std::size_t i){return days[i];},GapDisplayMode::Masked,10.);
+        const spectrum3d::Domain domain{{{-3.,3.},{days.front(),days.back()},{}}};
+        for (std::size_t i=0;i<days.size();++i)
+            source.push_back({i,days[i],SharedAxis{-3.,-1.,0.,1.,3.},SampleRow{-3.,.5,2.,-.75,3.},i && coverage.canConnect(i-1,i)});
+        rt4plot::Spectrum3DView display;
+        display.amplitudeLabel="Amplitude (Jy)";
+        Scene scene3d;scene3d.map=scene3d.axes=scene3d.exactColor=false;scene3d.spectrum=&display;
+        scene3d.palette=Palette::Thermal;
+        display.mesh=std::make_shared<const spectrum3d::Mesh>(spectrum3d::build(source,domain,spectrum3d::Mode::Surface,{}));
+        RenderHost host(scene3d,manager,backend);
+        host.resize(420,290);host.show();
+        auto first=waitFrame(host);
+        if(gpu) require(first.gpu,"3D surface uses the supported GL context");
+        require(manager.counters().geometryBytes>0 || !gpu,"3D GPU geometry accounted");
+        const auto initial=host.capture();
+        require(!initial.isNull(),"3D surface capture");
+        const auto before=manager.counters();
+        display.camera.azimuth+=55.;display.camera.exaggeration=1.5;
+        display.camera.projection=SpectrumCamera::Projection::Perspective;
+        display.wireframe=true;
+        waitFrame(host);
+        const auto after=manager.counters();
+        require(before.sampleBytes==after.sampleBytes && before.axisBytes==after.axisBytes && before.otherBytes==after.otherBytes,
+                "3D camera and visual transforms leave all buffers resident");
+        require(initial!=host.capture(),"3D perspective and orbit change the rendered frame");
+        display.mesh=std::make_shared<const spectrum3d::Mesh>(spectrum3d::build(source,domain,spectrum3d::Mode::Waterfall,{}));
+        waitFrame(host);
+        require(host.capture()!=initial,"Waterfall draws independent lines");
+        spectrum3d::Plan overview;
+        overview.quality=spectrum3d::Quality::Coverage;
+        display.mesh=std::make_shared<const spectrum3d::Mesh>(spectrum3d::build(source,domain,spectrum3d::Mode::Surface,overview));
+        require(display.mesh->pairs==3 && !display.mesh->support.empty(),"Overview shows the eligible native strips");
+        auto reduced=waitFrame(host);
+        if(gpu) require(reduced.gpu,"Overview uses the supported GL context");
+        require(!host.capture().isNull(),"Overview native capture");
+
+        auto solitary=std::make_shared<spectrum3d::Mesh>();
+        solitary->bounds={spectrum3d::Extent{1.,2.},spectrum3d::Extent{60000.,60001.},spectrum3d::Extent{-1.,1.}};
+        solitary->vertices.push_back({0.f,0.f,0.f});
+        solitary->native.push_back({9,17});
+        solitary->points.push_back(0);
+        display.mesh=solitary;
+        const auto verifyPoint=[&]{
+            display.curves=false;
+            waitFrame(host);
+            const auto background=host.capture();
+            display.curves=true;
+            waitFrame(host);
+            require(background!=host.capture(),"A solitary finite channel draws on the canvas");
+            const auto size=host.canvas()->size();
+            const auto picked=rt4plot::pickSpectrum(display,size,QPointF(size.width()/2.,size.height()/2.));
+            require(picked && picked->observation==9 && picked->channel==17,"A solitary channel has native picking");
+        };
+        verifyPoint();
+        host.forceSoftware();
+        require(!waitFrame(host).gpu && !host.capture().isNull(),"3D independent software fallback");
+        verifyPoint();
+        display.mesh.reset();host.collectObsolete();
+        ++cases;
     }
     result["cases"]=cases;result["gpu_verified"]=gpu;result["final_counters"]=counters(manager.counters());result["status"]="passed";return result;
 }
@@ -350,7 +698,7 @@ QJsonObject benchmark(QCommandLineParser&args,BackendChoice backend){
             QApplication::exec();result["status"]="demo closed";return result;}
         for(auto scenario:scenarios){
             scene.camera=full;scene.map=scenario!="lines";scene.normalized=false;scene.logColor=false;scene.interaction.reset();scene.pol=StokesI;scene.exactColor=!args.isSet("render-only");scene.traces.clear();scene.xLabel="MJD";scene.yLabel="Velocity (km/s)";
-            if(!scene.map){scene.xLabel="Velocity (km/s)";scene.yLabel=QString("Amplitude (%1)").arg(QString::fromStdString(data.polarizationUnit(StokesI).empty()?"undeclared":data.polarizationUnit(StokesI)));scene.camera={{view.velocityRange(),false},{{-1,10},false}};const int traces=std::min(integer("traces"),int(view.size()));Range y{0,1};for(int i=0;i<traces;++i){scene.traces.push_back({std::size_t(i),StokesI,QColor::fromHsv(i*31%360,185,250)});if(!files.empty())data.observation(i).flux[StokesI].visit([&](const auto&row){for(auto value:row)if(std::isfinite(value)){y.lower=std::min(y.lower,double(value));y.upper=std::max(y.upper,double(value));}});}if(!files.empty()&&y.valid())scene.camera.y.range=y;}
+            if(!scene.map){scene.xLabel="Velocity (km/s)";scene.yLabel=QString("Amplitude (%1)").arg(QString::fromStdString(data.polarizationUnit(StokesI).empty()?"undeclared":data.polarizationUnit(StokesI)));scene.camera={{view.velocityRange(),false},{{-1,10},false}};const int traces=std::min(integer("traces"),int(view.size()));Range y{0,1};for(int i=0;i<traces;++i){scene.traces.push_back({std::size_t(i),StokesI,QColor::fromHsv(i*31%360,185,250)});if(!files.empty())data.observation(i).flux[StokesI].visit([&](const auto&row){for(std::size_t i=0;i<row.size();++i){const double value=row[i];if(std::isfinite(value)){y.lower=std::min(y.lower,value);y.upper=std::max(y.upper,value);}}});}if(!files.empty()&&y.valid())scene.camera.y.range=y;}
             if(scenario=="pressure"){scene.camera.x.zoom(.4,.5);scene.camera.y.zoom(.6,.5);}
             if(scenario=="fallback")host.forceSoftware("benchmark forced software");else if(scenario=="lines"&&host.capabilities().reason=="benchmark forced software")host.recreate(backend);
             auto warm=waitFrame(host);collect(host);
@@ -422,11 +770,16 @@ int main(int argc,char**argv){
     option("seed","N","Deterministic data seed","20261209");option("traces","N","Number of simultaneous native spectra","128");option("vsync","mode","on or off","on");
     option("fits","path","Actual FITS observation/list path (repeatable)","");option("output","path","JSON output path (stdout default)","");option("csv","path","Per-frame CSV output","");option("capture","path","Explicit post-timing PNG capture (verification only)","");args.addOption(QCommandLineOption("heterogeneous","Native ragged grids (1024,2048,8192,16384,22000)"));
     for(auto name:{"render-only","no-axes","share-contexts","require-gpu","self-test","demo"})args.addOption(QCommandLineOption(name,name));
+    option("stroke-workload","routes","Paired spectrum overlays using thin, native, generic-thin or generic routes (comma-separated)","");
+    option("stroke-style","name","Stroke workload pen style: mixed, solid, dash or dash-dot","mixed");
+    option("stroke-png-repeats","N","Record N image rendering and encoding times per export scale","1");
+    args.addOption(QCommandLineOption("stroke-no-png","Skip high-DPI PNG rendering in the stroke workload"));
     args.process(app);
     try{
         QString b=args.value("backend");require(b=="auto"||b=="gl"||b=="software","Unknown backend choice");
         BackendChoice backend=b=="gl"?BackendChoice::OpenGL:b=="software"?BackendChoice::Software:BackendChoice::Auto;
-        QJsonObject result=args.isSet("self-test")?verify(args.isSet("require-gpu"),backend,args.value("output")):benchmark(args,backend);
+        QJsonObject result=args.isSet("self-test")?verify(args.isSet("require-gpu"),backend,args.value("output")):
+            args.isSet("stroke-workload")?strokeBenchmark(args,backend):benchmark(args,backend);
         saveJson(args.value("output"),result);return result["status"]=="unavailable"?3:0;
     }catch(const std::exception&e){QJsonObject failure{{"schema_version",1},{"status","failed"},{"reason",QString::fromUtf8(e.what())}};saveJson(args.value("output"),failure);std::cerr<<e.what()<<'\n';return 1;}
 }

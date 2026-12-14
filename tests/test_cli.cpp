@@ -152,6 +152,15 @@ int main() {
             const auto csv = parse({"rt4sv++", "a.fits", "--format", "csv", "--aot", "all"});
             CHECK(csv.csvSeparator() == ',');
         });
+        test("storage override is invocation-specific and uses exact modes", [] {
+            CHECK(!parse({"rt4sv++", "a.fits"}).storageMode);
+            CHECK(parse({"rt4sv++", "--storage-mode", "auto", "a.fits"}).storageMode == StoragePreference::Automatic);
+            CHECK(parse({"rt4sv++", "a.fits", "--storage-mode", "exact-lazy"}).storageMode == StoragePreference::ExactLazy);
+            CHECK(parse({"rt4sv++", "a.fits", "--storage-mode", "exact-full", "--storage-mode", "exact-full"}).storageMode == StoragePreference::ExactFull);
+            expectInvalid({"rt4sv++", "a.fits", "--storage-mode"});
+            expectInvalid({"rt4sv++", "a.fits", "--storage-mode", "compact"});
+            expectInvalid({"rt4sv++", "a.fits", "--storage-mode", "auto", "--storage-mode", "exact-full"});
+        });
         test("error: unsupported or missing export values", [] {
             for (const auto* option : {"--format", "--delimiter"}) {
                 expectInvalid({"rt4sv++", "a.fits", option});

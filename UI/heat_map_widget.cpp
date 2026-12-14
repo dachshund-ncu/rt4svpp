@@ -1,3 +1,4 @@
+#include "scientific_stroke.h"
 #include "UI/plot_backend_choice.h"
 #include "decimal_year_axis.h"
 #include "data/velocity_grid.h"
@@ -10,6 +11,11 @@
 #include <QElapsedTimer>
 #include <QScopeGuard>
 #include <QMessageBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QSettings>
 #include <QStyle>
 #include <QToolButton>
 #include <QToolTip>
@@ -19,6 +25,11 @@
 #include <limits>
 
 namespace {
+
+constexpr auto gapThresholdKey = "DynamicSpectrum/gapThresholdDays";
+constexpr auto gapModeKey = "DynamicSpectrum/gapDisplayMode";
+constexpr std::array gapModes{GapDisplayMode::Disabled, GapDisplayMode::Markers, GapDisplayMode::Masked};
+constexpr std::array gapModeIds{"disabled", "markers", "masked"};
 
 class SpectrumToolLayout final : public QLayout
 {
@@ -157,6 +168,14 @@ void heat_map_widget::setupRenderer(rt4plot::ResourceManager& resources)
     heatMapPlot->host()->setDiagnosticName(tr("Dynamic Spectrum"));
     renderHost_=heatMapPlot->host();
     renderHost_->setObjectName("dynamicSpectrumRenderHost");
+    QSettings settings("NCU", "RT4SV++");
+    const double gapDays = settings.value(gapThresholdKey).toDouble();
+    if (TemporalCoverage::validThreshold(gapDays)) {
+        // E.4 encoded enabled markers as a positive threshold and off as zero.
+        const auto mode = settings.value(gapModeKey, "markers").toString();
+        setObservationGapDisplay(mode == "masked" ? GapDisplayMode::Masked :
+            mode == "markers" ? GapDisplayMode::Markers : GapDisplayMode::Disabled, gapDays);
+    }
     selectionBand=new QRubberBand(QRubberBand::Rectangle,heatMapPlot);
     nativeColorScale_=new rt4plot::ColorScaleWidget(colorMapping_,colorbarWidget_w);
     nativeColorScale_->setObjectName("dynamicSpectrumColorScale");
@@ -182,6 +201,110 @@ rt4plot::Range heat_map_widget::nativeCellRange(std::size_t epoch,std::size_t ch
     auto r=grid.row(channel);return {grid.edge(r),grid.edge(r+1)};
 }
 void heat_map_widget::requestMapFrame(){heatMapPlot->replot();}
+
+void heat_map_widget::configureObservationGaps()
+{
+    const auto& coverage = nativeView_.temporalCoverage();
+    QDialog panel(this);
+    panel.setObjectName("observationGapDialog");
+    panel.setWindowTitle(tr("Observation gaps"));
+    auto* layout = new QFormLayout(&panel);
+    auto* mode = new QComboBox(&panel);
+    mode->setObjectName("observationGapDisplayMode");
+    mode->addItems({tr("Disabled"), tr("Mark gaps"), tr("Mask gaps")});
+    mode->setCurrentIndex(int(std::find(gapModes.begin(), gapModes.end(), coverage.mode()) - gapModes.begin()));
+    auto* threshold = new QLineEdit(&panel);
+    threshold->setObjectName("observationGapThresholdDays");
+    if (TemporalCoverage::validThreshold(coverage.threshold()))
+        threshold->setText(QString::number(coverage.threshold(), 'g', 17));
+    const auto updateThreshold = [=] { threshold->setEnabled(mode->currentIndex() != 0); };
+    connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), &panel, updateThreshold);
+    updateThreshold();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &panel);
+    layout->addRow(tr("&Display"), mode);
+    layout->addRow(tr("&Threshold (days)"), threshold);
+    layout->addRow(buttons);
+    double days = coverage.threshold();
+    connect(buttons, &QDialogButtonBox::accepted, &panel, [&] {
+        if (mode->currentIndex() != 0) {
+            bool valid = false;
+            const double parsed = QLocale::c().toDouble(threshold->text().trimmed(), &valid);
+            if (!valid || !TemporalCoverage::validThreshold(parsed)) {
+                QMessageBox::warning(&panel, tr("Observation gaps"), tr("Enter a positive number of days."));
+                threshold->setFocus();
+                return;
+            }
+            days = parsed;
+        }
+        panel.accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &panel, &QDialog::reject);
+    if (panel.exec() != QDialog::Accepted) return;
+    const auto index = mode->currentIndex();
+    setObservationGapDisplay(gapModes[index], days);
+    QSettings settings("NCU", "RT4SV++");
+    settings.setValue(gapModeKey, QString::fromLatin1(gapModeIds[index]));
+    settings.setValue(gapThresholdKey, days);
+}
+
+void heat_map_widget::setObservationGapDisplay(GapDisplayMode mode, double days)
+{
+    const auto oldMode=nativeView_.temporalCoverage().mode();
+    const auto oldThreshold=nativeView_.temporalCoverage().threshold();
+    const bool coverageChanged = nativeView_.setTemporalCoverage(mode, days);
+    if (nativeView_.temporalCoverage().mode() != GapDisplayMode::Disabled) {
+        scene_.plotOverlay = [this](QPainter& painter, const auto& camera, const auto& viewport) {
+            paintObservationGaps(painter, camera, viewport);
+        };
+    } else scene_.plotOverlay = {};
+    if (firstPlotDone) {
+        if (coverageChanged) {
+            if (!selectedChannelAvailable_) setCrosshair(xIndex, yIndex);
+            renderHost_->requestAutomaticColorRange();
+        } else renderHost_->requestFrame();
+    }
+    if(oldMode!=nativeView_.temporalCoverage().mode() || oldThreshold!=nativeView_.temporalCoverage().threshold())
+        emit gapConfigurationChanged();
+}
+
+void heat_map_widget::paintObservationGaps(QPainter& painter, const rt4plot::Camera& camera,
+                                          const rt4plot::Viewport& viewport) const
+{
+    const auto range = camera.x.range;
+    const auto& coverage = nativeView_.temporalCoverage();
+    const auto& gaps = coverage.gaps();
+    const bool masked = coverage.mode() == GapDisplayMode::Masked;
+    const auto interval = [masked](const ObservationGap& gap) {
+        return masked ? gap.uncovered : gap.centers;
+    };
+    auto it = std::lower_bound(gaps.begin(), gaps.end(), range.lower,
+        [&](const auto& gap, double lower) { return interval(gap).upper <= lower; });
+    const auto plot = viewport.logicalPlot();
+    const auto metrics = painter.fontMetrics();
+    const auto x = [&](double mjd) { return plot.left() + plot.width() * camera.x.fraction(mjd); };
+    const double top = plot.top() + 2.;
+    painter.save();
+    for (; it != gaps.end(); ++it) {
+        const auto gap = interval(*it);
+        if (gap.lower >= range.upper) break;
+        const double left = x(std::max(range.lower, gap.lower));
+        const double right = x(std::min(range.upper, gap.upper));
+        const double width = right - left;
+        if (width < 1.) continue;
+        QString label;
+        if (width > 10.) label = tr("Gap · %1 d").arg(it->centers.upper-it->centers.lower,0,'g',5);
+        const bool showLabel = !label.isEmpty() && width > metrics.horizontalAdvance(label) + 10;
+        const QRectF rail(left, top, width, showLabel ? metrics.height()+4. : 5.);
+        painter.fillRect(rail, QColor(22,22,25,220));
+        painter.setPen(QPen(QColor(246,236,191), 1.0, Qt::DashLine));
+        painter.drawLine(rail.bottomLeft(), rail.bottomRight());
+        if (showLabel) {
+            painter.setPen(QColor(255,249,228));
+            painter.drawText(rail, Qt::AlignCenter, label);
+        }
+    }
+    painter.restore();
+}
 void heat_map_widget::prepareMapFrame()
 {
     if (previewsDirty) fitLinkedPreviews(false);
@@ -207,12 +330,14 @@ void heat_map_widget::rowsChanged(std::size_t epoch,unsigned mask)
 {
     if (nativeView_.data()) nativeView_.rowsChanged(epoch,mask);
     if (renderHost_) renderHost_->collectObsolete();
+    emit nativeSpectraChanged();
 }
 
 void heat_map_widget::allRowsChanged()
 {
     for (std::size_t i=0;i<nativeView_.size();++i) nativeView_.rowsChanged(i,15);
     if (renderHost_) renderHost_->collectObsolete();
+    emit nativeSpectraChanged();
 }
 
 void heat_map_widget::setToolbarIcons(bool darkMode)
@@ -371,12 +496,14 @@ void heat_map_widget::managePlottables()
     // dane
     QPen pendane;
     pendane.setColor(QColor(0,0,255));
+    pendane.setWidthF(scientific_stroke::ordinary);
 
     QPen penkropka;
     penkropka.setColor(QColor(182,26,26));
 
     QPen penerrory;
     penerrory.setColor(QColor(105,105,105));
+    penerrory.setWidthF(scientific_stroke::errorBar);
 
     // teraz widmo singlowe
     // -- dodajemy podpis --
@@ -462,6 +589,7 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     rozmiarX = dataTable->size();
     rozmiarY = dataTable->commonChannelCount();
     rebuildHeatMap(true);
+    emit observationSelectionChanged();
 }
 
 void heat_map_widget::connectForAxis()
@@ -479,6 +607,14 @@ void heat_map_widget::connectForAxis()
         if (bounded != axis->range()) axis->setRange(bounded);
         colorRangeDirty = true;
         previewsDirty = true;
+        if(viewportNotificationPending_) return;
+        viewportNotificationPending_=true;
+        QTimer::singleShot(0,this,[this]{
+            viewportNotificationPending_=false;
+            if(!firstPlotDone || notifiedViewport_==physicalViewport()) return;
+            notifiedViewport_=physicalViewport();
+            emit physicalViewportChanged();
+        });
     };
     connect(heatMapPlot->xAxis, qOverload<const rt4plot::Range&>(&rt4plot::ChartAxis::rangeChanged), this,
         [this, rangeChanged](const rt4plot::Range&) { rangeChanged(heatMapPlot->xAxis, nativeView_.timeRange()); });
@@ -530,6 +666,20 @@ void heat_map_widget::connectForAxis()
     QObject::connect(prevChanKey, SIGNAL(activated()), this, SLOT(prevChan()));
 }
 
+std::array<rt4plot::Range,2> heat_map_widget::physicalViewport() const
+{
+    return {heatMapPlot->yAxis->range(),heatMapPlot->xAxis->range()};
+}
+
+void heat_map_widget::setPhysicalViewport(rt4plot::Range velocity,rt4plot::Range time)
+{
+    if(!firstPlotDone || !rt4plot::Range::validRange(velocity) || !rt4plot::Range::validRange(time)) return;
+    const auto before=physicalViewport();
+    heatMapPlot->yAxis->setRange(boundedRange(velocity,nativeView_.velocityRange()));
+    heatMapPlot->xAxis->setRange(boundedRange(time,nativeView_.timeRange()));
+    if(isVisible() && physicalViewport()!=before) requestMapFrame();
+}
+
 bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched != activeCanvas() || !firstPlotDone)
@@ -553,8 +703,10 @@ bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
     case QEvent::ToolTip: {
         const auto* help = static_cast<QHelpEvent*>(event);
         if (rect.contains(help->pos()) && !panning && !selecting) {
-            const int epoch = nativeView_.epochAt(nativeCoordinate(help->pos()).x());
-            const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,nativeCoordinate(help->pos()).y());
+            const auto coordinate = nativeCoordinate(help->pos());
+            const int epoch = nativeView_.epochAt(coordinate.x());
+            if (epoch < 0 && showObservationGap(help->pos(), help->globalPos())) return true;
+            const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,coordinate.y());
             if (epoch >= 0 && channel >= 0) {
                 const auto& record = dataTable->observation(epoch);
                 static constexpr const char* names[] = {"I", "V", "LHC", "RHC"};
@@ -674,16 +826,28 @@ void heat_map_widget::pressMap(QMouseEvent* event)
         !activePlotRect().contains(event->position().toPoint()))
         return;
 
-    const int epoch = nativeView_.epochAt(nativeCoordinate(event->position()).x());
-    const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,nativeCoordinate(event->position()).y());
+    const auto coordinate = nativeCoordinate(event->position());
+    const int epoch = nativeView_.epochAt(coordinate.x());
+    const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,coordinate.y());
     if(epoch>=0 && channel>=0) setMapPressed(epoch,channel);
     else if(epoch>=0) {
-        requestedVelocity_=nativeCoordinate(event->position()).y();
+        requestedVelocity_=coordinate.y();
         referenceEpoch_=epoch;
         referenceChannelAvailable_=false;
         velocityChanged_=true;
         selectVelocityAtEpoch(epoch);
-    }
+    } else showObservationGap(event->position().toPoint(), event->globalPosition().toPoint());
+}
+
+bool heat_map_widget::showObservationGap(const QPoint& position, const QPoint& globalPosition)
+{
+    const double mjd = nativeCoordinate(position).x();
+    const auto* gap = nativeView_.temporalCoverage().uncoveredAt(mjd);
+    if (!gap) return false;
+    QToolTip::showText(globalPosition, tr("No observation — gap: %1 days\nMJD %2")
+        .arg(gap->centers.upper - gap->centers.lower, 0, 'g', 6).arg(mjd, 0, 'f', 6),
+        activeCanvas(), activePlotRect());
+    return true;
 }
 
 void heat_map_widget::showSpectrumMenu(const QPoint& position)
@@ -691,12 +855,15 @@ void heat_map_widget::showSpectrumMenu(const QPoint& position)
     if (dataTable->empty() || !activePlotRect().contains(position))
         return;
 
+    const auto globalPosition = activeCanvas()->mapToGlobal(position);
+    if (showObservationGap(position, globalPosition)) return;
+
     const auto epoch = xIndex;
     const auto polarization = selectedPolarization();
     QMenu menu(this);
     auto* addSpectrum = menu.addAction(tr("Add to Single Spectrum View"));
     auto* addLightCurve = menu.addAction(tr("Add to Light Curve View"));
-    auto* chosen = menu.exec(activeCanvas()->mapToGlobal(position));
+    auto* chosen = menu.exec(globalPosition);
     if (chosen == addSpectrum)
         emit addSpectrumRequested(static_cast<int>(epoch), polarization);
     else if (chosen == addLightCurve)
@@ -718,33 +885,45 @@ void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
     selectVelocityAtEpoch(x);
 }
 
-void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force)
+std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation() const
+{
+    if(!firstPlotDone || xIndex>=nativeView_.size())return {};
+    return rt4plot::ObservationIdentity{nativeView_.generation(),xIndex};
+}
+
+void heat_map_widget::selectObservation(rt4plot::ObservationIdentity observation)
+{
+    if(firstPlotDone && observation.validFor(nativeView_) && observation.epoch!=xIndex)
+        selectVelocityAtEpoch(observation.epoch,false,false);
+}
+
+void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force,bool fitPreviews)
 {
     if(dataTable->empty() || epoch>=dataTable->size()) return;
     const int channel=nativeView_.channelAt(epoch,requestedVelocity_);
     const bool available=channel>=0;
     const bool changed=available!=selectedChannelAvailable_;
     selectedChannelAvailable_=available;
-    refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force || changed);
-    fitLinkedPreviews();
-    requestMapFrame();
+    refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force,changed);
+    if(fitPreviews)fitLinkedPreviews();
+    if(isVisible())requestMapFrame();
 }
 
-void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData)
+void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged)
 {
     QElapsedTimer elapsed;elapsed.start();const auto timing=qScopeGuard([&]{previewPreparationMs_+=elapsed.nsecsElapsed()/1e6;});
-    const bool epochChanged = refreshData || x != xIndex;
-    const bool channelChanged = refreshData || y != yIndex || velocityChanged_;
+    const bool observationChanged=x!=xIndex;
+    const bool epochChanged = refreshData || observationChanged;
+    const bool channelChanged = refreshData || availabilityChanged || y != yIndex || velocityChanged_;
     if (!epochChanged && !channelChanged) return;
     setCrosshair(x,y);
-    plotSingleSpectrum(x,y,epochChanged);
+    plotSingleSpectrum(x,y,epochChanged,observationChanged && !refreshData);
     plotLCS(x,y,refreshData || velocityChanged_);
     setLabelClicked(x,y);
     xIndex=x; yIndex=y; velocityChanged_=false;
-    if(epochChanged) {
-        const auto& observation=dataTable->observation(x);
-        cv->setContent(observation.properties(),observation.absolutePath);
-    }
+    emit nativeSelectionChanged(int(x),selectedChannelAvailable_?int(y):-1);
+    if (epochChanged) cv->setObservation(&dataTable->observation(x));
+    if (observationChanged) emit observationSelectionChanged();
     spectrumPlot->replot(rt4plot::Chart::Queued);
     lcsPlot->replot(rt4plot::Chart::Queued);
 }
@@ -771,19 +950,24 @@ void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
             scene_.interaction.selectNative(nativeView_,x,y,selectedPolarization(),normalizationB);
         } else {
             scene_.interaction.selection.reset();
-            const auto t=nativeView_.timeRange(),v=nativeView_.velocityRange();
-            scene_.segments={{{time,v.lower},{time,v.upper},Qt::white},
-                             {{t.lower,velocity},{t.upper,velocity},Qt::white}};
+            if (nativeView_.temporalCoverage().hasMaskedCoverage()) {
+                scene_.interaction.selectionWithoutChannel = QPointF(time, velocity);
+            } else {
+                scene_.interaction.selectionWithoutChannel.reset();
+                const auto t = nativeView_.timeRange(), v = nativeView_.velocityRange();
+                scene_.segments={{{time,v.lower},{time,v.upper},Qt::white},
+                                 {{t.lower,velocity},{t.upper,velocity},Qt::white}};
+            }
         }
     }
 
 }
 
-void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool refreshData)
+void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool refreshData,bool residentOnly)
 {
     const auto& velocity = dataTable->observation(x).velocityKmPerSecond;
     if (refreshData)
-        spectrumPlot->graph(0)->setNative(nativeView_,x,selectedPolarization(),normalizationB);
+        spectrumPlot->graph(0)->setNative(nativeView_,x,selectedPolarization(),normalizationB,residentOnly);
     const double marker=selectedChannelAvailable_ ? velocity[y] : requestedVelocity_;
     if(selectedChannelAvailable_) spectrumPlot->graph(1)->setData({marker},{displayedSample(x,y)},true);
     else spectrumPlot->graph(1)->data()->clear();
@@ -847,10 +1031,11 @@ void heat_map_widget::fitLinkedPreviews(bool force)
         auto end = data->findEnd(range.upper, true);
         double low = std::numeric_limits<double>::infinity(), high = -low;
         for (auto it = begin; it != end; ++it) {
-            if (!std::isfinite(it->value)) continue;
+            const double value = (*it).value;
+            if (!std::isfinite(value)) continue;
             const double error = errorAt(it - data->constBegin());
-            low = std::min(low, it->value - error);
-            high = std::max(high, it->value + error);
+            low = std::min(low, value - error);
+            high = std::max(high, value + error);
         }
         if (std::isfinite(low) && std::isfinite(high)) {
             const double padding = high > low ? 0.05 * (high-low) : std::max(std::abs(low)*0.05, 1e-6);
@@ -1042,7 +1227,7 @@ void heat_map_widget::clearDataset()
     scene_.segments.clear();
     nativeView_.clear();
     if (renderHost_) renderHost_->collectObsolete();
-    cv->setContent({});
+    cv->setObservation(nullptr);
     for (auto* plot : {spectrumPlot, lcsPlot}) {
         for (int graph = 0; graph < plot->graphCount(); ++graph)
             plot->graph(graph)->data()->clear();
@@ -1050,7 +1235,9 @@ void heat_map_widget::clearDataset()
     errorBars->data()->clear();
     spectrumPlot->collectObsolete();lcsPlot->collectObsolete();
     spectrumPlot->replot();lcsPlot->replot();
+    xIndex=yIndex=0;
     rozmiarX = rozmiarY = 0;
+    emit observationSelectionChanged();
 }
 
 void heat_map_widget::choosePolI()
@@ -1167,6 +1354,7 @@ void heat_map_widget::saveEditedSpectra()
             if (nativeView_.data() && !dataTable->observation(i).dirty())
                 nativeView_.rowsChanged(i,15);
         if (renderHost_) renderHost_->collectObsolete();
+        emit nativeSpectraChanged();
         updateHeatMap();
     };
     std::string paths;
@@ -1194,6 +1382,7 @@ void heat_map_widget::recal()
     }
     dataTable->recalculateIfromPols();
     if (renderHost_) renderHost_->collectObsolete();
+    emit nativeSpectraChanged();
     updateHeatMap();
 }
 
@@ -1245,6 +1434,8 @@ void heat_map_widget::setLogScale_slot()
 
 void heat_map_widget::colorGraphs(QPen dataPen, QPen errorPen, QPen dotPen)
 {
+    dataPen.setWidthF(scientific_stroke::ordinary);
+    errorPen.setWidthF(scientific_stroke::errorBar);
     spectrumPlot->graph(0)->setPen(dataPen);
     spectrumPlot->graph(1)->setPen(dotPen);
     lcsPlot->graph(0)->setPen(dataPen);

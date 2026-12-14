@@ -38,6 +38,16 @@ jobs:
       - name: Build, test, and verify the extracted portable ZIP
         shell: msys2 {0}
         run: bash packaging/package-windows.sh
+      - name: Verify the packaged Windows version resource
+        shell: pwsh
+        run: |
+          $version = [version] $env:RT4SVPP_VERSION
+          $expected = [version]::new($version.Major, $version.Minor, [Math]::Max(0, $version.Build), 0)
+          $name = "rt4svpp-$env:RT4SVPP_VERSION-windows-x86_64"
+          $metadata = (Get-Item -LiteralPath "build/windows/extracted/$name/rt4sv++.exe").VersionInfo
+          if ([version] $metadata.FileVersion -ne $expected -or [version] $metadata.ProductVersion -ne $expected) {
+            throw "Expected Windows file and product version $expected"
+          }
       - name: Archive corresponding application source
         shell: bash
         run: git archive --format=tar.gz --prefix=rt4svpp/ -o "dist/rt4svpp-${RT4SVPP_VERSION}-source.tar.gz" HEAD

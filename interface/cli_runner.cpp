@@ -1,5 +1,6 @@
 
 #include "cli_runner.h"
+#include "storage_settings.h"
 #include "data/spectral_container.h"
 
 #include <cstddef>
@@ -137,6 +138,12 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
     if (!warning.empty()) output << "Warning: " << warning << '\n';
 
     const BatchExportSettings settings(data, options);
+    if (data.noiseEstimator() == NoiseEstimator::Pooled) {
+        const auto& w = data.rmsWindows();
+        output << "Noise estimator: " << noiseEstimatorId(data.noiseEstimator())
+               << "; rt4svpp_native_noise_windows_v1: " << w[0] << '-' << w[1]
+               << ", " << w[2] << '-' << w[3] << " (one-based inclusive)\n";
+    }
 
     // Average over velocity (channels).
     for (const auto& [first, last] : aovRanges) {
@@ -177,7 +184,12 @@ int CliRunner::run(Session session) const
 {
     try {
         spectral_container data;
-        session.load(data);
+        data.setStoragePreference(configuredSpectralStorage());
+        session.load(data, {}, {}, [](const StorageDecision& decision) {
+            if (decision.warnFull) std::cerr << "Spectral storage warning: " << decision.reason << '\n';
+        });
+        const auto& decision = *data.storageDecision();
+        std::cerr << "Spectral storage: " << storageId(decision.effective) << " (" << decision.reason << ")\n";
         std::cout << "Loaded " << data.size() << " epochs and "
                   << data.commonChannelCount() << " channels.\n";
 

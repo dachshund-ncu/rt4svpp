@@ -3,9 +3,13 @@
 
 #include "spectral_storage.h"
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <filesystem>
 #include <string>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 enum class ObservationFormat { Fits, Avr };
@@ -13,6 +17,48 @@ enum class ObservationFormat { Fits, Avr };
 enum Polarization : unsigned int { StokesI, StokesV, Lhc, Rhc };
 inline constexpr std::size_t polarizationCount = 4;
 inline constexpr std::size_t maskedEdgeChannels = 24;
+
+enum class MetadataState { Missing, Undefined, Empty, Malformed };
+enum class MetadataType { Text, LegacyText, Number, Integer, Logical };
+enum class MetadataGroup { Identity, Time, Pointing, Spectral, Instrument, Polarization, Provenance };
+using MetadataValue = std::variant<MetadataState, double, std::int64_t, bool, std::string>;
+
+struct MetadataField
+{
+    const char* keyword;
+    const char* label;
+    const char* unit;
+    MetadataGroup group;
+    MetadataType type;
+    int hdu = 1;
+    bool showWhenMissing = false;
+};
+
+struct MetadataCard
+{
+    const MetadataField* field;
+    MetadataValue value;
+    int hdu;
+};
+
+struct FitsUnitSource
+{
+    int column = 0;
+    std::optional<MetadataState> unavailableColumn;
+    bool tableFallback = false;
+};
+
+const std::vector<MetadataField>& observationMetadataFields();
+const MetadataField* observationMetadataField(std::string_view keyword, int hdu = 1);
+
+struct ObservationProperty
+{
+    MetadataGroup group;
+    std::string label;
+    std::string display;
+    std::string exact;
+    std::string provenance;
+};
 
 // Metadata only: exact effective declarations, without inference or conversion.
 // A missing declaration is uncertainty, not a numerical or physical veto.
@@ -77,24 +123,19 @@ struct Observation
     double jd = 0.;
     double mjd = 0.;
     double decimalYear = 0.;
-    double systemTemperature = 0.;
-    double azimuth = 0.;
-    double elevation = 0.;
-    double zenithDistance = 0.;
+    // Missing aggregate diagnostic values are NaN, preserving epoch alignment.
+    double systemTemperature = std::numeric_limits<double>::quiet_NaN();
     double restFrequencyMHz = 0.;
     double bandwidthMHz = 0.;
     double systemicVelocityKmPerSecond = 0.;
     std::string source;
-    double equinox = 0.;
-    std::string rightAscension;
-    std::string declination;
-    double frequencyBeginMHz = 0.;
-    double frequencyEndMHz = 0.;
-    double dopplerSunKmPerSecond = 0.;
-    double dopplerObserverKmPerSecond = 0.;
     double dopplerTotalKmPerSecond = 0.;
-    std::string molecule;
 
+    // Only selected scalar declarations. Absent FITS cards occupy no entry.
+    std::vector<MetadataCard> metadata;
+    std::array<FitsUnitSource, 2> fitsUnitSources{};
+    const MetadataValue* metadataValue(std::string_view keyword, int hdu = 1) const;
+    std::vector<ObservationProperty> propertyRows() const;
     std::string properties() const;
 
     std::string filename;
@@ -102,6 +143,8 @@ struct Observation
     ObservationFormat format = ObservationFormat::Fits;
     bool samplesEdited = false;
     bool fitsStokesEdited = false;
+    std::uint8_t stokesOverrides = 0;
+    ExactStorage stokesStorage = ExactStorage::Lazy;
     bool dirty() const { return samplesEdited || fitsStokesEdited; }
 
     // The identity of the on-disk revision from which these samples came.

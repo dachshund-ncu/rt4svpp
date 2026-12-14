@@ -39,7 +39,10 @@ SOURCES += \
     data/observation_flags.cpp \
     data/observation_io.cpp \
     data/spectral_analysis.cpp \
+    data/spectrum_mesh.cpp \
     data/spectral_container.cpp \
+    data/storage_policy.cpp \
+    data/system_memory.cpp \
     main.cpp \
     data/averovervelocity.cpp \
     data/integrate.cpp \
@@ -54,6 +57,12 @@ SOURCES += \
     UI/calsection.cpp \
     UI/heat_map_widget.cpp \
     UI/single_spec_widget.cpp \
+    data/sidelobe_analysis.cpp \
+    interface/maser_catalogue.cpp \
+    interface/sidelobe_diagnostic.cpp \
+    UI/sidelobe_analysis_widget.cpp \
+    UI/spectrum_3d_widget.cpp \
+    UI/spectrum_workspace_models.cpp \
     UI/light_curve_widget.cpp \
     UI/export_destination.cpp \
     UI/rms_sec_widget.cpp \
@@ -75,6 +84,8 @@ HEADERS += \
     UI/time_series_widget.h \
     data/time_series_analysis.h \
     data/velocity_grid.h \
+    data/temporal_coverage.h \
+    data/spectrum_mesh.h \
     UI/custom_ui_elements.h \
     UI/varcoefscalcwidget.h \
     body.h \
@@ -83,8 +94,11 @@ HEADERS += \
     data/spectral_storage.h \
     data/observation_flags.h \
     data/observation_io.h \
+    data/noise.h \
     data/spectral_analysis.h \
     data/spectral_container.h \
+    data/storage_policy.h \
+    interface/storage_settings.h \
     UI/vbox_main.h \
     UI/integrate_widget.h \
     UI/export_dynamic_spectrum_widget.h \
@@ -92,10 +106,18 @@ HEADERS += \
     UI/heat_map_widget.h \
     UI/plot_backend_choice.h \
     UI/single_spec_widget.h \
+    data/sidelobe_analysis.h \
+    interface/maser_catalogue.h \
+    interface/sidelobe_diagnostic.h \
+    UI/sidelobe_analysis_widget.h \
+    UI/spectrum_3d_widget.h \
+    UI/spectrum_workspace_models.h \
+    data/spectrum_comparison.h \
     UI/light_curve_widget.h \
     UI/export_destination.h \
     UI/rms_sec_widget.h \
     UI/rms_selector.h \
+    UI/scientific_stroke.h \
     UI/contentviewer.h \
     interface/cli.h \
     interface/cli_runner.h \
@@ -119,8 +141,9 @@ PKGCONFIG += cfitsio
 
 win32 {
     CONFIG += console
-    CONFIG -= windows
-    RC_FILE = packaging/windows.rc
+    CONFIG -= windows embed_manifest_exe
+    QMAKE_MANIFEST = $$PWD/packaging/windows.manifest
+    QMAKE_TARGET_PRODUCT = RT4SV++
     LIBS += -lshell32
 }
 
@@ -172,4 +195,17 @@ contains(CONFIG, activation_benchmark) {
     TARGET = activation-benchmark
     SOURCES -= main.cpp
     SOURCES += tests/activation_benchmark.cpp
+}
+
+contains(CONFIG, single_spectrum_benchmark) {
+    TARGET = single-spectrum-benchmark
+    SOURCES -= main.cpp
+    SOURCES += tests/single_spectrum_benchmark.cpp
+}
+
+contains(CONFIG, observation_selection_benchmark) {
+    TARGET = observation-selection-benchmark
+    DEFINES += RT4SVPP_E8_SELECTION
+    SOURCES -= main.cpp
+    SOURCES += tests/observation_selection_benchmark.cpp
 }

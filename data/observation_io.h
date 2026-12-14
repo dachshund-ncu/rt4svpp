@@ -13,7 +13,8 @@ std::vector<std::filesystem::path> resolveInputs(
     SelectionKind kind = SelectionKind::Automatic);
 // Parallel reads are permitted only with a reentrant CFITSIO runtime.
 bool supportsParallelReads();
-Observation read(const std::filesystem::path& path);
+Observation read(const std::filesystem::path& path, ExactStorage mode = ExactStorage::Lazy);
+std::optional<SpectralLayout> inspectLayout(const std::filesystem::path& path);
 bool write(Observation& observation); // true when verified stored sample values differ
 
 } // namespace observation_io

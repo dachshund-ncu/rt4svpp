@@ -1,4 +1,10 @@
 #include "body.h"
+#include "UI/spectrum_3d_widget.h"
+#include "UI/sidelobe_analysis_widget.h"
+#include <QTableWidget>
+#include <QSpinBox>
+#include <QElapsedTimer>
+#include <QStandardPaths>
 #include "interface/session.h"
 #include "UI/export_destination.h"
 #include "UI/decimal_year_axis.h"
@@ -6,14 +12,18 @@
 #include <QStatusBar>
 #include <QSizeGrip>
 #include <QClipboard>
+#include <QDesktopServices>
+#include <QInputDialog>
 #include <fitsio.h>
 #include <QFileDialog>
+#include <QComboBox>
 #include <QProgressBar>
 #include <thread>
 #include <map>
 #include <QToolTip>
 #include <QDialogButtonBox>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 
 #include <QFileInfo>
@@ -31,8 +41,13 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTabBar>
+#include <QTableView>
+#include <QTabWidget>
 #include <QTest>
 #include <QTimer>
+#include <QTextEdit>
+#include <QTextDocument>
+#include <QTranslator>
 #include <QToolButton>
 #include <QTreeWidget>
 
@@ -117,6 +132,12 @@ struct MapProbe {
     Colors gradient()const{return {view.colorMapping().palette()};}
     QImage viewportRaster()const{view.renderHost()->capture();return rt4plot::softwareMap(view.heatMapPlot->scene(),view.renderHost()->viewport(),dataRange());}
 };
+class CatalogueUrlReceiver : public QObject {
+    Q_OBJECT
+signals:
+    void opened(const QUrl& url);
+};
+
 class SessionTests : public QObject {
     Q_OBJECT
 
@@ -127,9 +148,10 @@ private slots:
             qputenv("RT4SVPP_MAP_BACKEND","software");
         settings_ = std::make_unique<QTemporaryDir>();
         QVERIFY(settings_->isValid());
-        qputenv("XDG_CONFIG_HOME", settings_->path().toUtf8());
+        const auto configPath=qEnvironmentVariable("RT4SVPP_E7_RESTART_SETTINGS",settings_->path());
+        qputenv("XDG_CONFIG_HOME", configPath.toUtf8());
         QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_->path());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, configPath);
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings_->path() + "/system");
         QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
         fixtures_ = qEnvironmentVariable("RT4SVPP_TEST_FIXTURES", "sample_data");
@@ -138,9 +160,538 @@ private slots:
 
     void init()
     {
+        if(qEnvironmentVariableIsSet("RT4SVPP_E7_RESTART_SETTINGS"))return;
         QSettings settings("NCU", "RT4SV++");
         settings.clear();
         settings.setValue("Updates/automatic", false);
+    }
+
+    void sidelobeAnalysisWorkspace()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto oldDataHome=qgetenv("XDG_DATA_HOME");
+        qputenv("XDG_DATA_HOME",root.filePath("local-data").toUtf8());
+        const auto restore=qScopeGuard([&]{
+            if(oldDataHome.isNull())qunsetenv("XDG_DATA_HOME");
+            else qputenv("XDG_DATA_HOME",oldDataHome);
+        });
+        const auto one=root.filePath("epoch-a.fits"),two=root.filePath("epoch-b.fits");
+        copyFixture(earlyFixture,one);
+        copyFixture(nextFixture,two);
+        const auto original=contents(one);
+        QSettings("NCU","RT4SV++").setValue("SidelobeAnalysis/catalogue",
+            QVariantMap{{"snapshot",root.filePath("snapshot.json")}});
+        const auto csv=root.filePath("catalogue.csv");
+        const auto header=QByteArray("detected,source_name,object_id,transition_id,ra,dec,frame,peak,units,is_interf,beam,telescope_ref,ref,date_txt,vpeak\n");
+        const auto rows=QByteArray(
+            "1,Test near,near,ch3oh-6668,344.075,62.0303,J2000,1,Jy,0,35,RT,R,2006-01-02,-9\n"
+            "1,Test bright,bright,ch3oh-6668,344.25,62.03,J2000,2250,Jy,0,35,RT,R,2010-03-04,-6\n"
+            "0,Test bright,bright,ch3oh-6668,344.25,62.03,J2000,0.3,Jy,0,35,RT,NR,2020-12-03,\n"
+            "1,Test methanol 12,met12,ch3oh-12178,344.075,62.0303,J2000,2,Jy,0,31,RT,R,2018-02-02,-6\n"
+            "1,Test water,water,h2o-22235,349.042,59.925,J2000,9,Jy,0,25,RT,R,2019-03-03,-11\n");
+        QVERIFY(put(csv,header+rows));
+        CliOptions options;
+        options.inputFiles={one.toStdString(),two.toStdString()};
+        body window(nullptr,options);
+        window.resize(1440,930);
+        window.show();
+        auto* action=window.advancedM->findChild<QAction*>("openSidelobeAnalysis");
+        QVERIFY(action);
+        QTRY_VERIFY(action->isEnabled());
+        QElapsedTimer ready;
+        ready.start();
+        action->trigger();
+        auto* view=window.findChild<SidelobeAnalysisWidget*>();
+        auto* profile=view->findChild<rt4plot::Chart*>("sidelobeProfile");
+        auto* sky=view->findChild<rt4plot::Chart*>("sidelobeSky");
+        auto* frame=view->findChild<QComboBox*>("sidelobeFrame");
+        auto* frequency=view->findChild<QLineEdit*>("sidelobeFrequency");
+        auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+        auto* history=view->findChild<QTableWidget*>("sidelobeMeasurements");
+        auto* tabs=view->findChild<QTabWidget*>("sidelobeTabs");
+        auto* epoch=view->findChild<QSpinBox*>("sidelobeEpoch");
+        auto* status=view->findChild<QLabel*>("sidelobeStatus");
+        auto* manifest=view->findChild<QLabel*>("sidelobeCatalogue");
+        QVERIFY(profile && sky && frame && frequency && candidates && history && tabs && epoch && status && manifest);
+        QTRY_VERIFY(profile->graphCount()>1 && profile->host()->lastFrame().complete);
+        qInfo() << "E.7 workspace first beam ready ms" << ready.nsecsElapsed()/1.e6;
+        QCOMPARE(candidates->rowCount(),0);
+        QCOMPARE(frame->currentData().toInt(),int(sidelobe::Frame::CatalogueJ2000));
+        QVERIFY(view->findChild<QLabel*>("sidelobeFrameProvenance")->text().contains("Assumed"));
+        QVERIFY(!view->findChild<QLabel*>("sidelobeFrameHint")->isVisible());
+        QVERIFY(sky->graphCount()>1);
+        const auto* ring=sky->graph(0)->data();
+        QVERIFY(!ring->sorted() && ring->size()==121);
+        const auto start=ring->at(0),next=ring->at(1),last=ring->at(120);
+        QVERIFY(std::hypot(start.key-last.key,start.value-last.value)<1.e-10);
+        QVERIFY(std::hypot(start.key-next.key,start.value-next.value)<.2);
+        const double declared=frequency->text().toDouble();
+        QVERIFY(std::abs(declared-6668.584801679781)<1.e-9);
+        if(qEnvironmentVariableIsSet("RT4SVPP_E7_REQUIRE_GPU")){
+            QTRY_VERIFY(profile->host()->lastFrame().gpu && sky->host()->lastFrame().gpu);
+            qInfo() << "E.7 backend" << profile->host()->capabilities().version << profile->host()->capabilities().renderer;
+        }else if(qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software")QVERIFY(!profile->host()->lastFrame().gpu);
+
+        frame->setCurrentIndex(1);
+        QTRY_VERIFY(candidates->isEnabled());
+        view->importFiles({csv},"2026-12-13","synthetic E.7 fixture");
+        QTRY_VERIFY(candidates->isEnabled() && candidates->rowCount()==2);
+        const auto activeManifest=manifest->text();
+        const auto candidatePosition=QPoint(qRound(sky->xAxis->coordToPixel(4.9246)),
+            qRound(sky->yAxis->coordToPixel(-.01)));
+        QTest::mouseClick(sky,Qt::LeftButton,Qt::NoModifier,candidatePosition);
+        QTRY_VERIFY(candidates->currentRow()>=0 && candidates->item(candidates->currentRow(),0)->text()=="Test bright");
+        tabs->setCurrentIndex(1);
+        QCOMPARE(history->rowCount(),2);
+        history->selectRow(0);
+        view->findChild<QPushButton*>("sidelobeUseReference")->click();
+        QTRY_VERIFY(candidates->isEnabled() && candidates->item(0,7)->data(Qt::DisplayRole).toDouble()>1.);
+        view->loadLocalSpectrum(two);
+        tabs->setCurrentIndex(2);
+        auto* local=view->findChild<rt4plot::Chart*>("sidelobeCandidateSpectrum");
+        QTRY_VERIFY(local->graphCount()==1 && local->graph(0)->dataCount()>100);
+        const auto capture=qEnvironmentVariable("RT4SVPP_E7_OUTPUT");
+        QTRY_VERIFY(local->host()->lastFrame().complete);
+        if(qEnvironmentVariableIsSet("RT4SVPP_E7_REQUIRE_GPU"))QTRY_VERIFY(local->host()->lastFrame().gpu);
+        else if(qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software")QVERIFY(!local->host()->lastFrame().gpu);
+        if(!capture.isEmpty()){
+            QVERIFY(QDir().mkpath(capture));
+            QVERIFY(window.grab().save(QDir(capture).filePath("native-spectra.png")));
+        }
+        local->xAxis->setRange(-4.,-1.);
+        const auto* target=view->findChild<rt4plot::Chart*>("sidelobeTargetSpectrum");
+        QVERIFY(target->xAxis->range()!=local->xAxis->range());
+        tabs->setCurrentIndex(0);
+        auto* scenario=view->findChild<QPushButton*>("sidelobeBeamScenario");
+        QVERIFY(scenario);
+        const auto configure=[&](bool onOff){
+            QTimer::singleShot(0,view,[onOff]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                dialog->findChild<QLineEdit*>("sidelobeOffset")->setText("1");
+                dialog->findChild<QCheckBox*>("sidelobeBoundEnabled")->setChecked(true);
+                dialog->findChild<QLineEdit*>("sidelobeBound")->setText("2");
+                dialog->findChild<QComboBox*>("sidelobeObservingMode")->setCurrentIndex(onOff?1:2);
+                if(onOff){
+                    dialog->findChild<QLineEdit*>("sidelobeOffRa")->setText("344.25");
+                    dialog->findChild<QLineEdit*>("sidelobeOffDec")->setText("62.03");
+                    dialog->findChild<QComboBox*>("sidelobeOffFrame")->setCurrentIndex(1);
+                }else dialog->findChild<QLineEdit*>("sidelobePhaseSeparation")->setText("1.2");
+                dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            });
+            scenario->click();
+        };
+        configure(false);
+        QTRY_VERIFY(candidates->isEnabled() && status->text().contains("throw 1.2 MHz"));
+        configure(true);
+        QTRY_VERIFY(candidates->isEnabled() && status->text().contains("ON minus OFF"));
+        QVERIFY(candidates->item(0,17)->data(Qt::DisplayRole).toDouble()<0.);
+        const auto invalid=root.filePath("invalid.csv");
+        QVERIFY(put(invalid,"this,is,not,a,catalogue\n"));
+        view->importFiles({invalid});
+        auto* catalogueMessage=view->findChild<QLabel*>("sidelobeCatalogueMessage");
+        QTRY_VERIFY(catalogueMessage->isVisible() && catalogueMessage->text().contains("supported catalogue CSV schema"));
+        QCOMPARE(manifest->text(),activeManifest);
+        frequency->setText(QString::number(declared,'g',15));
+        QTRY_VERIFY(candidates->isEnabled() && status->text().contains("theoretical"));
+        const auto output=capture.isEmpty()?root.path():capture;
+        const QStringList exports{QDir(output).filePath("candidates.csv"),QDir(output).filePath("diagnostic.json"),
+            QDir(output).filePath("beam.png"),QDir(output).filePath("sky.png")};
+        QVERIFY(view->writeDiagnostic(exports));
+        QCOMPARE(contents(one),original);
+        const auto report=QJsonDocument::fromJson(contents(exports[1])).object();
+        QCOMPARE(report["candidates"].toArray().size(),2);
+        const auto coordinate=report["target"].toObject();
+        QCOMPARE(coordinate["coordinate_frame_source"].toString(),QString("assumed"));
+        QCOMPARE(coordinate["assumed_coordinate_frame"].toString(),QString("Catalogue J2000"));
+        QVERIFY(coordinate["selected_coordinate_frame"].isNull());
+        QVERIFY(report["local_comparison"].toObject()["candidate_minus_target_days"].toDouble()>0.);
+        QVERIFY(!QImage(exports[2]).isNull() && !QImage(exports[3]).isNull());
+        if(!capture.isEmpty()){
+            QVERIFY(window.grab().save(QDir(capture).filePath("workspace-dark.png")));
+            window.set_dark_mode(false);
+            QCoreApplication::processEvents();
+            QVERIFY(candidates->palette().color(QPalette::Base).lightness()>200);
+            QVERIFY(window.grab().save(QDir(capture).filePath("workspace-light.png")));
+            tabs->setCurrentIndex(1);
+            QCoreApplication::processEvents();
+            QVERIFY(window.grab().save(QDir(capture).filePath("measurements-light.png")));
+            tabs->setCurrentIndex(0);
+        }
+
+        ready.restart();
+        for(int i=0;i<8;++i){
+            epoch->setValue(i%2+1);
+            frame->setCurrentIndex(1);
+            frequency->setText(QString::number(6668.5+i/100.));
+            QTest::qWait(12);
+        }
+        QTRY_VERIFY(candidates->isEnabled() && candidates->rowCount()==2);
+        qInfo() << "E.7 eight target/frequency changes ready ms" << ready.nsecsElapsed()/1.e6;
+        const auto testOther=[&](const QString& path,const QString& transition){
+            if(path.isEmpty())return;
+            auto* welcome=window.findChild<WelcomeWidget*>("welcomeScreen");
+            emit welcome->sessionRequested(definition(QFileInfo(path).absolutePath(),InputType::Files,{path.toStdString()}));
+            action->trigger();
+            QTRY_COMPARE(view->findChild<QComboBox*>("sidelobeTransition")->currentData().toString(),transition);
+            frame->setCurrentIndex(1);
+            QTRY_VERIFY(candidates->isEnabled() && candidates->rowCount()>=1);
+            if(!capture.isEmpty())QVERIFY(window.grab().save(QDir(capture).filePath(transition+".png")));
+        };
+        testOther(qEnvironmentVariable("RT4SVPP_E7_12_FIXTURE"),"ch3oh-12178");
+        testOther(qEnvironmentVariable("RT4SVPP_E7_22_FIXTURE"),"h2o-22235");
+        const auto real=qEnvironmentVariable("RT4SVPP_E7_REAL_CSV_DIR");
+        if(!real.isEmpty()){
+            QStringList inputs;
+            for(const auto* name:{"met2.csv","h2o.csv","met2-objects.csv","h2o-objects.csv"})inputs<<QDir(real).filePath(name);
+            view->importFiles(inputs,"2026-12-13");
+            QTRY_VERIFY(candidates->isEnabled() && manifest->text()!=activeManifest);
+            qInfo().noquote() << "E.7" << manifest->toolTip();
+            if(!capture.isEmpty())QVERIFY(window.grab().save(QDir(capture).filePath("real-catalogue.png")));
+        }
+        frequency->setText("22238");
+        window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QTRY_VERIFY(!view->isVisible() && candidates->rowCount()==0);
+        QVERIFY(!action->isEnabled());
+        QCOMPARE(contents(one),original);
+        auto* welcome=window.findChild<WelcomeWidget*>("welcomeScreen");
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{one.toStdString()}));
+        QTRY_VERIFY(action->isEnabled());
+        action->trigger();
+        frame->setCurrentIndex(1);
+        QTRY_VERIFY(candidates->isEnabled() && manifest->text().contains("measurements"));
+    }
+
+    void sidelobeCoordinateConventions()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto first=root.filePath("undeclared.fits"),second=root.filePath("declared.fits");
+        copyFixture(earlyFixture,first);
+        copyFixture(nextFixture,second);
+        fitsfile* file=nullptr;
+        int fitsStatus=0;
+        const auto filename=QFile::encodeName(second);
+        fits_open_diskfile(&file,filename.constData(),READWRITE,&fitsStatus);
+        fits_movabs_hdu(file,1,nullptr,&fitsStatus);
+        char declared[]="ICRS";
+        fits_update_key(file,TSTRING,"RADESYS",declared,nullptr,&fitsStatus);
+        int closeStatus=0;
+        if(file)fits_close_file(file,&closeStatus);
+        QCOMPARE(fitsStatus,0);
+        QCOMPARE(closeStatus,0);
+
+        const auto csv=root.filePath("nearby.csv");
+        const QByteArray header="detected,source_name,transition_id,ra,dec,frame,units\n";
+        QVERIFY(put(csv,header+"1,nearby,ch3oh-6668,344.075,62.0303,J2000,Jy\n"));
+        QSettings("NCU","RT4SV++").setValue("SidelobeAnalysis/catalogue",
+            QVariantMap{{"snapshot",root.filePath("snapshot.json")}});
+        CliOptions options;
+        options.inputFiles={first.toStdString(),second.toStdString()};
+        body window(nullptr,options);
+        window.show();
+        auto* action=window.advancedM->findChild<QAction*>("openSidelobeAnalysis");
+        QVERIFY(action);
+        QTRY_VERIFY(action->isEnabled());
+        action->trigger();
+        auto* view=window.findChild<SidelobeAnalysisWidget*>();
+        QVERIFY(view);
+        auto* frame=view->findChild<QComboBox*>("sidelobeFrame");
+        auto* epoch=view->findChild<QSpinBox*>("sidelobeEpoch");
+        auto* hint=view->findChild<QLabel*>("sidelobeFrameHint");
+        auto* provenance=view->findChild<QLabel*>("sidelobeFrameProvenance");
+        auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+        QVERIFY(frame && epoch && hint && provenance && candidates);
+        const auto choice=[&](sidelobe::Frame f){return frame->findData(int(f));};
+        QCOMPARE(frame->currentIndex(),choice(sidelobe::Frame::CatalogueJ2000));
+        QVERIFY(provenance->text().contains("Assumed coordinate convention"));
+        view->importFiles({csv});
+        QTRY_COMPARE(candidates->rowCount(),1);
+        QVERIFY(!hint->isVisible());
+
+        epoch->setValue(2);
+        QCOMPARE(frame->currentIndex(),choice(sidelobe::Frame::Icrs));
+        QVERIFY(provenance->text().contains("RADESYS = ICRS"));
+        QTRY_VERIFY(hint->isVisible() && candidates->rowCount()==0);
+        QCOMPARE(hint->text(),QString("Select a compatible coordinate frame to display nearby maser sources."));
+        frame->setCurrentIndex(choice(sidelobe::Frame::Unknown));
+        QVERIFY(hint->isVisible());
+        frame->setCurrentIndex(choice(sidelobe::Frame::CatalogueJ2000));
+        QTRY_COMPARE(candidates->rowCount(),1);
+        QVERIFY(!hint->isVisible());
+        const auto json=root.filePath("report.json");
+        QVERIFY(view->writeDiagnostic({root.filePath("report.csv"),json,root.filePath("beam.png"),root.filePath("sky.png")}));
+        const auto target=QJsonDocument::fromJson(contents(json)).object()["target"].toObject();
+        QCOMPARE(target["declared_coordinate_frame"].toString(),QString("ICRS"));
+        QCOMPARE(target["coordinate_frame_source"].toString(),QString("user-selected"));
+        QCOMPARE(target["selected_coordinate_frame"].toString(),QString("Catalogue J2000"));
+        QVERIFY(target["assumed_coordinate_frame"].isNull());
+        const auto declaration=target["coordinate_frame_declarations"].toArray().at(0).toObject();
+        QCOMPARE(declaration["fits_hdu"].toInt(),1);
+        QVERIFY(contents(root.filePath("report.csv")).contains(R"CSV("user-selected","ICRS","","Catalogue J2000")CSV"));
+
+        // A catalogue with an explicitly declared ICRS row also works with the original FITS declaration.
+        QVERIFY(put(csv,header+"1,nearby,ch3oh-6668,344.075,62.0303,ICRS,Jy\n"));
+        auto* catalogue=view->findChild<QLabel*>("sidelobeCatalogue");
+        const auto previous=catalogue->text();
+        view->importFiles({csv});
+        QTRY_VERIFY(catalogue->text()!=previous && candidates->isEnabled() && !hint->isVisible());
+        epoch->setValue(1);
+        epoch->setValue(2);
+        QCOMPARE(frame->currentIndex(),choice(sidelobe::Frame::Icrs));
+        QTRY_COMPARE(candidates->rowCount(),1);
+        QVERIFY(!hint->isVisible());
+    }
+
+    void sidelobeCataloguePersistence()
+    {
+        const auto activate=[](body& window){
+            window.show();
+            auto* action=window.advancedM->findChild<QAction*>("openSidelobeAnalysis");
+            QVERIFY(action);
+            QTRY_VERIFY(action->isEnabled());
+            action->trigger();
+        };
+        QSettings settings("NCU","RT4SV++");
+        const QString settingsKey="SidelobeAnalysis/catalogue";
+        if(qEnvironmentVariableIsSet("RT4SVPP_E7_RESTART_SETTINGS")){
+            const auto saved=settings.value(settingsKey).toMap();
+            const auto paths=saved["files"].toStringList();
+            const auto nextCatalogue=qEnvironmentVariable("RT4SVPP_E7_NEXT_CATALOGUE");
+            QCOMPARE(paths.size(),nextCatalogue.isEmpty()?2:1);
+            for(const auto& path:paths)QVERIFY(!QFile::exists(path));
+            CliOptions options;
+            options.inputFiles={qEnvironmentVariable("RT4SVPP_E7_RESTART_FITS").toStdString()};
+            body window(nullptr,options);
+            activate(window);
+            auto* view=window.findChild<SidelobeAnalysisWidget*>();
+            QVERIFY(view);
+            auto* manifest=view->findChild<QLabel*>("sidelobeCatalogue");
+            auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+            QTRY_VERIFY(candidates->rowCount()==1 && candidates->isEnabled());
+            QVERIFY(manifest->text().contains(saved["sha256"].toString().left(16)));
+            QVERIFY(manifest->toolTip().contains("Opened offline"));
+            QVERIFY(manifest->toolTip().contains("met-release 2026-12-13"));
+            if(!nextCatalogue.isEmpty()){
+                view->importFiles({nextCatalogue},"2026-12-14","water-release");
+                QTRY_VERIFY(manifest->text().contains("2 files") && candidates->isEnabled());
+            }
+            const auto reopened=sidelobe::Catalogue::open(saved["snapshot"].toString());
+            QCOMPARE(reopened->sources().size(),std::size_t(2));
+            QCOMPARE(reopened->sources()[0].retrievedDate,QString("2026-12-13"));
+            QCOMPARE(reopened->sources()[1].version,QString("water-release"));
+            QCOMPARE(reopened->nearby("h2o-22235",{344.075,62.0303,sidelobe::Frame::CatalogueJ2000},.01).size(),std::size_t(1));
+            return;
+        }
+
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto fits=root.filePath("observation.fits");
+        const auto methanol=root.filePath("methanol.csv"),water=root.filePath("water.csv");
+        const auto snapshot=root.filePath("validated.json");
+        const QUrl downloadUrl("https://maserdb.net/download.pl");
+        const auto verifyDownloadHelp=[&](QDialog* dialog,const QColor& linkColor){
+            auto* link=dialog->findChild<QLabel*>("sidelobeCatalogueDownload");
+            QVERIFY(link && link->isVisible());
+            QVERIFY(link->text().contains(downloadUrl.toString()));
+            QCOMPARE(link->palette().color(QPalette::Link),linkColor);
+            auto* hint=dialog->findChild<QLabel*>("sidelobeCatalogueDownloadHint");
+            QVERIFY(hint && hint->isVisible());
+            QCOMPARE(hint->text(),QString("Download the CH₃OH (II class) and H₂O observation CSV files. "
+                                          "Grouped-object CSV files are optional."));
+        };
+        copyFixture(earlyFixture,fits);
+        const QByteArray header="detected,source_name,transition_id,ra,dec,frame,units\n";
+        const QByteArray methanolBytes=header+"1,Methanol,ch3oh-6668,344.075,62.0303,J2000,Jy\n";
+        const QByteArray waterBytes=header+"1,Water,h2o-22235,344.075,62.0303,J2000,Jy\n";
+        QVERIFY(put(methanol,methanolBytes));
+        QVERIFY(put(water,waterBytes));
+        settings.setValue(settingsKey,QVariantMap{{"snapshot",snapshot}});
+        settings.sync();
+
+        CliOptions options;
+        options.inputFiles={fits.toStdString()};
+        {
+            body window(nullptr,options);
+            activate(window);
+            auto* view=window.findChild<SidelobeAnalysisWidget*>();
+            auto* reload=view->findChild<QPushButton*>("sidelobeReloadCatalogue");
+            auto* manage=view->findChild<QPushButton*>("sidelobeManageCatalogues");
+            auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+            QVERIFY(reload && manage && candidates);
+            QTRY_VERIFY(candidates->isEnabled());
+            QTimer::singleShot(0,view,[&]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto close=qScopeGuard([&]{dialog->reject();});
+                verifyDownloadHelp(dialog,QColor("#8CC9FF"));
+            });
+            manage->click();
+            view->importFiles({methanol},"2026-12-13","met-release");
+            QTRY_VERIFY(candidates->rowCount()==1 && candidates->isEnabled());
+            const auto config=settings.value(settingsKey).toMap();
+            QCOMPARE(config["files"].toStringList(),QStringList{methanol});
+            QCOMPARE(config["snapshot"].toString(),snapshot);
+            QCOMPARE(config["sha256"].toString().size(),64);
+            const auto accepted=contents(snapshot);
+            QVERIFY(QFile::rename(methanol,methanol+".moved"));
+            reload->click();
+            QTRY_VERIFY(reload->isEnabled() && candidates->isEnabled());
+            QCOMPARE(contents(snapshot),accepted);
+            QCOMPARE(candidates->rowCount(),1);
+        }
+
+        const auto restart=[&](const QString& nextCatalogue){
+            QProcess child;
+            auto environment=QProcessEnvironment::systemEnvironment();
+            environment.insert("XDG_CONFIG_HOME",settings_->path());
+            environment.insert("RT4SVPP_E7_RESTART_SETTINGS",settings_->path());
+            environment.insert("RT4SVPP_E7_RESTART_FITS",fits);
+            environment.insert("RT4SVPP_E7_NEXT_CATALOGUE",nextCatalogue);
+            child.setProcessEnvironment(environment);
+            child.start(QCoreApplication::applicationFilePath(),{"sidelobeCataloguePersistence"});
+            QVERIFY(child.waitForStarted());
+            QVERIFY(child.waitForFinished(20000));
+            const auto output=child.readAllStandardOutput()+child.readAllStandardError();
+            QVERIFY2(child.exitStatus()==QProcess::NormalExit && child.exitCode()==0,output.constData());
+        };
+        restart(water);
+        QVERIFY(QFile::rename(water,water+".moved"));
+        restart({});
+
+        settings.sync();
+        body window(nullptr,options);
+        activate(window);
+        auto* view=window.findChild<SidelobeAnalysisWidget*>();
+        auto* manage=view->findChild<QPushButton*>("sidelobeManageCatalogues");
+        auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
+        auto* status=view->findChild<QLabel*>("sidelobeCatalogueMessage");
+        QVERIFY(manage && candidates && status);
+        QTRY_VERIFY(candidates->rowCount()==1 && candidates->isEnabled());
+        const auto original=contents(snapshot);
+        const auto duplicate=root.filePath("renamed.csv");
+        const auto invalid=root.filePath("invalid.csv");
+        const auto replacement=root.filePath("replacement.csv");
+        const auto bibliography=root.filePath("bibliography.csv");
+        QVERIFY(put(duplicate,waterBytes));
+        QVERIFY(put(invalid,"not,a,catalogue\n"));
+        QVERIFY(put(replacement,header+"1,Replacement,ch3oh-6668,344.076,62.0303,J2000,Jy\n"));
+        QVERIFY(put(bibliography,"ref,bibcode,title\nR,TestBibcode,Test bibliography\n"));
+        view->importFiles({duplicate});
+        QTRY_VERIFY(status->text().contains("Already imported"));
+        QCOMPARE(contents(snapshot),original);
+        view->importFiles({replacement,invalid});
+        QTRY_VERIFY(status->isVisible() && status->text().contains("supported catalogue CSV schema"));
+        QCOMPARE(contents(snapshot),original);
+
+        window.set_dark_mode(false);
+        QTimer::singleShot(0,view,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close=qScopeGuard([&]{dialog->reject();});
+            QCOMPARE(dialog->objectName(),QString("sidelobeCatalogueManager"));
+            verifyDownloadHelp(dialog,QColor("#8E3D61"));
+            auto* link=dialog->findChild<QLabel*>("sidelobeCatalogueDownload");
+            QVERIFY(link);
+            {
+                CatalogueUrlReceiver receiver;
+                QSignalSpy opened(&receiver,&CatalogueUrlReceiver::opened);
+                QDesktopServices::setUrlHandler("https",&receiver,"opened");
+                const auto reset=qScopeGuard([]{QDesktopServices::unsetUrlHandler("https");});
+                QTest::mouseClick(link,Qt::LeftButton);
+                QCOMPARE(opened.size(),1);
+                QCOMPARE(opened.front().front().toUrl(),downloadUrl);
+            }
+            if(QGuiApplication::platformName()=="offscreen"){
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* fallback=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                    QVERIFY(fallback);
+                    auto closeFallback=qScopeGuard([&]{fallback->reject();});
+                    QCOMPARE(fallback->objectName(),QString("sidelobeCatalogueDownloadFallback"));
+                    QVERIFY(fallback->text().contains(downloadUrl.toString()));
+                    for(auto* button:fallback->buttons()){
+                        if(fallback->buttonRole(button)==QMessageBox::AcceptRole){
+                            closeFallback.dismiss();
+                            button->click();
+                            return;
+                        }
+                    }
+                    QFAIL("Copy URL button is missing");
+                });
+                QTest::mouseClick(link,Qt::LeftButton);
+                QCOMPARE(QApplication::clipboard()->text(),downloadUrl.toString());
+            }
+            auto* files=dialog->findChild<QTableWidget*>("sidelobeCatalogueFiles");
+            auto* details=dialog->findChild<QPlainTextEdit*>("sidelobeCatalogueDetails");
+            auto* add=dialog->findChild<QPushButton*>("sidelobeCatalogueAdd");
+            auto* remove=dialog->findChild<QPushButton*>("sidelobeCatalogueRemove");
+            auto* replace=dialog->findChild<QPushButton*>("sidelobeCatalogueReplace");
+            auto* importStatus=dialog->findChild<QLabel*>("sidelobeCatalogueImportStatus");
+            QVERIFY(files && details && add && remove && replace && importStatus);
+            QCOMPARE(files->rowCount(),2);
+            QCOMPARE(files->item(0,0)->text(),QString("methanol.csv"));
+            QCOMPARE(files->item(0,1)->text(),QString("Supplementary observations"));
+            QCOMPARE(files->item(1,2)->text(),QString("h2o-22235"));
+            QCOMPARE(files->item(1,3)->data(Qt::DisplayRole).toInt(),1);
+            QCOMPARE(files->item(1,4)->text(),QString("2026-12-14"));
+            QVERIFY(importStatus->text().contains("supported catalogue CSV schema"));
+            files->setCurrentCell(1,0);
+            QVERIFY(details->toPlainText().contains(water) && details->toPlainText().contains("water-release"));
+            const auto choose=[&](QPushButton* action,const QStringList& paths,const QString& version){
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+                    QVERIFY(picker);
+                    if(paths.size()==1){
+                        QCOMPARE(picker->fileMode(),QFileDialog::ExistingFile);
+                        picker->selectFile(paths.front());
+                    }else{
+                        QCOMPARE(picker->fileMode(),QFileDialog::ExistingFiles);
+                        auto* name=picker->findChild<QLineEdit*>("fileNameEdit");
+                        QVERIFY(name);
+                        name->setText(QString("\"%1\"").arg(paths.join("\" \"")));
+                    }
+                    QTimer::singleShot(0,dialog,[&]{
+                        auto* provenance=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        QVERIFY(provenance);
+                        const auto edits=provenance->findChildren<QLineEdit*>();
+                        QCOMPARE(edits.size(),2);
+                        edits[0]->setText("2026-12-15");
+                        edits[1]->setText(version);
+                        provenance->accept();
+                    });
+                    QVERIFY(QMetaObject::invokeMethod(picker,"accept"));
+                });
+                action->click();
+            };
+            choose(add,{bibliography,duplicate},"bibliography-release");
+            QTRY_COMPARE(files->rowCount(),3);
+            QCOMPARE(files->item(2,1)->text(),QString("Bibliography"));
+            QVERIFY(importStatus->text().contains("Already imported: renamed.csv"));
+            files->setCurrentCell(0,0);
+            choose(replace,{replacement},"replacement-release");
+            QTRY_COMPARE(files->item(0,0)->text(),QString("replacement.csv"));
+            QTRY_VERIFY(candidates->isEnabled() && candidates->item(0,0)->text()=="Replacement");
+            QCOMPARE(files->item(1,0)->text(),QString("water.csv"));
+            files->setCurrentCell(1,0);
+            remove->click();
+            QTRY_COMPARE(files->rowCount(),2);
+            QVERIFY(importStatus->text().contains("Catalogue updated"));
+        });
+        manage->click();
+
+        const auto persisted=sidelobe::Catalogue::open(snapshot);
+        QCOMPARE(persisted->sources().size(),std::size_t(2));
+        QCOMPARE(persisted->sources().front().version,QString("replacement-release"));
+        QCOMPARE(persisted->sources().front().originalPath,replacement);
+        QVERIFY(persisted->nearby("h2o-22235",{344.075,62.0303,sidelobe::Frame::CatalogueJ2000},.01).empty());
+        const auto accepted=contents(snapshot);
+        QVERIFY(QFile::rename(snapshot,snapshot+".moved"));
+        auto* reload=view->findChild<QPushButton*>("sidelobeReloadCatalogue");
+        QTRY_VERIFY(reload->isEnabled());
+        reload->click();
+        QTRY_VERIFY(!status->isVisible() && status->text().contains("Restored"));
+        QCOMPARE(contents(snapshot),accepted);
     }
 
     void renderingLatencyPairing()
@@ -818,7 +1369,9 @@ private slots:
         std::array<rt4plot::Chart*,3> charts{rms->RmsVsTime,rms->tsysVsTime,rms->intVsTime};
         std::array<rt4plot::Id,3> previous{};
         for(int i=0;i<3;++i)previous[i]=charts[i]->host()->lastFrame().frame;
-        graph->setSelection({3});rms->intVsTime->xAxis->scaleRange(.8);rms->intVsTime->replot();
+        rms->selectObservationNumber(4);
+        QVERIFY(view->selectedObservation() && view->selectedObservation()->epoch==3);
+        rms->intVsTime->xAxis->scaleRange(.8);rms->intVsTime->replot();
         const auto camera=rms->intVsTime->xAxis->range();
         auto allReady=[&]{for(int i=0;i<3;++i){auto*h=charts[i]->host();if(h->lastFrame().frame==previous[i]||!h->lastFrame().complete||h->hasPendingFrame())return false;}return true;};
         QTRY_VERIFY(allReady());QTest::qWait(50);
@@ -1019,6 +1572,1066 @@ private slots:
         }
     }
 
+    void diagnosticViewportSnapshot()
+    {
+        using Selection=spectral_container::IntegrationSelection;
+        body window;
+        window.resize(1440,900);
+        window.show();
+        auto* map=window.dynspecWidget;
+        auto* rms=window.rms_sec_w;
+        auto& data=*map->dataTable;
+        auto records=gpu_test::synthetic(62,128,true,12345,1,true).observations();
+        records[1].intensityUnit="Jy";
+        data=spectral_container(std::move(records));
+        window.display_dynamic_spectrum();
+        QCoreApplication::processEvents();
+        const rt4plot::Range original{-43.123456789012345,8.876543210987655};
+        map->heatMapPlot->yAxis->setRange(original);
+        window.open_rms_section_slot();
+        rms->tabTools->setCurrentWidget(rms->otherTools);
+        QTRY_VERIFY(rms->displayedIntegration());
+        QCOMPARE(rms->displayedIntegration()->selection,Selection::full());
+        auto* refresh=rms->findChild<QPushButton*>("diagnosticUseViewport");
+        QVERIFY(refresh && refresh->isVisible());
+        rms->integrationMode->setCurrentIndex(2);
+        const auto snapshot=Selection::velocity(original.lower,original.upper);
+        QTRY_VERIFY(rms->displayedIntegration() && rms->displayedIntegration()->selection==snapshot);
+        QVERIFY(rms->integrationLower->isReadOnly() && rms->integrationUpper->isReadOnly());
+        QCOMPARE(rms->integrationLower->text().toDouble(),original.lower);
+        QCOMPARE(rms->integrationUpper->text().toDouble(),original.upper);
+        const auto result=rms->displayedIntegration();
+        QVERIFY(rms->intVsTime->toolTip().contains("Conflicting"));
+        QCOMPARE(rms->intVsTime->graph(0)->data()->size(),int(data.size()));
+        QVERIFY(std::isnan(data.observation(0).systemTemperature));
+        QVERIFY(std::isnan((*result->flux)[StokesI][30]));
+        QVERIFY(std::isnan((*result->errors)[StokesI][30]));
+        QCOMPARE(rms->intVsTime->graph(0)->data()->at(30).key,data.observation(30).mjd);
+        const auto computations=data.integrationMetrics().completed;
+        window.display_dynamic_spectrum();
+        map->heatMapPlot->yAxis->setRange(3.,16.);
+        window.open_rms_section_slot();
+        QTRY_VERIFY(rms->displayedIntegration() && rms->displayedIntegration()->selection==snapshot);
+        QCOMPARE(data.integrationMetrics().completed,computations);
+        data.setExportFormat(spectral_container::ExportFormat::Csv,',');
+        data.setIncludeVelocityInfo(true);
+        QTemporaryDir target;
+        QVERIFY(target.isValid());
+        const auto nativeDialogs=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto restore=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,nativeDialogs);});
+        QTimer::singleShot(0,&window,[&]{
+            if (auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                dialog->setDirectory(target.path());dialog->selectFile("dashboard.csv");QMetaObject::invokeMethod(dialog,"accept");
+            }
+        });
+        rms->exportTintVsTme->click();
+        const auto exported=contents(target.filePath("dashboard.csv"));
+        QVERIFY(!exported.isEmpty());
+        QVERIFY(exported.contains("partial") && exported.contains("unavailable"));
+        data.exportIntegration(*data.integrationResult(snapshot),false,target.filePath("shared.csv").toStdString());
+        QCOMPARE(exported,contents(target.filePath("shared.csv")));
+        QCOMPARE(data.integrationMetrics().completed,computations);
+        refresh->click();
+        QTRY_VERIFY(rms->displayedIntegration() && rms->displayedIntegration()->selection==Selection::velocity(3.,16.));
+
+        const auto captures=qEnvironmentVariable("RT4SVPP_E4_SCREENSHOTS");
+        if (!captures.isEmpty()) {
+            const QSize sizes[]={{1024,650},{1440,900},{2560,900}};
+            for (bool dark:{false,true}) {
+                window.set_dark_mode(dark);
+                for (int i=0;i<3;++i) {
+                    window.resize(sizes[i]);QCoreApplication::processEvents();
+                    const auto name=QString("diagnostics-%1-%2.png").arg(i).arg(dark?"dark":"light");
+                    QVERIFY(window.grab().save(QDir(captures).filePath(name)));
+                }
+            }
+        }
+        rms->clearData();
+        QVERIFY(!rms->displayedIntegration());
+    }
+
+    void temporalGapOverlay()
+    {
+        body window;
+        window.resize(1440,900);
+        window.show();
+        auto* map=window.dynspecWidget;
+        auto* host=map->renderHost();
+        const double epochs[]={60000,60001,60001,60008,60010,60035};
+        auto records=gpu_test::synthetic(6,256,true,745,1,true).observations();
+        for (std::size_t i=0;i<records.size();++i) records[i].mjd=epochs[i];
+        *map->dataTable=spectral_container(std::move(records));
+        window.display_dynamic_spectrum();
+        const auto settled = [](rt4plot::RenderHost* canvas) {
+            return canvas->lastFrame().complete && !canvas->hasPendingFrame();
+        };
+        QTRY_VERIFY(settled(host) && settled(map->spectrumPlot->host()) && settled(map->lcsPlot->host()));
+        const auto& native=map->nativeView();
+        const auto edges=native.timeEdges();
+        const auto originalCamera=map->heatMapPlot->xAxis->range();
+        const auto key=native.generation();
+        const auto sample=rt4plot::exactStatistics(native,originalCamera,native.velocityRange(),StokesI,false);
+        const auto initial=map->heatMapPlot->renderImage(map->heatMapPlot->size(),1.5);
+        auto& resources=map->heatMapPlot->resources();
+        const auto before=resources.counters();
+        QVERIFY(native.temporalCoverage().gaps().empty());
+        auto frame=host->lastFrame().frame;
+        auto* options=window.dynSpecM->findChild<QAction*>("dynamicSpectrumObservationGaps");
+        QVERIFY(options);
+        QTimer::singleShot(0,&window,[]{
+            auto* dialog=QApplication::activeModalWidget();
+            dialog->findChild<QComboBox*>("observationGapDisplayMode")->setCurrentIndex(1);
+            dialog->findChild<QLineEdit*>("observationGapThresholdDays")->setText("7");
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        options->trigger();
+        QCOMPARE(QSettings("NCU","RT4SV++").value("DynamicSpectrum/gapThresholdDays").toDouble(),7.);
+        const auto gaps = [&] {
+            std::vector<rt4plot::Range> intervals;
+            for (const auto& gap : native.temporalCoverage().gaps()) intervals.emplace_back(gap.centers.lower,gap.centers.upper);
+            return intervals;
+        };
+        QCOMPARE(gaps(),(std::vector<rt4plot::Range>{{60010,60035}}));
+        map->setObservationGapDisplay(GapDisplayMode::Markers,3.);
+        QCOMPARE(gaps(),(std::vector<rt4plot::Range>{{60001,60008},{60010,60035}}));
+        QTRY_VERIFY(host->lastFrame().complete && host->lastFrame().frame!=frame);
+        const auto after=resources.counters();
+        QCOMPARE(after.sampleBytes,before.sampleBytes);
+        QCOMPARE(after.axisBytes,before.axisBytes);
+        if (qEnvironmentVariableIsSet("RT4SVPP_E4_REQUIRE_GPU")) QVERIFY(host->lastFrame().gpu);
+        auto marked=map->heatMapPlot->renderImage(map->heatMapPlot->size(),1.5);
+        QVERIFY(initial!=marked);
+        QCOMPARE(native.generation(),key);
+        QCOMPARE(native.timeEdges(),edges);
+        QCOMPARE(map->heatMapPlot->xAxis->range(),originalCamera);
+        const auto updated=rt4plot::exactStatistics(native,originalCamera,native.velocityRange(),StokesI,false);
+        QCOMPARE(sample.finite,updated.finite);
+        QCOMPARE(sample.percentile,updated.percentile);
+        const int beforeMidpoint=native.epochAt(60004.49);
+        const int afterMidpoint=native.epochAt(60004.51);
+        QCOMPARE(beforeMidpoint,1);
+        QCOMPARE(afterMidpoint,3);
+        const double velocity=native.record(3).velocityKmPerSecond[40];
+        auto click=[&](double mjd){
+            auto* plot=map->heatMapPlot;
+            const QPoint position(qRound(plot->xAxis->coordToPixel(mjd)),qRound(plot->yAxis->coordToPixel(velocity)));
+            QTest::mouseClick(host->canvas(),Qt::LeftButton,Qt::NoModifier,position);
+        };
+        // At this zoom, the click resolves the same original midpoint cells.
+        map->heatMapPlot->xAxis->setRange(60003.5,60005.5);
+        QCoreApplication::processEvents();
+        click(60004.49);QCOMPARE(map->xIndex,static_cast<unsigned long>(beforeMidpoint));
+        click(60004.51);QCOMPARE(map->xIndex,static_cast<unsigned long>(afterMidpoint));
+        QVERIFY(map->heatMapPlot->renderImage(map->heatMapPlot->size(),1.5)!=marked);
+        map->heatMapPlot->xAxis->setRange(originalCamera);
+        QCoreApplication::processEvents();
+        QTemporaryDir output;
+        QVERIFY(output.isValid());
+        const auto dialogs=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto restore=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,dialogs);});
+        auto* png=window.dynSpecM->findChild<QAction*>("dynamicSpectrumExportPng");
+        QVERIFY(png);
+        QTimer::singleShot(0,&window,[&]{
+            if (auto* chooser=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                chooser->setDirectory(output.path());chooser->selectFile("gaps.png");QMetaObject::invokeMethod(chooser,"accept");
+            }
+        });
+        png->trigger();
+        const QImage exported(output.filePath("gaps.png"));
+        QVERIFY(!exported.isNull());
+        const auto captures=qEnvironmentVariable("RT4SVPP_E4_SCREENSHOTS");
+        if (!captures.isEmpty()) {
+            const QSize sizes[]={{1024,650},{1440,900},{2560,900}};
+            for (bool dark:{false,true}) {
+                window.set_dark_mode(dark);
+                for (int i=0;i<3;++i) {
+                    window.resize(sizes[i]);QCoreApplication::processEvents();
+                    const auto name=QString("gaps-%1-%2.png").arg(i).arg(dark?"dark":"light");
+                    QVERIFY(window.grab().save(QDir(captures).filePath(name)));
+                }
+            }
+            QVERIFY(marked.save(QDir(captures).filePath("dynamic-spectrum-plot.png")));
+        }
+        map->setObservationGapDisplay(GapDisplayMode::Disabled,0.);
+        QVERIFY(native.temporalCoverage().gaps().empty());
+        map->clearDataset();
+        QVERIFY(native.temporalCoverage().gaps().empty());
+    }
+
+    void temporalGapMasking()
+    {
+        using Mode = GapDisplayMode;
+        QSettings settings("NCU","RT4SV++");
+        settings.setValue("DynamicSpectrum/gapThresholdDays", 10.);
+        {
+            body migrated;
+            QCOMPARE(migrated.dynspecWidget->nativeView().temporalCoverage().mode(),Mode::Markers);
+        }
+        settings.setValue("DynamicSpectrum/gapThresholdDays", 0.);
+        {
+            body disabled;
+            QCOMPARE(disabled.dynspecWidget->nativeView().temporalCoverage().mode(),Mode::Disabled);
+        }
+        settings.setValue("DynamicSpectrum/gapThresholdDays", 10.);
+        settings.setValue("DynamicSpectrum/gapDisplayMode", "disabled");
+        body window;
+        window.resize(1440,900);
+        window.show();
+        auto* map = window.dynspecWidget;
+        auto* plot = map->heatMapPlot;
+        auto* host = map->renderHost();
+        auto& native = map->nativeView();
+        QCOMPARE(native.temporalCoverage().mode(),Mode::Disabled);
+        const double epochs[]={60000,60001,60002,60042,60043};
+        auto records = gpu_test::synthetic(5,256,false,146,1,true).observations();
+        for (std::size_t i=0;i<records.size();++i) records[i].mjd=epochs[i];
+        *map->dataTable=spectral_container(std::move(records));
+        window.display_dynamic_spectrum();
+        QTRY_VERIFY(host->lastFrame().complete && !host->hasPendingFrame());
+        if (qEnvironmentVariableIsSet("RT4SVPP_E60_REQUIRE_GPU")) QVERIFY(host->lastFrame().gpu);
+        map->setMapPressed(2,95);
+        const double velocity = native.record(2).velocityKmPerSecond[95];
+        const auto camera = plot->xAxis->range();
+        const auto gen = native.generation();
+        const auto raw = native.sampleKey(2,StokesI,0);
+        const auto position = [&] (double t) {
+            return QPoint(qRound(plot->xAxis->coordToPixel(t)),qRound(plot->yAxis->coordToPixel(velocity)));
+        };
+        const auto before = plot->renderImage(plot->size(),1.5);
+        auto* choices = window.dynSpecM->findChild<QAction*>("dynamicSpectrumObservationGaps");
+        const auto captures=qEnvironmentVariable("RT4SVPP_E60_SCREENSHOTS");
+        if (!captures.isEmpty()) QVERIFY(QDir().mkpath(captures));
+        QTimer::singleShot(0,&window,[&] {
+            auto* dialog = QApplication::activeModalWidget();
+            dialog->findChild<QComboBox*>("observationGapDisplayMode")->setCurrentIndex(2);
+            if (!captures.isEmpty()) QVERIFY(dialog->grab().save(QDir(captures).filePath("gap-settings.png")));
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        QVERIFY(choices);
+        choices->trigger();
+        QCOMPARE(native.temporalCoverage().mode(),Mode::Masked);
+        QCOMPARE(settings.value("DynamicSpectrum/gapDisplayMode").toString(),QString("masked"));
+        QCOMPARE(settings.value("DynamicSpectrum/gapThresholdDays").toDouble(),10.);
+        QCOMPARE(native.generation(),gen);
+        QVERIFY(native.sampleKey(2,StokesI,0)==raw);
+        QCOMPARE(plot->xAxis->range(),camera);
+        QCOMPARE(map->xIndex,2UL);
+        QCOMPARE(native.visibleTimeCell(2).upper,60007.);
+        QCOMPARE(native.visibleTimeCell(3).lower,60037.);
+        const auto checks = [&] {
+            QSignalSpy spectra(map,&heat_map_widget::addSpectrumRequested);
+            QSignalSpy curves(map,&heat_map_widget::addLightCurveRequested);
+            auto* canvas=host->canvas();
+            const auto inside = position(60022.);
+            QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,inside);
+            QCOMPARE(map->xIndex,2UL);
+            QContextMenuEvent menu(QContextMenuEvent::Mouse,inside,canvas->mapToGlobal(inside));
+            // Escape the old blocking menu if the regression resurfaces.
+            bool opened = false;
+            QTimer closeMenu;
+            closeMenu.setSingleShot(true);
+            connect(&closeMenu,&QTimer::timeout,&window,[&] {
+                if (auto* popup=QApplication::activePopupWidget()) { opened=true; popup->close(); }
+            });
+            closeMenu.start(0);
+            QApplication::sendEvent(plot,&menu);
+            closeMenu.stop();
+            QVERIFY(!opened);
+            QCOMPARE(spectra.count(),0);
+            QCOMPARE(curves.count(),0);
+            QHelpEvent tooltip(QEvent::ToolTip,inside,canvas->mapToGlobal(inside));
+            QApplication::sendEvent(plot,&tooltip);
+            QVERIFY(QToolTip::text().contains("No observation"));
+            QVERIFY(QToolTip::text().contains("40 days"));
+            QToolTip::hideText();
+            QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,position(60040.));
+            QCOMPARE(map->xIndex,3UL);
+        };
+        checks();
+        QVERIFY(plot->renderImage(plot->size(),1.5)!=before);
+        const auto frame = host->lastFrame().frame;
+        plot->xAxis->setRange(60009.,60035.);
+        plot->replot();
+        QTRY_VERIFY(host->lastFrame().complete && host->lastFrame().frame!=frame);
+        QCOMPARE(map->xIndex,3UL);
+        QCOMPARE(rt4plot::exactStatistics(native,{60009.,60035.},native.velocityRange(),StokesI,false).finite,std::size_t(0));
+        plot->xAxis->setRange(camera);
+        plot->replot();
+        {
+            QTemporaryDir output;
+            QVERIFY(output.isValid());
+            const auto priorDialogs = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+            QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+            const auto restore=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,priorDialogs);});
+            auto* png = window.dynSpecM->findChild<QAction*>("dynamicSpectrumExportPng");
+            QVERIFY(png);
+            QTimer::singleShot(0,&window,[&] {
+                if (auto* chooser=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                    chooser->setDirectory(output.path());
+                    chooser->selectFile("masked.png");
+                    QMetaObject::invokeMethod(chooser,"accept");
+                }
+            });
+            png->trigger();
+            QImage exported(output.filePath("masked.png"));
+            const auto expected = plot->renderImage(plot->size(),plot->devicePixelRatioF());
+            QVERIFY(!exported.isNull());
+            exported.setDevicePixelRatio(expected.devicePixelRatio());
+            QCOMPARE(exported.convertToFormat(QImage::Format_ARGB32), expected.convertToFormat(QImage::Format_ARGB32));
+        }
+        if (!captures.isEmpty()) {
+            const auto save = [&](const QString& name) {
+                for (bool dark : {false,true}) {
+                    window.set_dark_mode(dark);
+                    const auto previous = host->lastFrame().frame;
+                    plot->replot();
+                    QTRY_VERIFY(host->lastFrame().complete && host->lastFrame().frame!=previous);
+                    const auto stem=QString("%1-%2").arg(name,dark?"dark":"light");
+                    QVERIFY(window.grab().save(QDir(captures).filePath(stem+".png")));
+                    QVERIFY(plot->renderImage(plot->size(),1.5).save(QDir(captures).filePath(stem+"-plot.png")));
+                }
+            };
+            save("synthetic");
+            const auto list=qEnvironmentVariable("RT4SVPP_E60_OBSERVATIONS");
+            if (!list.isEmpty()) {
+                spectral_container observed;
+                observed.load({list.toStdString()});
+                map->clearDataset();
+                *map->dataTable=std::move(observed);
+                window.display_dynamic_spectrum();
+                map->setObservationGapDisplay(Mode::Masked,30.);
+                QVERIFY(!native.temporalCoverage().gaps().empty());
+                save("cepheus-a");
+            }
+        }
+        map->clearDataset();
+        QCOMPARE(native.temporalCoverage().capacityBytes(),std::size_t(0));
+        QCOMPARE(native.temporalCoverage().mode(),Mode::Masked);
+        body restored;
+        QCOMPARE(restored.dynspecWidget->nativeView().temporalCoverage().mode(),Mode::Masked);
+        QCOMPARE(restored.dynspecWidget->nativeView().temporalCoverage().threshold(),10.);
+    }
+
+    void nativeSpectrumPreviewClipping()
+    {
+        rt4plot::ResourceManager resources;
+        rt4plot::Spectrum3DView view;
+        rt4plot::Scene scene;
+        scene.map=scene.axes=scene.exactColor=false;
+        scene.spectrum=&view;
+        scene.palette=rt4plot::Palette::Jet;
+        scene.background=QColor(27,27,30);
+        scene.foreground=Qt::white;
+        view.camera.azimuth=0.;
+        view.camera.elevation=88.;
+        auto mesh=std::make_shared<spectrum3d::Mesh>();
+        mesh->bounds={spectrum3d::Extent{0.,10.},{60000.,60010.},{-1.,1.}};
+        mesh->vertices={{-.5f,-.5f,0.f},{.5f,-.5f,0.f},{.5f,.5f,0.f},{-.5f,.5f,0.f}};
+        mesh->native={{1,1},{1,2},{2,2},{2,1}};
+        mesh->triangles={0,1,2,0,2,3};
+        view.mesh=mesh;
+        view.bounds=mesh->bounds;
+        const auto backend=qEnvironmentVariableIsSet("RT4SVPP_E61_PREVIEW_REQUIRE_GPU")
+            ? rt4plot::BackendChoice::OpenGL : rt4plot::BackendChoice::Software;
+        rt4plot::RenderHost host(scene,resources,backend);
+        host.resize(580,420);
+        host.show();
+        QTRY_VERIFY(host.lastFrame().complete && host.lastFrame().usable && !host.hasPendingFrame());
+        QCOMPARE(host.lastFrame().gpu,backend==rt4plot::BackendChoice::OpenGL);
+        const auto saturated=[](const QImage& image,bool right){
+            int count=0;
+            const int center=image.width()/2, middle=image.height()/2;
+            const int offset=image.height()/7, border=image.height()/30;
+            for(int y=middle-offset;y<middle+offset;++y)
+                for(int x=right?center+border:center-offset;x<(right?center+offset:center-border);++x){
+                    const auto pixel=image.pixel(x,y);
+                    if(std::max({qRed(pixel),qGreen(pixel),qBlue(pixel)})-
+                       std::min({qRed(pixel),qGreen(pixel),qBlue(pixel)})>100)++count;
+                }
+            return count;
+        };
+        const auto original=host.capture();
+        QVERIFY(saturated(original,false)>1000);
+        QVERIFY(saturated(original,true)>1000);
+        QVERIFY(rt4plot::pickSpectrum(view,host.canvas()->size(),host.canvas()->rect().center()).has_value());
+        const auto before=resources.counters();
+
+        view.viewportPreview=true;
+        view.bounds[0]={5.,15.};
+        view.bounds[1]={60002.,60008.};
+        const auto preview=host.capture();
+        QVERIFY(saturated(preview,false)>1000);
+        QCOMPARE(saturated(preview,true),0);
+        QVERIFY(!rt4plot::pickSpectrum(view,host.canvas()->size(),host.canvas()->rect().center()));
+        QCOMPARE(resources.counters().otherBytes,before.otherBytes);
+        QCOMPARE(resources.counters().geometryBytes,before.geometryBytes);
+        const auto capture=qEnvironmentVariable("RT4SVPP_E61_PREVIEW_SCREENSHOTS");
+        if(!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            QVERIFY(original.save(QDir(capture).filePath("published.png")));
+            QVERIFY(preview.save(QDir(capture).filePath("clipped-preview.png")));
+        }
+
+        view.bounds[2]={.1,.9};
+        const auto outOfAmplitude=host.capture();
+        QCOMPARE(saturated(outOfAmplitude,false)+saturated(outOfAmplitude,true),0);
+        view.bounds[2]=mesh->bounds[2];
+        view.bounds[0]={11.,21.};
+        const auto disjoint=host.capture();
+        QCOMPARE(saturated(disjoint,false)+saturated(disjoint,true),0);
+
+        auto line=std::make_shared<spectrum3d::Mesh>();
+        line->bounds=mesh->bounds;
+        line->vertices={{-.5f,0.f,0.f},{.5f,0.f,0.f}};
+        line->native={{1,1},{2,2}};
+        line->lines={0,1};
+        view.mesh=line;
+        view.bounds[0]={4.,6.};
+        const auto crossing=host.capture();
+        QVERIFY(saturated(crossing,false)>5);
+        QVERIFY(saturated(crossing,true)>5);
+    }
+
+    void nativeSpectrumNavigationPreview()
+    {
+        body window;
+        window.resize(1150,770);
+        window.show();
+        auto* map=window.dynspecWidget;
+        *map->dataTable=gpu_test::synthetic(500,160,false,4382,1,true);
+        window.display_dynamic_spectrum();
+        const auto full=map->physicalViewport();
+        const auto middle=[](rt4plot::Range range){
+            return rt4plot::Range{range.lower+.3*range.size(),range.lower+.7*range.size()};
+        };
+        map->setPhysicalViewport(middle(full[0]),middle(full[1]));
+        window.displaySpectrum3D();
+        auto* workspace=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(workspace);
+        auto* host=workspace->renderHost();
+        auto* axis=workspace->findChild<QComboBox*>("spectrum3DWheelAxis");
+        auto* pol=workspace->findChild<QComboBox*>("spectrum3DPolarization");
+        auto* mode=workspace->findChild<QComboBox*>("spectrum3DMode");
+        auto* status=workspace->findChild<QLabel*>("spectrum3DStatus");
+        QVERIFY(axis && pol && mode && status);
+        const auto settled=[&]{
+            return workspace->display().mesh && !workspace->refinementPending() &&
+                !workspace->display().viewportPreview && host->lastFrame().usable &&
+                host->lastFrame().complete && !host->hasPendingFrame();
+        };
+        QTRY_VERIFY(settled());
+        if(qEnvironmentVariableIsSet("RT4SVPP_E61_PREVIEW_REQUIRE_GPU"))QVERIFY(host->lastFrame().gpu);
+        else if(qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software")QVERIFY(!host->lastFrame().gpu);
+        const auto wheel=[&](int axisIndex,int angle,Qt::KeyboardModifiers mods=Qt::NoModifier){
+            axis->setCurrentIndex(axisIndex+1);
+            auto* canvas=host->canvas();
+            const QPointF point=canvas->rect().center();
+            QWheelEvent event(point,point,{},{0,angle},Qt::NoButton,mods,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(canvas,&event);
+        };
+        const auto mouse=[&](QEvent::Type type,int offset){
+            auto* canvas=host->canvas();
+            const QPointF point=QPointF(canvas->rect().center())+QPointF(offset,0);
+            const auto button=type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton;
+            const auto held=type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton;
+            QMouseEvent event(type,point,point,button,held,Qt::ShiftModifier);
+            QApplication::sendEvent(canvas,&event);
+        };
+        const auto pose=workspace->display().camera.matrix(1.);
+        const auto initial=workspace->physicalRanges();
+        const auto published=workspace->display().mesh;
+        const auto original=host->capture();
+        const auto checkPreview=[&]{
+            QCOMPARE(workspace->display().mesh,published);
+            QVERIFY(workspace->display().viewportPreview);
+            QVERIFY(workspace->refinementPending());
+            QVERIFY(status->text().contains("Navigation preview"));
+            const auto bounds=workspace->physicalRanges();
+            QCOMPARE(workspace->display().bounds[0],bounds[0]);
+            QCOMPARE(workspace->display().bounds[1],bounds[1]);
+            QCOMPARE(map->physicalViewport()[0],rt4plot::Range(bounds[0].lower,bounds[0].upper));
+            QCOMPARE(workspace->display().camera.matrix(1.),pose);
+            QVERIFY(!rt4plot::pickSpectrum(workspace->display(),host->canvas()->size(),host->canvas()->rect().center()));
+        };
+        wheel(0,240);
+        QVERIFY(workspace->physicalRanges()[0].lower>initial[0].lower);
+        checkPreview();
+        wheel(0,-120);
+        checkPreview();
+        wheel(0,120,Qt::ShiftModifier);
+        const auto beforeDrag=workspace->physicalRanges()[0];
+        mouse(QEvent::MouseButtonPress,0);
+        mouse(QEvent::MouseMove,95);
+        QVERIFY(workspace->physicalRanges()[0].lower<beforeDrag.lower);
+        checkPreview();
+        mouse(QEvent::MouseMove,-87);
+        QVERIFY(workspace->physicalRanges()[0].lower>beforeDrag.lower);
+        mouse(QEvent::MouseButtonRelease,-87);
+        checkPreview();
+        const auto preview=host->capture();
+        QVERIFY(!preview.isNull() && preview!=original);
+        const auto colored=[&]{
+            for(int y=preview.height()/3;y<2*preview.height()/3;++y)
+                for(int x=preview.width()/3;x<2*preview.width()/3;++x) {
+                    const auto pixel=preview.pixel(x,y);
+                    if(std::max({qRed(pixel),qGreen(pixel),qBlue(pixel)})-
+                       std::min({qRed(pixel),qGreen(pixel),qBlue(pixel)})>100)return true;
+                }
+            return false;
+        };
+        QVERIFY(colored());
+        QTRY_VERIFY(settled());
+        QVERIFY(workspace->display().mesh!=published);
+        QCOMPARE(workspace->display().mesh->bounds[0],workspace->physicalRanges()[0]);
+        QCOMPARE(workspace->display().mesh->bounds[1],workspace->physicalRanges()[1]);
+
+        mode->setCurrentIndex(int(spectrum3d::Mode::Waterfall));
+        QTRY_VERIFY(settled());
+        const auto waterfall=workspace->display().mesh;
+        wheel(2,120);
+        QCOMPARE(workspace->display().mesh,waterfall);
+        QVERIFY(workspace->display().viewportPreview);
+        QCOMPARE(workspace->display().bounds[2],workspace->physicalRanges()[2]);
+        pol->setCurrentIndex(1);
+        QVERIFY(!workspace->display().mesh);
+        QVERIFY(!workspace->display().viewportPreview);
+        QTRY_VERIFY(settled());
+        wheel(1,120);
+        QVERIFY(workspace->display().viewportPreview);
+        map->rowsChanged(0,1u<<StokesV);
+        QVERIFY(!workspace->display().mesh);
+        QVERIFY(!workspace->display().viewportPreview);
+        QTRY_VERIFY(settled());
+        wheel(0,120);
+        QVERIFY(workspace->display().viewportPreview);
+        workspace->clearDataset();
+        QVERIFY(!workspace->display().mesh);
+        QVERIFY(!workspace->display().viewportPreview);
+        QCOMPARE(workspace->workingBytes(),std::size_t(0));
+    }
+
+    void nativeSpectrumPhysicalPan()
+    {
+        body window;
+        window.resize(1250,830);
+        window.show();
+        auto* map=window.dynspecWidget;
+        *map->dataTable=gpu_test::synthetic(500,160,false,4382,1,true);
+        window.display_dynamic_spectrum();
+        const auto full=map->physicalViewport();
+        const auto middle=[](rt4plot::Range range){
+            return rt4plot::Range{range.lower+.4*range.size(),range.lower+.6*range.size()};
+        };
+        map->setPhysicalViewport(middle(full[0]),middle(full[1]));
+        window.displaySpectrum3D();
+        auto* view=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(view);
+        auto* axisControl=view->findChild<QComboBox*>("spectrum3DWheelAxis");
+        auto* sync=view->findChild<QCheckBox*>("spectrum3DSynchronize");
+        QVERIFY(axisControl && sync && sync->isChecked());
+        auto* host=view->renderHost();
+        const auto settled=[&]{
+            return view->display().mesh && !view->refinementPending() &&
+                host->lastFrame().usable && host->lastFrame().complete;
+        };
+        QTRY_VERIFY(settled());
+        if(qEnvironmentVariableIsSet("RT4SVPP_E61_PAN_REQUIRE_GPU"))QVERIFY(host->lastFrame().gpu);
+        else if(qEnvironmentVariable("RT4SVPP_MAP_BACKEND")=="software")QVERIFY(!host->lastFrame().gpu);
+        const auto wheel=[&](int axis,QPoint angle,Qt::KeyboardModifiers modifiers){
+            axisControl->setCurrentIndex(axis+1);
+            auto* canvas=host->canvas();
+            const QPointF point=canvas->rect().center();
+            QWheelEvent event(point,point,{},angle,Qt::NoButton,modifiers,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(canvas,&event);
+        };
+        const auto mouse=[&](QEvent::Type type,QPointF offset){
+            auto* canvas=host->canvas();
+            const QPointF point=QPointF(canvas->rect().center())+offset;
+            const auto button=type==QEvent::MouseMove?Qt::NoButton:Qt::LeftButton;
+            const auto held=type==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton;
+            QMouseEvent event(type,point,point,button,held,Qt::ShiftModifier);
+            QApplication::sendEvent(canvas,&event);
+        };
+        const auto width=[](spectrum3d::Extent range){return range.upper-range.lower;};
+        const auto close=[](double actual,double expected,spectrum3d::Extent scale){
+            const auto tolerance=8*std::numeric_limits<double>::epsilon()*
+                std::max({1.,std::abs(scale.lower),std::abs(scale.upper)});
+            return std::abs(actual-expected)<=tolerance;
+        };
+        const auto sameWidth=[&](spectrum3d::Extent actual,spectrum3d::Extent expected){
+            return close(width(actual),width(expected),expected);
+        };
+        const auto equalsMap=[&]{
+            const auto& ranges=view->physicalRanges();
+            const auto viewport=map->physicalViewport();
+            return viewport[0]==rt4plot::Range(ranges[0].lower,ranges[0].upper) &&
+                viewport[1]==rt4plot::Range(ranges[1].lower,ranges[1].upper);
+        };
+        const auto pose=view->display().camera.matrix(1.);
+        const auto automatic=view->display().bounds[2];
+        QVERIFY(!view->physicalRanges()[2].valid());
+        wheel(2,{0,120},Qt::ShiftModifier);
+        QVERIFY(view->physicalRanges()[2].lower>automatic.lower);
+        QVERIFY(sameWidth(view->physicalRanges()[2],automatic));
+        QTRY_VERIFY(settled());
+        for(int axis=0;axis<3;++axis) {
+            const auto initial=view->display().bounds;
+            wheel(axis,{0,240},Qt::NoModifier);
+            QTRY_VERIFY(settled());
+            const auto zoomed=view->physicalRanges();
+            QVERIFY(width(zoomed[axis])<width(initial[axis]));
+            const auto beforeMap=map->physicalViewport();
+            wheel(axis,axis==0?QPoint(120,0):QPoint(0,120),Qt::ShiftModifier);
+            const auto wheeled=view->physicalRanges();
+            QVERIFY(wheeled[axis].lower>zoomed[axis].lower);
+            QVERIFY(close(wheeled[axis].lower-zoomed[axis].lower,.1*width(zoomed[axis]),zoomed[axis]));
+            QVERIFY(sameWidth(wheeled[axis],zoomed[axis]));
+            QTRY_VERIFY(settled());
+            QSignalSpy notifications(map,&heat_map_widget::physicalViewportChanged);
+            const QPointF offset=axis==2?QPointF(0,55):QPointF(-55,0);
+            mouse(QEvent::MouseButtonPress,{});
+            mouse(QEvent::MouseMove,offset*.5);
+            QVERIFY(view->physicalRanges()[axis].lower>wheeled[axis].lower);
+            mouse(QEvent::MouseMove,offset);
+            mouse(QEvent::MouseButtonRelease,offset);
+            const auto dragged=view->physicalRanges();
+            QVERIFY(dragged[axis].lower>wheeled[axis].lower);
+            QVERIFY(sameWidth(dragged[axis],zoomed[axis]));
+            for(int other=0;other<3;++other)if(other!=axis)QCOMPARE(dragged[other],zoomed[other]);
+            QCOMPARE(view->display().camera.matrix(1.),pose);
+            QVERIFY(equalsMap());
+            if(axis==2)QCOMPARE(map->physicalViewport(),beforeMap);
+            QTRY_VERIFY(settled());
+            QCOMPARE(notifications.count(),axis==2?0:1);
+            QCOMPARE(view->display().mesh->bounds,dragged);
+        }
+
+        for(int axis=0;axis<2;++axis) {
+            const auto previous=view->physicalRanges()[axis];
+            wheel(axis,{0,12000},Qt::ShiftModifier);
+            auto panned=view->physicalRanges()[axis];
+            QCOMPARE(panned.upper,full[axis].upper);
+            QVERIFY(sameWidth(panned,previous));
+            QTRY_VERIFY(settled());
+            const auto finalMesh=view->display().mesh;
+            wheel(axis,{0,120},Qt::ShiftModifier);
+            QCOMPARE(view->physicalRanges()[axis],panned);
+            QCOMPARE(view->display().mesh,finalMesh);
+            QVERIFY(!view->refinementPending());
+            mouse(QEvent::MouseButtonPress,{});
+            mouse(QEvent::MouseMove,{-80,0});
+            QCOMPARE(view->physicalRanges()[axis],panned);
+            mouse(QEvent::MouseMove,{-55,0});
+            mouse(QEvent::MouseButtonRelease,{-55,0});
+            QVERIFY(view->physicalRanges()[axis].upper<panned.upper);
+            QVERIFY(sameWidth(view->physicalRanges()[axis],previous));
+            wheel(axis,{0,-12000},Qt::ShiftModifier);
+            panned=view->physicalRanges()[axis];
+            QCOMPARE(panned.lower,full[axis].lower);
+            QVERIFY(sameWidth(panned,previous));
+            wheel(axis,{0,120},Qt::ShiftModifier);
+            QVERIFY(view->physicalRanges()[axis].lower>panned.lower);
+            QVERIFY(sameWidth(view->physicalRanges()[axis],previous));
+            QVERIFY(equalsMap());
+        }
+
+        sync->setChecked(false);
+        const auto beforeMap=map->physicalViewport();
+        const auto independent=view->physicalRanges();
+        wheel(0,{0,120},Qt::ShiftModifier);
+        QCOMPARE(map->physicalViewport(),beforeMap);
+        QVERIFY(view->physicalRanges()[0].lower>independent[0].lower);
+        sync->setChecked(true);
+        QVERIFY(equalsMap());
+        QCOMPARE(view->physicalRanges()[2],independent[2]);
+        auto fullVelocity=view->physicalRanges();
+        fullVelocity[0]={full[0].lower,full[0].upper};
+        view->setPhysicalRanges(fullVelocity);
+        QTRY_VERIFY(settled());
+        const auto meshAtFull=view->display().mesh;
+        wheel(0,{0,120},Qt::ShiftModifier);
+        QCOMPARE(view->physicalRanges(),fullVelocity);
+        QCOMPARE(view->display().mesh,meshAtFull);
+        QVERIFY(!view->refinementPending());
+        const auto beforeCamera=view->physicalRanges();
+        wheel(2,{0,120},Qt::ControlModifier|Qt::ShiftModifier);
+        QCOMPARE(view->physicalRanges(),beforeCamera);
+        QVERIFY(view->display().camera.zoom>1.);
+        QTRY_VERIFY(settled());
+
+        const auto capture=qEnvironmentVariable("RT4SVPP_E61_PAN_SCREENSHOTS");
+        if(!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            axisControl->setCurrentIndex(1);
+            QCoreApplication::processEvents();
+            QVERIFY(window.grab().save(QDir(capture).filePath("physical-pan.png")));
+        }
+    }
+
+    void nativeSpectrumViewport()
+    {
+        body window;
+        window.resize(1250,830);
+        window.show();
+        auto* map=window.dynspecWidget;
+        const auto count=std::size_t(850);
+        *map->dataTable=gpu_test::synthetic(count,160,false,4382,1,true);
+        window.display_dynamic_spectrum();
+        const auto full=map->physicalViewport();
+        const auto slice=[](rt4plot::Range range,double low,double high){
+            return rt4plot::Range{range.lower+range.size()*low,range.lower+range.size()*high};
+        };
+        const std::array<rt4plot::Range,2> initial{{slice(full[0],.25,.33),slice(full[1],.2,.3)}};
+        map->setPhysicalViewport(initial[0],initial[1]);
+        window.displaySpectrum3D();
+        auto* view=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(view);
+        auto* sync=view->findChild<QCheckBox*>("spectrum3DSynchronize");
+        auto* wheelAxis=view->findChild<QComboBox*>("spectrum3DWheelAxis");
+        auto* quality=view->findChild<QComboBox*>("spectrum3DQuality");
+        QVERIFY(sync && sync->isChecked() && wheelAxis && quality);
+        const auto settled=[&]{return view->display().mesh && !view->refinementPending();};
+        const auto equalsMap=[&]{
+            const auto mapped=map->physicalViewport();
+            const auto& domain=view->physicalRanges();
+            return domain[0].lower==mapped[0].lower && domain[0].upper==mapped[0].upper &&
+                   domain[1].lower==mapped[1].lower && domain[1].upper==mapped[1].upper;
+        };
+        QTRY_VERIFY(settled());
+        QVERIFY(equalsMap());
+        QVERIFY(view->display().mesh->detail==spectrum3d::Detail::Native);
+        QVERIFY(view->display().mesh->rowsRead<count/8);
+        auto* host=view->renderHost();
+        const auto wheel=[&](int axis){
+            wheelAxis->setCurrentIndex(axis);
+            auto* canvas=host->canvas();
+            const QPointF center=canvas->rect().center();
+            QWheelEvent event(center,center,{},QPoint(0,240),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(canvas,&event);
+        };
+        for(int axis=0;axis<3;++axis) {
+            const auto previous=view->physicalRanges();
+            const auto display=view->display().bounds;
+            const auto camera=view->display().camera.matrix(1.);
+            wheel(axis+1);
+            QTRY_VERIFY(settled());
+            const auto now=view->physicalRanges();
+            QVERIFY(now[axis].lower>display[axis].lower && now[axis].upper<display[axis].upper);
+            for(int other=0;other<3;++other) if(other!=axis) QVERIFY(now[other]==previous[other]);
+            QCOMPARE(view->display().camera.matrix(1.),camera);
+            QVERIFY(equalsMap());
+        }
+        const auto beforeCamera=view->physicalRanges();
+        const auto meshBeforeCamera=view->display().mesh;
+        wheel(0);
+        QCOMPARE(view->physicalRanges(),beforeCamera);
+        QCOMPARE(view->display().mesh,meshBeforeCamera);
+        QVERIFY(view->display().camera.zoom>1.);
+
+        sync->setChecked(false);
+        QCOMPARE(QSettings("NCU","RT4SV++").value("Spectrum3D/synchronizeViewport").toBool(),false);
+        const auto independent=view->physicalRanges();
+        window.display_dynamic_spectrum();
+        QSignalSpy changes(map,&heat_map_widget::physicalViewportChanged);
+        map->setPhysicalViewport(initial[0],full[1]);
+        QTRY_COMPARE(changes.count(),1);
+        QCOMPARE(view->physicalRanges(),independent);
+        window.displaySpectrum3D();
+        QVERIFY(!equalsMap());
+        const auto control=[&](const QString& name){
+            for(auto* button:view->findChildren<QPushButton*>()) if(button->text()==name) return button;
+            return static_cast<QPushButton*>(nullptr);
+        };
+        auto* copy=control("Use Dynamic Spectrum viewport");
+        auto* axes=control("Axis ranges and scales…");
+        auto* reset=control("Reset camera");
+        QVERIFY(copy && axes && reset);
+        copy->click();
+        QTRY_VERIFY(settled());
+        QVERIFY(equalsMap());
+        QCOMPARE(view->physicalRanges()[2],independent[2]);
+        QVERIFY(!sync->isChecked());
+        auto requested=view->physicalRanges();
+        requested[0]=independent[0];
+        view->setPhysicalRanges(requested);
+        QVERIFY(!equalsMap());
+        sync->setChecked(true);
+        QTRY_VERIFY(settled());
+        QVERIFY(equalsMap());
+        QCOMPARE(QSettings("NCU","RT4SV++").value("Spectrum3D/synchronizeViewport").toBool(),true);
+
+        const auto beforeScale=view->physicalRanges();
+        const auto beforeScaleMesh=view->display().mesh;
+        QTimer::singleShot(0,view,[view]{
+            auto* panel=view->findChild<QDialog*>();
+            QVERIFY(panel);
+            auto finish=qScopeGuard([&]{panel->reject();});
+            for(int axis=0;axis<3;++axis) {
+                auto* scale=panel->findChild<QDoubleSpinBox*>(QStringLiteral("spectrum3DScale%1").arg(axis));
+                QVERIFY(scale);
+                scale->setValue(1.2+axis*.3);
+            }
+            panel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+            finish.dismiss();
+        });
+        axes->click();
+        QCOMPARE(view->display().camera.velocity,1.2);
+        QCOMPARE(view->display().camera.time,1.5);
+        QCOMPARE(view->display().camera.amplitude,1.8);
+        QCOMPARE(view->physicalRanges(),beforeScale);
+        QCOMPARE(view->display().mesh,beforeScaleMesh);
+        const auto capture=qEnvironmentVariable("RT4SVPP_E6_SCREENSHOTS");
+        if(!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            QCoreApplication::processEvents();
+            QVERIFY(window.grab().save(QDir(capture).filePath("synthetic-independent-zoom-and-scale.png")));
+        }
+        reset->click();
+        QCOMPARE(view->display().camera.zoom,1.);
+        QCOMPARE(view->physicalRanges(),beforeScale);
+
+        const auto editRange=[&](bool resetAll){
+            QTimer::singleShot(0,view,[&,resetAll]{
+                auto* panel=view->findChild<QDialog*>();
+                QVERIFY(panel);
+                auto finish=qScopeGuard([&]{panel->reject();});
+                if(resetAll) {
+                    for(auto* button:panel->findChildren<QPushButton*>())
+                        if(button->text()=="Reset all ranges and camera")button->click();
+                } else {
+                    for(int axis=0;axis<2;++axis) {
+                        const auto range=initial[axis];
+                        panel->findChild<QLineEdit*>(QStringLiteral("spectrum3DMin%1").arg(axis))
+                            ->setText(QString::number(range.lower,'g',17));
+                        panel->findChild<QLineEdit*>(QStringLiteral("spectrum3DMax%1").arg(axis))
+                            ->setText(QString::number(range.upper,'g',17));
+                    }
+                    panel->findChild<QPushButton*>("spectrum3DResetRange2")->click();
+                    panel->findChild<QPushButton*>("spectrum3DResetScale1")->click();
+                }
+                panel->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+                finish.dismiss();
+            });
+            axes->click();
+        };
+        editRange(false);
+        QTRY_VERIFY(settled());
+        QCOMPARE(map->physicalViewport(),initial);
+        QVERIFY(!view->physicalRanges()[2].valid());
+        QCOMPARE(view->display().camera.time,.88);
+        quality->setCurrentIndex(int(spectrum3d::Quality::Coverage));
+        QTRY_VERIFY(settled());
+        QCOMPARE(view->display().mesh->detail,spectrum3d::Detail::Coverage);
+        quality->setCurrentIndex(int(spectrum3d::Quality::Native));
+        QTRY_VERIFY(settled());
+        QCOMPARE(view->display().mesh->detail,spectrum3d::Detail::Native);
+        wheel(0);
+        editRange(true);
+        QTRY_VERIFY(settled());
+        QCOMPARE(map->physicalViewport(),full);
+        QCOMPARE(view->display().camera.zoom,1.);
+        QVERIFY(!view->physicalRanges()[2].valid());
+        QVERIFY(equalsMap());
+    }
+
+    void nativeSpectrum3D()
+    {
+        body window;
+        window.resize(1250,800);
+        window.show();
+        auto* map=window.dynspecWidget;
+        QVERIFY(!window.findChild<Spectrum3DWidget*>());
+        auto records=gpu_test::synthetic(9,256,true,677,1,true).observations();
+        for (std::size_t i=0;i<records.size();++i) {
+            records[i].mjd=60000.+i+(i>=5?38.:0.);
+            for (auto p : {StokesI,StokesV,Lhc,Rhc})
+                records[i].flux[p].edit([&](auto& samples) {
+                    samples[samples.size()/2]+=3.+i;
+                });
+        }
+        records[2].mjd=records[1].mjd;
+        *map->dataTable=spectral_container(std::move(records));
+        window.display_dynamic_spectrum();
+        map->setObservationGapDisplay(GapDisplayMode::Masked,10.);
+        map->setMapPressed(2,95);
+        const auto initial=map->nativeView().sampleKey(2,StokesI,0);
+        const auto value=map->nativeView().record(2).flux[StokesI][95];
+        window.displaySpectrum3D();
+        auto* workspace=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(workspace && workspace->isVisible());
+        auto* host=workspace->renderHost();
+        const auto settled=[&]{return workspace->display().mesh && !workspace->refinementPending() && host->lastFrame().complete;};
+        QTRY_VERIFY(settled());
+        if(qEnvironmentVariableIsSet("RT4SVPP_E6_REQUIRE_GPU")) QVERIFY(host->lastFrame().gpu);
+        QCOMPARE(workspace->display().mesh->epochs,std::size_t(8));
+        QVERIFY(workspace->display().selection && workspace->display().selection->native.front().observation==2U);
+        auto* observation=workspace->findChild<QSpinBox*>("spectrum3DObservation");
+        QVERIFY(observation);
+        observation->setValue(2);
+        QCOMPARE(map->xIndex,1UL);
+        observation->setValue(3);
+        QCOMPARE(map->xIndex,2UL);
+        for(std::size_t i=0;i<workspace->display().mesh->triangles.size();i+=3){
+            const auto& mesh=*workspace->display().mesh;
+            const auto first=mesh.native[mesh.triangles[i]].observation;
+            for(std::size_t j=i+1;j<i+3;++j) QCOMPARE(mesh.native[mesh.triangles[j]].observation<5,first<5);
+        }
+        auto* selection=workspace->findChild<QLabel*>("spectrum3DStatus");
+        QVERIFY(selection->text().contains("Observation 3"));
+        auto* mode=workspace->findChild<QComboBox*>("spectrum3DMode");
+        auto* projection=workspace->findChild<QComboBox*>("spectrum3DProjection");
+        auto* pol=workspace->findChild<QComboBox*>("spectrum3DPolarization");
+        auto* palette=workspace->findChild<QComboBox*>("spectrum3DPalette");
+        QVERIFY(mode && projection && pol && palette);
+        const auto previous=workspace->display().mesh;
+        projection->setCurrentIndex(1);
+        workspace->findChild<QDoubleSpinBox*>("spectrum3DExaggeration")->setValue(1.7);
+        palette->setCurrentIndex(0);
+        QCOMPARE(workspace->display().mesh,previous);
+        auto* canvas=host->canvas();
+        const auto center=canvas->rect().center();
+        QTest::mousePress(canvas,Qt::LeftButton,Qt::NoModifier,center);
+        QTest::mouseMove(canvas,center+QPoint(44,23));
+        QTest::mouseRelease(canvas,Qt::LeftButton,Qt::NoModifier,center+QPoint(44,23));
+        QVERIFY(workspace->display().camera.azimuth!=-41.);
+        QCOMPARE(workspace->display().mesh,previous);
+        mode->setCurrentIndex(0);
+        pol->setCurrentIndex(1);
+        QTRY_VERIFY(settled());
+        QVERIFY(workspace->display().mesh->triangles.empty());
+        map->setMapPressed(7,50);
+        QVERIFY(selection->text().contains("Observation 8"));
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QVERIFY(workspace->exportPng(directory.filePath("waterfall.png")));
+        QVERIFY(!QImage(directory.filePath("waterfall.png")).isNull());
+        QVERIFY(map->nativeView().sampleKey(2,StokesI,0)==initial);
+        QCOMPARE(map->nativeView().record(2).flux[StokesI][95],value);
+        window.display_dynamic_spectrum();
+        QVERIFY(!workspace->isVisible());
+        window.displaySpectrum3D();
+        QVERIFY(workspace->isVisible());
+        QTRY_VERIFY(settled());
+        QCOMPARE(projection->currentIndex(),1);
+        const auto controls=workspace->findChildren<QPushButton*>();
+        const auto reset=std::find_if(controls.begin(),controls.end(),[](auto* control){
+            return control->text()==QObject::tr("Reset camera");
+        });
+        QVERIFY(reset!=controls.end());
+        (*reset)->click();
+        const auto pickAndCompare=[&]{
+            auto* active=host->canvas();
+            QPoint point;
+            std::optional<spectrum3d::NativePoint> native;
+            for(int y=active->height()/4;y<active->height()*3/4 && !native;y+=12){
+                for(int x=active->width()/4;x<active->width()*3/4 && !native;x+=12){
+                    point={x,y};
+                    native=rt4plot::pickSpectrum(workspace->display(),active->size(),point);
+                }
+            }
+            QVERIFY(native.has_value());
+            QTest::mouseClick(active,Qt::LeftButton,Qt::NoModifier,point);
+            QCOMPARE(std::size_t(map->xIndex),native->observation);
+            QCOMPARE(std::size_t(map->yIndex),native->channel);
+        };
+        pickAndCompare();
+        mode->setCurrentIndex(1);
+        QTRY_VERIFY(settled());
+        pickAndCompare();
+        for (auto polarization : {Lhc,Rhc}) {
+            pol->setCurrentIndex(polarization);
+            QTRY_VERIFY(settled());
+            const auto epoch=std::size_t(map->xIndex);
+            const auto channel=std::size_t(map->yIndex);
+            const auto amplitude=map->nativeView().record(epoch).flux[polarization][channel];
+            QVERIFY(selection->text().contains(pol->currentText()));
+            QVERIFY(selection->text().contains(QString::number(amplitude,'g',10)));
+        }
+        map->setObservationGapDisplay(GapDisplayMode::Markers,10.);
+        QTRY_VERIFY(settled());
+        QVERIFY(!workspace->display().gaps.empty());
+        const auto markerMesh=workspace->display().mesh;
+        map->setObservationGapDisplay(GapDisplayMode::Disabled,10.);
+        QVERIFY(workspace->display().gaps.empty());
+        QCOMPARE(workspace->display().mesh,markerMesh);
+        map->setObservationGapDisplay(GapDisplayMode::Masked,10.);
+        QTRY_VERIFY(settled());
+        const auto capture=qEnvironmentVariable("RT4SVPP_E6_SCREENSHOTS");
+        if (!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            const auto captureMode=[&](const QString& name){
+                for (int kind : {0,1}) {
+                    mode->setCurrentIndex(kind);
+                    pol->setCurrentIndex(kind?0:1);
+                    projection->setCurrentIndex(kind?0:1);
+                    workspace->findChild<QCheckBox*>("spectrum3DWireframe")->setChecked(kind!=0);
+                    QTRY_VERIFY(settled());
+                    for (bool dark : {true,false}) {
+                        window.set_dark_mode(dark);
+                        QCoreApplication::processEvents();
+                        const auto filename=QString("%1-%2-%3").arg(name,kind?"surface":"waterfall",dark?"dark":"light");
+                        QVERIFY(window.grab().save(QDir(capture).filePath(filename+".png")));
+                        QVERIFY(workspace->exportPng(QDir(capture).filePath(filename+"-export.png")));
+                    }
+                }
+            };
+            captureMode("synthetic");
+            const auto observed=qEnvironmentVariable("RT4SVPP_E6_OBSERVATIONS");
+            if(!observed.isEmpty()){
+                spectral_container replacement;
+                replacement.setStoragePreference(StoragePreference::ExactLazy);
+                replacement.load({observed.toStdString()});
+                workspace->clearDataset();
+                map->clearDataset();
+                *map->dataTable=std::move(replacement);
+                map->firstPlotOnDynamicSpectrum();
+                map->setObservationGapDisplay(GapDisplayMode::Masked,20.);
+                workspace->refreshDataset();
+                QTRY_VERIFY(settled());
+                QVERIFY(!map->nativeView().temporalCoverage().gaps().empty());
+                captureMode("cepheus-a");
+                const auto& coverage=map->nativeView().temporalCoverage();
+                const auto gap=std::find_if(coverage.gaps().begin(),coverage.gaps().end(),[&](const auto& item){
+                    return item.rightEpoch>36 && item.rightEpoch+36<coverage.centers().size();
+                });
+                QVERIFY(gap!=coverage.gaps().end());
+                const auto target=coverage.representatives()[gap->rightEpoch-14];
+                const auto& record=map->nativeView().record(target);
+                std::size_t peak=0;
+                for(std::size_t n=1;n<record.flux[StokesI].size();++n)
+                    if(record.flux[StokesI][n]>record.flux[StokesI][peak])peak=n;
+                const double velocity=record.velocityKmPerSecond[peak];
+                const double spacing=std::abs(record.velocityKmPerSecond[2]-record.velocityKmPerSecond[1]);
+                const rt4plot::Range x{velocity-14*spacing,velocity+14*spacing};
+                const rt4plot::Range y{coverage.centers()[gap->rightEpoch-32],coverage.centers()[gap->rightEpoch+32]};
+                window.display_dynamic_spectrum();
+                map->setPhysicalViewport(x,y);
+                QCoreApplication::processEvents();
+                QVERIFY(window.grab().save(QDir(capture).filePath("cepheus-a-shared-dynamic.png")));
+                window.displaySpectrum3D();
+                map->setMapPressed(target,peak);
+                mode->setCurrentIndex(1);
+                pol->setCurrentIndex(0);
+                QTRY_VERIFY(settled());
+                QCOMPARE(workspace->display().mesh->detail,spectrum3d::Detail::Native);
+                QCOMPARE(workspace->display().mesh->represented,std::size_t(65));
+                QVERIFY(workspace->display().mesh->pairs<64 && workspace->display().mesh->pairs>0);
+                for(bool dark:{true,false}) {
+                    window.set_dark_mode(dark);
+                    QCoreApplication::processEvents();
+                    const auto name=QString("cepheus-a-shared-surface-%1").arg(dark?"dark":"light");
+                    QVERIFY(window.grab().save(QDir(capture).filePath(name+".png")));
+                    QVERIFY(workspace->exportPng(QDir(capture).filePath(name+"-export.png")));
+                }
+            }
+        }
+        workspace->clearDataset();
+        QCOMPARE(workspace->workingBytes(),std::size_t(0));
+        QVERIFY(!workspace->display().mesh);
+    }
+
     void liveFpsCounter()
     {
         using namespace rt4plot;
@@ -1066,14 +2679,304 @@ private slots:
         setting->setChecked(true);QVERIFY(label->isVisible());QCOMPARE(label->text(),QString("Idle"));
     }
 
+    void noiseEstimatorHistoryAndCache()
+    {
+        auto session = Session::fromArguments(CliOptions{});
+        session.options.inputFiles = {QDir(fixtures_).absoluteFilePath(earlyFixture).toStdString()};
+        spectral_container data;
+        session.load(data);
+        QCOMPARE(data.noiseEstimator(), NoiseEstimator::Pooled);
+        const auto snapshot = data.averageOverVelocity(100, 105);
+        QCOMPARE(snapshot.noiseEstimator, NoiseEstimator::Pooled);
+        const auto before = data.integrationResult(100, 105);
+        const auto beforeRev = data.dataRevision();
+        const auto sample = data.observation(0).flux[StokesI][101];
+        data.setNoiseConfiguration(data.rmsWindows(), NoiseEstimator::LegacyRms, false);
+        const auto legacy = data.integrationResult(100, 105);
+        QCOMPARE(legacy->flux.get(), before->flux.get());
+        QVERIFY(legacy->errors != before->errors);
+        QCOMPARE(data.dataRevision().flux, beforeRev.flux);
+        QVERIFY(data.dataRevision().rms != beforeRev.rms);
+        QCOMPARE(snapshot.noiseEstimator, NoiseEstimator::Pooled);
+        data.setNoiseConfiguration({100, 100, 400, 400}, NoiseEstimator::Pooled);
+        QVERIFY(std::isnan(data.observation(0).rms[StokesI]));
+        QCOMPARE(data.observation(0).flux[StokesI][101], sample);
+
+        session_history::record(session);
+        QSettings settings("NCU", "RT4SV++");
+        auto root = QJsonDocument::fromJson(settings.value("Sessions/history").toByteArray()).object();
+        auto entries = root.value("entries").toArray();
+        QVERIFY(!entries.isEmpty());
+        auto entry = entries[0].toObject();
+        entry.remove("noiseEstimator");
+        entries[0] = entry;
+        root.insert("entries", entries);
+        settings.setValue("Sessions/history", QJsonDocument(root).toJson());
+        const auto restored = session_history::read();
+        QVERIFY(!restored.empty());
+        QCOMPARE(restored.front().options.noiseEstimator, NoiseEstimator::LegacyRms);
+        spectral_container restoredData;
+        auto historical = restored.front();
+        historical.load(restoredData);
+        QCOMPARE(restoredData.observation(0).rms[StokesI],
+                 spectral_analysis::rms(restoredData.observation(0).flux[StokesI], restoredData.rmsWindows(),
+                                        NoiseEstimator::LegacyRms));
+    }
+
+    void sharedObservationSelection()
+    {
+        body window;
+        window.resize(1420,910);
+        window.show();
+        auto* map=window.dynspecWidget;
+        auto* rms=window.rms_sec_w;
+        auto records=gpu_test::synthetic(14,256,false,2935,1,true).observations();
+        for(std::size_t i=0;i<records.size();++i){
+            records[i].mjd=60000.+i+(i>=8?45.:0.);
+            records[i].systemTemperature=30.+i;
+        }
+        records[2].mjd=records[1].mjd;
+        records[2].systemTemperature=records[1].systemTemperature;
+        records[2].rms=records[1].rms;
+        records[4].systemTemperature=NAN;
+        records[4].flux[StokesI].edit([](auto& values){values[126]=NAN;});
+        auto& table=*map->dataTable;
+        table=spectral_container(std::move(records));
+        window.display_dynamic_spectrum();
+        map->setObservationGapDisplay(GapDisplayMode::Masked,10.);
+        QTRY_VERIFY(map->renderHost()->lastFrame().complete && !map->renderHost()->hasPendingFrame());
+        if(qEnvironmentVariableIsSet("RT4SVPP_E8_REQUIRE_GPU"))QTRY_VERIFY(map->renderHost()->lastFrame().gpu);
+        auto mapFrame=map->renderHost()->lastFrame().frame;
+        const auto initialMap=map->physicalViewport();
+        auto* mapPlot=map->heatMapPlot;
+        const int centerChannel=int(table.observation(6).velocityKmPerSecond.size()/2);
+        const double centerVelocity=table.observation(6).velocityKmPerSecond[centerChannel];
+        const QPoint mapPoint(qRound(mapPlot->xAxis->coordToPixel(table.observation(6).mjd)),
+                              qRound(mapPlot->yAxis->coordToPixel(centerVelocity)));
+        QTest::mouseClick(mapPlot->host()->canvas(),Qt::LeftButton,Qt::NoModifier,mapPoint);
+        QCOMPARE(map->xIndex,6UL);
+        QTRY_VERIFY(!map->renderHost()->hasPendingFrame() && !map->spectrumPlot->host()->hasPendingFrame());
+        const auto mapResources=map->heatMapPlot->resources().counters();
+        mapFrame=map->renderHost()->lastFrame().frame;
+        QSignalSpy changes(map,&heat_map_widget::observationSelectionChanged);
+        map->setMapPressed(2,centerChannel);
+        QTRY_VERIFY(map->renderHost()->lastFrame().frame!=mapFrame && map->renderHost()->lastFrame().complete);
+        QCOMPARE(map->renderHost()->lastFrame().mapRasterBuilds,std::size_t(0));
+        QTRY_VERIFY(!map->spectrumPlot->host()->hasPendingFrame());
+        QCOMPARE(map->heatMapPlot->resources().counters().sampleUploads,mapResources.sampleUploads);
+        QCOMPARE(map->heatMapPlot->resources().counters().axisUploads,mapResources.axisUploads);
+        QVERIFY(!window.findChild<Spectrum3DWidget*>());
+        QCOMPARE(changes.size(),1);
+        map->setMapPressed(2,10);
+        QCOMPARE(changes.size(),1);
+        window.open_rms_section_slot();
+        QTRY_VERIFY(rms->displayedIntegration());
+        QTRY_VERIFY(rms->intVsTime->host()->lastFrame().complete);
+        auto* chooser=rms->findChild<QPushButton*>("diagnosticChooseObservation");
+        const auto selectedNumber=[&]{const auto selected=rms->selectedObservation();return selected?int(selected->epoch)+1:0;};
+        auto* go=rms->findChild<QPushButton*>("diagnosticGoToObservation");
+        QVERIFY(chooser && go);
+        QCOMPARE(selectedNumber(),3);
+        QCOMPARE(rms->RmsVsTime->graph(0)->selection().index,2);
+        QCOMPARE(rms->tsysVsTime->graph(0)->selection().index,2);
+        QCOMPARE(rms->intVsTime->graph(0)->selection().index,2);
+        const auto click=[](rt4plot::Chart* plot,double x,double y){
+            const auto p=QPoint(qRound(plot->xAxis->coordToPixel(x)),qRound(plot->yAxis->coordToPixel(y)));
+            QTest::mouseClick(plot->host()->canvas(),Qt::LeftButton,Qt::NoModifier,p);
+        };
+        auto* rmsPlot=rms->RmsVsTime;
+        auto* tsys=rms->tsysVsTime;
+        auto* flux=rms->intVsTime;
+        rms->setObservationSeries(*rmsPlot->graph(0),[&](std::size_t epoch){
+            return epoch==4?std::numeric_limits<double>::quiet_NaN():table.observation(epoch).rms[StokesI];
+        });
+        rmsPlot->replot();
+        if(qEnvironmentVariableIsSet("RT4SVPP_E8_REQUIRE_GPU"))
+            QTRY_VERIFY(rmsPlot->host()->lastFrame().gpu && tsys->host()->lastFrame().gpu && flux->host()->lastFrame().gpu);
+        const auto timeRange=rmsPlot->xAxis->range(),rmsRange=rmsPlot->yAxis->range();
+        const auto integral=rms->displayedIntegration();
+        const auto revision=rmsPlot->graph(0)->data()->revision();
+        const auto lcs=map->lcsPlot->graph(0)->data()->revision();
+        const auto integration=table.integrationMetrics();
+        const auto resources=map->heatMapPlot->resources().counters();
+        const auto velocity=map->requestedVelocity();
+        const auto second=table.observation(2).mjd;
+        click(tsys,second,table.observation(2).systemTemperature);
+        QCOMPARE(selectedNumber(),3); // Exact overlap keeps the selected duplicate.
+        QCOMPARE(changes.size(),1);
+        QTimer::singleShot(0,rms,[&]{
+            auto* dialog=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            QCOMPARE(dialog->intValue(),3);
+            dialog->setIntValue(2);
+            dialog->accept();
+        });
+        chooser->click();
+        QCOMPARE(map->xIndex,1UL);
+        QCOMPARE(rmsPlot->graph(0)->selection().index,1);
+        rms->selectObservationNumber(5);
+        QCOMPARE(map->xIndex,4UL);
+        QVERIFY(rmsPlot->graph(0)->selection().empty());
+        QVERIFY(tsys->graph(0)->selection().empty());
+        QVERIFY(flux->graph(0)->selection().empty());
+        click(tsys,table.observation(4).mjd,tsys->yAxis->range().center());
+        QCOMPARE(map->xIndex,4UL); // No invented measurement.
+        const auto subset=std::make_shared<const Rms_sec_widget::ObservationIndices>(
+            Rms_sec_widget::ObservationIndices{1,2,6,9,12});
+        rms->setObservationSeries(*tsys->graph(0),[&](std::size_t i){return table.observation(i).systemTemperature;},subset);
+        tsys->replot();
+        click(tsys,table.observation(6).mjd,table.observation(6).systemTemperature);
+        QCOMPARE(map->xIndex,6UL);
+        QCOMPARE(tsys->graph(0)->selection().index,2);
+        QCOMPARE(rmsPlot->graph(0)->selection().index,6);
+        QCOMPARE(flux->graph(0)->selection().index,6);
+        const auto fluxPoint=flux->graph(0)->data()->at(11);
+        click(flux,fluxPoint.key,fluxPoint.value);
+        QCOMPARE(map->xIndex,11UL);
+        QVERIFY(tsys->graph(0)->selection().empty());
+        const auto rmsPoint=rmsPlot->graph(0)->data()->at(9);
+        click(rmsPlot,rmsPoint.key,rmsPoint.value);
+        QCOMPARE(map->xIndex,9UL);
+        click(tsys,60024.,tsys->yAxis->range().center()); // Masked time gap.
+        QCOMPARE(map->xIndex,9UL);
+        QTRY_VERIFY(!rmsPlot->host()->hasPendingFrame() && !tsys->host()->hasPendingFrame() && !flux->host()->hasPendingFrame());
+        const auto settledResources=map->heatMapPlot->resources().counters();
+        for(int i=1;i<=14;++i)rms->selectObservationNumber(i);
+        QCOMPARE(changes.size(),20);
+        QCOMPARE(map->xIndex,13UL);
+        QTRY_VERIFY(!rmsPlot->host()->hasPendingFrame() && !tsys->host()->hasPendingFrame() && !flux->host()->hasPendingFrame());
+        QCOMPARE(map->requestedVelocity(),velocity);
+        QCOMPARE(rms->displayedIntegration(),integral);
+        QCOMPARE(table.integrationMetrics().started,integration.started);
+        QCOMPARE(table.integrationMetrics().completed,integration.completed);
+        QCOMPARE(rmsPlot->graph(0)->data()->revision(),revision);
+        QCOMPARE(map->lcsPlot->graph(0)->data()->revision(),lcs);
+        const auto after=map->heatMapPlot->resources().counters();
+        QCOMPARE(after.sampleUploads,resources.sampleUploads);
+        QCOMPARE(after.axisUploads,resources.axisUploads);
+        QCOMPARE(after.geometryBytes,settledResources.geometryBytes);
+        QVERIFY(after.otherBytes-settledResources.otherBytes<64*1024); // Bounded selection decorations only.
+        QVERIFY(map->physicalViewport()==initialMap);
+        QCOMPARE(rmsPlot->xAxis->range(),timeRange);
+        QCOMPARE(rmsPlot->yAxis->range(),rmsRange);
+
+        rmsPlot->xAxis->setRange(60000.,60007.);
+        const auto plotWidth=rmsPlot->xAxis->range().size();
+        rms->selectObservationNumber(13);
+        QCOMPARE(rmsPlot->xAxis->range().upper,60007.);
+        go->click();
+        QCOMPARE(rmsPlot->xAxis->range().size(),plotWidth);
+        QVERIFY(rmsPlot->xAxis->range().contains(table.observation(12).mjd));
+        QVERIFY(map->physicalViewport()==initialMap);
+        const auto directory=qEnvironmentVariable("RT4SVPP_E8_SCREENSHOTS");
+        if(!directory.isEmpty()){
+            QVERIFY(QDir().mkpath(directory));
+            for(bool dark:{true,false}){
+                window.set_dark_mode(dark);
+                QCoreApplication::processEvents();
+                const auto shot=QDir(directory).filePath(dark?"diagnostic-selection-dark.png":"diagnostic-selection-light.png");
+                QVERIFY(window.grab().save(shot));
+            }
+        }
+
+        window.displaySpectrum3D();
+        auto* spectrum=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(spectrum);
+        const auto settled=[&]{return spectrum->display().mesh && !spectrum->refinementPending();};
+        QTRY_VERIFY(settled());
+        auto* spectrumNumber=spectrum->findChild<QSpinBox*>("spectrum3DObservation");
+        auto* quality=spectrum->findChild<QComboBox*>("spectrum3DQuality");
+        QCOMPARE(spectrumNumber->value(),13);
+        for(int detail:{2,1}){
+            quality->setCurrentIndex(detail);
+            QTRY_VERIFY(settled());
+            const auto mesh=spectrum->display().mesh;
+            const auto jobs=spectrum->geometryJobsStarted();
+            spectrumNumber->setValue(3);
+            QVERIFY(rms->selectedObservation() && rms->selectedObservation()->epoch==2);
+            const int ordinal=detail==2?2:4;
+            rms->selectObservationNumber(ordinal);
+            QCOMPARE(map->xIndex,static_cast<unsigned long>(ordinal-1));
+            QCOMPARE(spectrumNumber->value(),ordinal);
+            QCOMPARE(spectrum->display().mesh,mesh);
+            QCOMPARE(spectrum->geometryJobsStarted(),jobs);
+            QVERIFY(spectrum->display().selection && spectrum->display().selection->native.front().observation==std::size_t(ordinal-1));
+        }
+        auto viewport=spectrum->physicalRanges();
+        viewport[0].lower+=(viewport[0].upper-viewport[0].lower)*.15;
+        spectrum->setPhysicalRanges(viewport);
+        QVERIFY(spectrum->refinementPending());
+        rms->selectObservationNumber(7);
+        QCOMPARE(spectrumNumber->value(),7);
+        QCOMPARE(map->xIndex,6UL);
+        QTRY_VERIFY(settled());
+        QVERIFY(spectrum->display().selection && spectrum->display().selection->native.front().observation==6U);
+        window.open_rms_section_slot();
+        QCOMPARE(selectedNumber(),7);
+    }
+
+    void sharedObservationSelectionLifecycle()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        copyFixture(earlyFixture,directory.filePath("first.fits"));
+        copyFixture(nextFixture,directory.filePath("second.fits"));
+        copyFixture(lateFixture,directory.filePath("third.fits"));
+        body window;
+        window.show();
+        auto* welcome=window.findChild<WelcomeWidget*>("welcomeScreen");
+        auto* map=window.dynspecWidget;
+        auto* rms=window.rms_sec_w;
+        auto definitionFor=[&](StoragePreference mode){
+            auto session=definition(directory.path(),InputType::Files,{"first.fits","second.fits","third.fits"});
+            session.options.flaggedFile="flags.dat";
+            session.options.storageMode=mode;
+            return session;
+        };
+        for(auto mode:{StoragePreference::ExactLazy,StoragePreference::ExactFull}){
+            QVERIFY(put(directory.filePath("flags.dat"),{}));
+            emit welcome->sessionRequested(definitionFor(mode));
+            QCOMPARE(map->nativeView().size(),std::size_t(3));
+            const auto payload=map->dataTable->storagePayload();
+            if(mode==StoragePreference::ExactLazy)QCOMPARE(payload.fullStokes,std::uint64_t(0));
+            else QVERIFY(payload.fullStokes>0);
+            window.open_rms_section_slot();
+            rms->selectObservationNumber(2);
+            const auto previous=map->selectedObservation();
+            QVERIFY(previous && previous->epoch==1);
+            QCOMPARE(map->dataTable->storagePayload().samples(),payload.samples());
+            rms->showSelectedSpectrum->click();
+            QVERIFY(rms->popupWindowOpened);
+            rms->flagOnPopupWindow->click();
+            QVERIFY(contents(directory.filePath("flags.dat")).contains("second.fits"));
+            QVERIFY(map->selectedObservation()==previous);
+            window.reload_slot();
+            QVERIFY(!rms->popupWindowOpened);
+            QCOMPARE(map->nativeView().size(),std::size_t(2));
+            const auto restored=map->selectedObservation();
+            QVERIFY(restored && restored->generation!=previous->generation && restored->epoch==0);
+            QVERIFY(rms->selectedObservation()==restored);
+            map->selectObservation(*previous);
+            rms->showObservationSelection(previous);
+            QVERIFY(map->selectedObservation()==restored && rms->selectedObservation()==restored);
+            rms->selectObservationNumber(2);
+            QCOMPARE(map->nativeView().record(map->xIndex).filename,std::string("third.fits"));
+            window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+            QVERIFY(!map->selectedObservation() && !rms->selectedObservation());
+            QVERIFY(rms->RmsVsTime->graph(0)->selection().empty());
+        }
+    }
+
     void nativeRmsDiagnostics()
     {
         auto data=gpu_test::synthetic(12,2048,false,1205,1);
+        data.setNoiseConfiguration(data.rmsWindows(), NoiseEstimator::Pooled, false);
         rt4plot::DatasetView view;view.publish(data);rt4plot::ResourceManager manager;
         Rms_sec_widget rms(&data,&manager,&view);
         rms.resize(1440,900);rms.show();rms.fillWithData();QCoreApplication::processEvents();
         auto* plot=rms.RmsVsTime;
         QCOMPARE(plot->graph(0)->data()->size(),12);
+        QVERIFY(plot->yAxis->label().contains("Pooled noise"));
         const int index=5;const auto& epoch=data.observation(index);
         QCOMPARE(plot->graph(0)->data()->at(index).key,epoch.mjd);
         QCOMPARE(plot->graph(0)->data()->at(index).value,epoch.rms[StokesI]);
@@ -1083,13 +2986,119 @@ private slots:
         QVERIFY(!plot->selectedGraphs().isEmpty());
         const int selected=plot->selectedGraphs().front()->selection().index;
         QCOMPARE(selected,index);
-        QCOMPARE(rms.tsysVsTime->graph(0)->selection().index,index);
+        QVERIFY(rms.selectedObservation() && rms.selectedObservation()->epoch==std::size_t(index));
+        QVERIFY(rms.tsysVsTime->graph(0)->selection().empty()); // Tsys is missing in this fixture.
         rms.showSelectedSpectrum->click();QVERIFY(rms.popupWindow->isVisible());
         QCOMPARE(rms.indexOfTheSpectrum,index);
         QCOMPARE(rms.spectrumOnPopupWindow->graph(0)->data()->size(),2048);
         QCOMPARE(rms.spectrumOnPopupWindow->graph(0)->data()->at(100).value,epoch.flux[StokesI][100]);
         QCOMPARE(&rms.spectrumOnPopupWindow->resources(),&manager);
-        rms.closePopupWindowSlot();rms.clearData();QCOMPARE(plot->graph(0)->data()->size(),0);
+        const auto stylesheet = qApp->styleSheet();
+        const auto restoreStyle = qScopeGuard([&] { qApp->setStyleSheet(stylesheet); });
+        const auto screenshots = qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        for (const bool dark : {true, false}) {
+            QFile material(":/styles/material.qss");
+            QFile theme(dark ? ":/styles/dark.qss" : ":/styles/light.qss");
+            QVERIFY(material.open(QIODevice::ReadOnly));
+            QVERIFY(theme.open(QIODevice::ReadOnly));
+            qApp->setStyleSheet(QString::fromUtf8(material.readAll() + theme.readAll()));
+            rms.darthMode(dark);
+            QCoreApplication::processEvents();
+            QVERIFY(rms.labelOnPopupWindow->text().contains("difference (right"));
+            if (!screenshots.isEmpty()) {
+                QVERIFY(QDir().mkpath(screenshots));
+                const auto filename = dark ? "noise-popup-dark.png" : "noise-popup-light.png";
+                QVERIFY(rms.popupWindow->grab().save(QDir(screenshots).filePath(filename)));
+            }
+        }
+        rms.closePopupWindowSlot();
+        data.setNoiseConfiguration(data.rmsWindows(), NoiseEstimator::LegacyRms, false);
+        rms.fillWithData();
+        QVERIFY(plot->yAxis->label().contains("Legacy RMS"));
+        rms.clearData();
+        QCOMPARE(plot->graph(0)->data()->size(),0);
+    }
+
+    void spectralStorageSettings()
+    {
+        const auto GiB = std::uint64_t{1} << 30;
+        body window;
+        window.resize(1150,760);
+        window.show();
+        auto* data = window.dynspecWidget->dataTable;
+        data->setMemoryProvider([GiB] {
+            return MemoryInformation{8 * GiB, 7 * GiB, {}, {}, {}, false};
+        });
+        auto* welcome = window.findChild<WelcomeWidget*>();
+        QVERIFY(welcome);
+        const auto dir = QDir(fixtures_).absolutePath();
+        auto session = definition(dir, InputType::Files, {earlyFixture.toStdString()});
+        emit welcome->sessionRequested(session);
+        QVERIFY(data->storageDecision());
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Lazy);
+        const auto generation = window.dynspecWidget->nativeView().generation();
+
+        auto* action = window.advancedM->findChild<QAction*>("spectralStorageSettings");
+        QVERIFY(action);
+        QString capture = qEnvironmentVariable("RT4SVPP_E51_SCREENSHOTS");
+        if (!capture.isEmpty()) QVERIFY(QDir().mkpath(capture));
+        for (const bool dark : {true,false}) {
+            window.set_dark_mode(dark);
+            bool edited = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto* panel = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!panel) return;
+                auto* choice = panel->findChild<QComboBox*>("spectralStoragePreference");
+                auto* effective = panel->findChild<QLabel*>("effectiveSpectralStorage");
+                if (!choice || !effective) { panel->reject(); return; }
+                choice->setCurrentIndex(2);
+                edited = effective->text().contains("Reload required");
+                if (!capture.isEmpty()) {
+                    QCoreApplication::processEvents();
+                    edited &= panel->grab().save(QDir(capture).filePath(dark ? "storage-dark.png" : "storage-light.png"));
+                }
+                panel->accept();
+            });
+            action->trigger();
+            QVERIFY(edited);
+        }
+        QCOMPARE(QSettings("NCU","RT4SV++").value("Performance/spectralStorageMode").toString(),
+                 QString("exact_full"));
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Lazy);
+        QCOMPARE(window.dynspecWidget->nativeView().generation(), generation);
+        window.reload_slot();
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Full);
+        QVERIFY(!data->observation(0).flux[StokesI].isDerived());
+
+        auto* diagnostics = window.findChild<QToolButton*>("renderingDiagnosticsButton");
+        QVERIFY(diagnostics);
+        diagnostics->click();
+        auto* pane = window.findChild<QPlainTextEdit*>("spectralStorageDiagnostics");
+        QVERIFY(pane);
+        auto* dialog = window.findChild<QDialog*>("renderingDiagnosticsDialog");
+        QVERIFY(dialog);
+        auto* tabs = dialog->findChild<QTabWidget*>();
+        QVERIFY(tabs);
+        tabs->setCurrentWidget(pane);
+        QVERIFY(pane->toPlainText().contains("Active dataset: Exact Full"));
+        QVERIFY(pane->toPlainText().contains("Authoritative sample capacity"));
+        if (!capture.isEmpty()) {
+            for (const bool dark : {true,false}) {
+                window.set_dark_mode(dark);
+                QCoreApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(capture).filePath(dark ? "diagnostics-dark.png" : "diagnostics-light.png")));
+            }
+        }
+        dialog->hide();
+
+        // A startup override can be used without replacing the saved setting.
+        session.options.storageMode = StoragePreference::ExactLazy;
+        emit welcome->sessionRequested(session);
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Lazy);
+        QCOMPARE(QSettings("NCU","RT4SV++").value("Performance/spectralStorageMode").toString(),
+                 QString("exact_full"));
+        window.reload_slot();
+        QCOMPARE(data->storageDecision()->effective, ExactStorage::Full);
     }
 
     void nativeResourcePublication()
@@ -1457,8 +3466,17 @@ private slots:
         QVERIFY(session_history::read().empty());
     }
 
+    void welcomeResumeAndFailure_data()
+    {
+        QTest::addColumn<QString>("storagePreference");
+        QTest::newRow("exact-lazy") << QString("exact_lazy");
+        QTest::newRow("exact-full") << QString("exact_full");
+    }
+
     void welcomeResumeAndFailure()
     {
+        QFETCH(QString,storagePreference);
+        QSettings("NCU","RT4SV++").setValue("Performance/spectralStorageMode",storagePreference);
         QTemporaryDir root;
         QVERIFY(root.isValid());
         copyFixture(earlyFixture, root.filePath("z-early.fits"));
@@ -1485,11 +3503,18 @@ private slots:
         QVERIFY(resume);
         QTRY_VERIFY(window.dynspecWidget->isVisible());
         QCOMPARE(window.dynspecWidget->maxObsNumber, 1UL);
+        window.dynspecWidget->setObservationGapDisplay(GapDisplayMode::Masked,.001);
+        const auto& activeCoverage = window.dynspecWidget->nativeView();
+        QVERIFY(activeCoverage.temporalCoverage().hasMaskedCoverage());
+        const auto gapRevision = activeCoverage.coverageRevision();
 
         window.display_single_spectrum();
         window.ssWidget->addSpectrumToPlot(0);
         const auto traceCount = window.ssWidget->SingleSpectrumWidget->graphCount();
         QVERIFY(traceCount > 0);
+        auto* reference = window.ssWidget->findChild<QLineEdit*>("singleSpectrumReference");
+        reference->setText("-12.5");
+        QVERIFY(QMetaObject::invokeMethod(reference,"editingFinished"));
         auto* velocityAxis = window.ssWidget->SingleSpectrumWidget->xAxis;
         velocityAxis->setRange(-20, -8);
         const auto velocityRange = velocityAxis->range();
@@ -1516,6 +3541,12 @@ private slots:
 
         window.display_single_spectrum();
         window.dynspecWidget->rotatePlus();
+        window.displaySpectrum3D();
+        auto* workspace=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(workspace);
+        QTRY_VERIFY(workspace->display().mesh && !workspace->refinementPending());
+        const auto editedMesh=workspace->display().mesh;
+        window.display_single_spectrum();
         back->trigger();
         {
             AcknowledgeMessages response(QMessageBox::No);
@@ -1540,6 +3571,9 @@ private slots:
             QVERIFY(QDir(root.path()).entryList({"*.dat"}, QDir::Files).isEmpty());
             QVERIFY(window.dynspecWidget->dataTable->hasEdits());
         }
+        QCOMPARE(activeCoverage.coverageRevision(),gapRevision);
+        QCOMPARE(workspace->display().mesh,editedMesh);
+        QVERIFY(activeCoverage.temporalCoverage().hasMaskedCoverage());
         const auto unchanged = session_history::read();
         const auto failedEntry = std::find_if(unchanged.begin(), unchanged.end(), [&](const auto& entry) {
             return entry.id == bad.id;
@@ -1550,6 +3584,7 @@ private slots:
         resume->click();
         QVERIFY(window.ssWidget->isVisible());
         QCOMPARE(window.ssWidget->SingleSpectrumWidget->graphCount(), traceCount);
+        QCOMPARE(reference->text(),QString("-12.5"));
         QCOMPARE(velocityAxis->range().lower, velocityRange.lower);
         QCOMPARE(velocityAxis->range().upper, velocityRange.upper);
         QCOMPARE(window.dynspecWidget->maxObsNumber, 1UL);
@@ -1563,17 +3598,43 @@ private slots:
         }
     }
 
+    void cancelBackgroundLoad_data()
+    {
+        QTest::addColumn<QString>("storagePreference");
+        QTest::newRow("exact-lazy") << QString("exact_lazy");
+        QTest::newRow("exact-full") << QString("exact_full");
+    }
+
     void cancelBackgroundLoad()
     {
+        QFETCH(QString,storagePreference);
+        QSettings("NCU","RT4SV++").setValue("Performance/spectralStorageMode",storagePreference);
         QTemporaryDir root;
         QVERIFY(root.isValid());
         copyFixture(earlyFixture, root.filePath("early.fits"));
         copyFixture(nextFixture, root.filePath("next.fits"));
         body window;
         auto* welcome = window.findChild<WelcomeWidget*>();
-        emit welcome->sessionRequested(definition(root.path(), InputType::Files, {"early.fits"}));
-        QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(1));
+        emit welcome->sessionRequested(definition(root.path(), InputType::Files, {"early.fits","next.fits"}));
+        QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(2));
+        window.dynspecWidget->setObservationGapDisplay(GapDisplayMode::Masked,.001);
+        const auto& coverage = window.dynspecWidget->nativeView();
+        QVERIFY(coverage.temporalCoverage().hasMaskedCoverage());
+        const auto coverageRevision=coverage.coverageRevision();
         const auto generation=window.dynspecWidget->nativeView().generation();
+        window.displaySpectrum3D();
+        auto* workspace=window.findChild<Spectrum3DWidget*>();
+        QVERIFY(workspace);
+        QTRY_VERIFY(workspace->display().mesh && !workspace->refinementPending());
+        const auto originalMesh=workspace->display().mesh;
+        window.display_single_spectrum();
+        auto* single=window.ssWidget;
+        single->addSpectrumToPlot(0,Rhc);
+        auto* reference=single->findChild<QLineEdit*>("singleSpectrumReference");
+        auto* traces=single->findChild<QTableView*>("singleSpectrumTraces")->model();
+        reference->setText("-3.75");
+        QVERIFY(QMetaObject::invokeMethod(reference,"editingFinished"));
+        traces->setData(traces->index(0,0),Qt::Unchecked,Qt::CheckStateRole);
         auto* back = window.filesM->findChild<QAction*>("backToWelcome");
         back->trigger();
         window.dynspecWidget->dataTable->setLoadConfiguration({4,8});
@@ -1598,11 +3659,42 @@ private slots:
         timer.start(1);
         emit welcome->sessionRequested(replacement);
         QVERIFY(observedDialog && monotonic && previousProgress > 0);
-        QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(1));
+        QCOMPARE(window.dynspecWidget->dataTable->size(), std::size_t(2));
+        QCOMPARE(coverage.coverageRevision(),coverageRevision);
         QCOMPARE(window.dynspecWidget->nativeView().generation(),generation);
+        QCOMPARE(workspace->display().mesh,originalMesh);
         QCOMPARE(window.dynspecWidget->dataTable->observation(0).filename, std::string("early.fits"));
+        auto* panel = window.dynspecWidget->cv;
+        panel->show();
+        auto* properties = panel->findChild<QTableWidget*>("observationTable");
+        QVERIFY(properties && properties->rowCount() > 1);
+        QCOMPARE(properties->item(1, 1)->text(), QString("early.fits"));
+        panel->hide();
         QVERIFY(welcome->isVisible());
         QVERIFY(!window.findChild<QDialog*>("observationLoading"));
+        QCOMPARE(traces->rowCount(),1);
+        QCOMPARE(traces->index(0,0).data(Qt::CheckStateRole).toInt(),int(Qt::Unchecked));
+        QCOMPARE(reference->text(),QString("-3.75"));
+
+        emit welcome->sessionRequested(definition(root.path(),InputType::Files,{"next.fits"}));
+        QVERIFY(window.dynspecWidget->nativeView().generation()!=generation);
+        QVERIFY(!workspace->display().mesh);
+        window.displaySpectrum3D();
+        QTRY_VERIFY(workspace->display().mesh && !workspace->refinementPending());
+        QCOMPARE(workspace->display().mesh->epochs,std::size_t(1));
+        QVERIFY(workspace->display().mesh!=originalMesh);
+        QVERIFY(coverage.temporalCoverage().gaps().empty());
+        QCOMPARE(coverage.temporalCoverage().mode(),GapDisplayMode::Masked);
+        QCOMPARE(traces->rowCount(),0);
+        QVERIFY(reference->text().isEmpty());
+        window.display_single_spectrum();
+        single->addSpectrumToPlot(0,Rhc);
+        QCOMPARE(traces->rowCount(),1);
+        window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QCOMPARE(coverage.temporalCoverage().capacityBytes(),std::size_t(0));
+        QCOMPARE(workspace->workingBytes(),std::size_t(0));
+        QCOMPARE(traces->rowCount(),0);
+        QCOMPARE(traces->rowCount(),0);
     }
 
     void parallelSavedBatchMatchesCli()
@@ -2109,7 +4201,7 @@ private slots:
             }
             record.rms.fill(.1*(i+1));
         }
-        records[3].flux[StokesI].writable()[2]=std::numeric_limits<double>::quiet_NaN();
+        records[3].flux[StokesI].edit([](auto& row) { row[2] = std::numeric_limits<double>::quiet_NaN(); });
         spectral_container data(std::move(records));
         heat_map_widget view(&data); view.resize(1300,800); view.show(); view.firstPlotOnDynamicSpectrum();
         QCoreApplication::processEvents();
@@ -2539,6 +4631,8 @@ private slots:
         QVERIFY(view->nativeColorScale()->label().contains("(K)"));
         QVERIFY(view->spectrumPlot->yAxis->label().contains("(K)"));
         QVERIFY(view->lcsPlot->yAxis->label().contains("(K)"));
+        QCOMPARE(window.ssWidget->SingleSpectrumWidget->yAxis->label(),QString("Amplitude"));
+        emit view->addSpectrumRequested(0,StokesI);
         QVERIFY(window.ssWidget->SingleSpectrumWidget->yAxis->label().contains("(K)"));
         QVERIFY(collection->plot->yAxis->label().contains("(K)"));
         QCOMPARE(view->heatMapPlot->xAxis2->range(),view->heatMapPlot->xAxis->range());
@@ -2840,32 +4934,101 @@ private slots:
         const QUrl url("https://github.com/dachshund-ncu/rt4svpp/releases/tag/v9.1.2");
         QUrl received;int calls=0;bool succeeds=true;
         UpdateNotifications notification(window,menu,"2.0.1",[&](const QUrl& page){received=page;++calls;return succeeds;});
-        auto dialogButton=[](QMessageBox* dlg,const QString& text)->QAbstractButton*{
-            for(auto* button:dlg->buttons())if(button->text()==text)return button;
-            return nullptr;
-        };
         auto launch=[&](){
             notification.showResult({UpdateResult::Available,"9.1.2",url,{}});
-            auto* dlg=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-            if(!dlg)dlg=window.findChild<QMessageBox*>();
-            QVERIFY(dlg);auto* release=dialogButton(dlg,"Open release page");QVERIFY(release);release->click();
+            auto* dialog=window.findChild<QDialog*>("updateAvailable");
+            QVERIFY(dialog);
+            auto* release=dialog->findChild<QPushButton*>("updateOpen");
+            QVERIFY(release);
+            release->setFocus();
+            QTest::keyClick(release,Qt::Key_Return);
         };
         launch();QTRY_COMPARE(calls,1);QCOMPARE(received,url);
-        QVERIFY(!window.findChild<QMessageBox*>("releaseUrlFallback"));
+        QVERIFY(!window.findChild<QDialog*>("releaseUrlFallback"));
         succeeds=false;launch();QTRY_COMPARE(calls,2);
-        auto* fallback=window.findChild<QMessageBox*>("releaseUrlFallback");
-        QVERIFY(fallback);QVERIFY(fallback->text().contains(url.toString()));
+        auto* fallback=window.findChild<QDialog*>("releaseUrlFallback");
+        QVERIFY(fallback);
+        QVERIFY(fallback->findChild<QTextEdit*>("updateMessage")->toPlainText().contains(url.toString()));
         auto screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
         if(!screenshots.isEmpty()){
             QDir().mkpath(screenshots);
             for(bool dark:{true,false}){window.set_dark_mode(dark);QCoreApplication::processEvents();QVERIFY(fallback->grab().save(QDir(screenshots).filePath(dark?"update-fallback-dark.png":"update-fallback-light.png")));}
         }
-        auto* copy=dialogButton(fallback,"Copy release URL");QVERIFY(copy);copy->click();QCOMPARE(QApplication::clipboard()->text(),url.toString());
+        auto* copy=fallback->findChild<QPushButton*>("updateCopy");
+        QVERIFY(copy);copy->click();QCOMPARE(QApplication::clipboard()->text(),url.toString());
         QCoreApplication::processEvents();
         notification.showResult({UpdateResult::Available,"9.1.2",QUrl("file:///tmp/release"),{}});
-        auto* invalid=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if(!invalid)invalid=window.findChild<QMessageBox*>();
-        QVERIFY(invalid);QVERIFY(invalid->text().contains("Invalid or unsupported"));QCOMPARE(calls,2);invalid->close();
+        auto* invalid=window.findChild<QDialog*>("updateNotice",Qt::FindDirectChildrenOnly);
+        QVERIFY(invalid);QVERIFY(invalid->findChild<QTextEdit*>("updateMessage")->toPlainText().contains("Invalid or unsupported"));
+        QCOMPARE(calls,2);invalid->close();
+    }
+
+    void updateDialogLayout()
+    {
+        class LongLabels : public QTranslator {
+            bool isEmpty() const override { return false; }
+            QString translate(const char* context, const char* text, const char*, int) const override
+            {
+                if (qstrcmp(context,"UpdateNotifications")==0 && qstrcmp(text,"Open release page")==0)
+                    return QStringLiteral("Open the release page in your browser");
+                return {};
+            }
+        } translation;
+        body theme;
+        QWidget window;
+        window.resize(280, 400);
+        window.show();
+        QMenu menu;
+        const QString installed="2.20.1234567890123456789012345678901234567890";
+        const QString version="9.123456789012345678901234567890123456789012345678901234567890.3";
+        const QUrl url("https://github.com/dachshund-ncu/rt4svpp/releases/tag/v9.1.2");
+        UpdateNotifications notification(window, menu, installed, [](const QUrl&) { return true; });
+        qApp->installTranslator(&translation);
+        auto remove=qScopeGuard([&] { qApp->removeTranslator(&translation); });
+        for (bool dark : {true,false}) {
+            theme.set_dark_mode(dark);
+            notification.showResult({UpdateResult::Available,version,url,{}});
+            auto* dialog=window.findChild<QDialog*>("updateAvailable");
+            QVERIFY(dialog);
+            QCoreApplication::processEvents();
+            const auto* message=dialog->findChild<QTextEdit*>("updateMessage");
+            QVERIFY(message->toPlainText().contains("Installed version "+installed));
+            QVERIFY(message->toPlainText().contains("Available version "+version));
+            QVERIFY(message->document()->size().width()<=message->viewport()->width()+1);
+            QVERIFY(message->document()->size().height()<=message->viewport()->height()+1);
+            const auto ink=message->viewport()->grab().toImage();
+            const auto background=qGray(ink.pixel(ink.width()-2,ink.height()-2));
+            QVERIFY(dark ? background<80 : background>170);
+            int strongPixels=0;
+            for (int y=0;y<ink.height();++y)
+                for (int x=0;x<ink.width();++x)
+                    if (std::abs(qGray(ink.pixel(x,y))-background)>100) ++strongPixels;
+            QVERIFY(strongPixels>80);
+            for (auto* button:dialog->findChildren<QPushButton*>()) {
+                QVERIFY(button->width()>=button->fontMetrics().horizontalAdvance(button->text())+32);
+                QVERIFY(dialog->rect().contains(button->geometry()));
+            }
+            auto* open=dialog->findChild<QPushButton*>("updateOpen");
+            auto* copy=dialog->findChild<QPushButton*>("updateCopy");
+            QCOMPARE(open->text(),QString("Open the release page in your browser"));
+            QVERIFY(copy->y()>open->y());
+            QCOMPARE(open->property("buttonRole").toString(),QString("primary"));
+            QVERIFY(dialog->findChild<QPushButton*>("updateClose")->isDefault());
+            const QString screenshots=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+            if (!screenshots.isEmpty()) {
+                QDir().mkpath(screenshots);
+                QVERIFY(dialog->grab().save(QDir(screenshots).filePath(dark?"update-long-dark.png":"update-long-light.png")));
+            }
+            if (dark) {
+                QTest::keyClick(dialog,Qt::Key_Escape);
+                QTRY_VERIFY(!window.findChild<QDialog*>("updateAvailable"));
+                QVERIFY(QSettings("NCU","RT4SV++").value("Updates/skippedVersion").toString().isEmpty());
+            } else {
+                dialog->findChild<QPushButton*>("updateSkip")->click();
+                QTRY_VERIFY(!window.findChild<QDialog*>("updateAvailable"));
+                QCOMPARE(QSettings("NCU","RT4SV++").value("Updates/skippedVersion").toString(), version);
+            }
+        }
     }
 
     void timeSeriesAnalysisWorkflow()
@@ -2940,7 +5103,12 @@ private slots:
         const auto phaseAnchor=analysis->referenceMjd->text().toDouble();
         const auto otherReference=other->referenceMjd->text();
         analysis->selectedPeriod->setText("20");
+        const auto unshifted=time_series::fold(analysis->result()->input,20.,phaseAnchor);
         analysis->phaseOffset->setValue(1000);QCOMPARE(analysis->referenceMjd->text().toDouble(),phaseAnchor+20);
+        const auto wrapped=time_series::fold(analysis->result()->input,20.,analysis->referenceMjd->text().toDouble());
+        QCOMPARE(wrapped.size(),unshifted.size());
+        for (std::size_t i=0;i<wrapped.size();++i)
+            QVERIFY(std::abs(std::remainder(wrapped[i].phase-unshifted[i].phase,1.))<1e-10);
         analysis->phaseOffset->setValue(250);QCOMPARE(analysis->referenceMjd->text().toDouble(),phaseAnchor+5);
         QCOMPARE(analysis->phaseOffsetLabel->text(),QString("0.250"));
         QCOMPARE(other->phaseOffset->value(),0);QCOMPARE(other->referenceMjd->text(),otherReference);
@@ -2948,15 +5116,58 @@ private slots:
         analysis->referenceMjd->setText("55020");QCOMPARE(analysis->phaseOffset->value(),0);
         analysis->selectedPeriod->setText("17.3");
         const auto* stableResult=&*analysis->result();
+        const auto scanRequests=analysis->property("glsScanRequests").toULongLong();
+        const auto periodFits=analysis->property("selectedPeriodFits").toULongLong();
+        QVERIFY(scanRequests>0 && periodFits>0);
+        const auto firstTrial=stableResult->trials.front();
+        analysis->phaseOffset->setValue(500);
+        QCOMPARE(analysis->referenceMjd->text().toDouble(),55020+0.5*17.3);
         analysis->phasePlot->xAxis->setRange(.2,.8);
         for(int i=0;i<40;++i){analysis->phaseOffset->setValue(1000);analysis->phaseOffset->setValue(123);QCOMPARE(analysis->referenceMjd->text().toDouble(),55020+0.123*17.3);}
         QCOMPARE(analysis->phasePlot->xAxis->range(),rt4plot::Range(.2,.8));QCOMPARE(&*analysis->result(),stableResult);
+        QCOMPARE(analysis->property("glsScanRequests").toULongLong(),scanRequests);
+        QCOMPARE(analysis->property("selectedPeriodFits").toULongLong(),periodFits);
+        QCOMPARE(stableResult->trials.front().frequency,firstTrial.frequency);
+        QCOMPARE(stableResult->trials.front().power,firstTrial.power);
+        QCOMPARE(stableResult->trials.front().window,firstTrial.window);
+        QCOMPARE(stableResult->trials.front().fap,firstTrial.fap);
         const auto effectiveReference=analysis->referenceMjd->text().toDouble();
         auto shifted=time_series::fold(analysis->result()->input,17.3,effectiveReference);
         std::stable_sort(shifted.begin(),shifted.end(),[](auto a,auto b){return a.phase<b.phase;});
         QCOMPARE(analysis->phasePlot->graph(0)->data()->at(0)->key,shifted.front().phase);
         const auto fittedModel=time_series::fit(analysis->result()->input,1/17.3);
+        const double sameTime=effectiveReference+0.375*17.3;
+        const double basePhase=(sameTime-55020.)/17.3;
+        const double shiftedValue=analysis->phasePlot->graph(1)->data()->at(96)->value;
+        QVERIFY(std::abs(shiftedValue-fittedModel.evaluatePhase(basePhase,55020.))<1e-10);
         QCOMPARE(analysis->phasePlot->graph(1)->data()->at(0)->value,fittedModel.evaluatePhase(0,effectiveReference));
+        auto* pngButton=analysis->findChild<QPushButton*>("exportAnalysisPng");
+        QVERIFY(pngButton);
+        const QString chooserSentinel=root.filePath("preserve.txt");
+        QVERIFY(put(chooserSentinel,"original"));
+        for (const auto format : {spectral_container::ExportFormat::Text,spectral_container::ExportFormat::Csv}) {
+            window.dynspecWidget->dataTable->setExportFormat(format, ';');
+            const QString dataSuffix=format==spectral_container::ExportFormat::Csv?"csv":"txt";
+            for (const auto& name : {QString("periodogram"),QString("window"),QString("folded"),QString("plots")}) {
+                bool offered=false;
+                const QString suffix=name=="plots"?"png":dataSuffix;
+                QTimer::singleShot(0,analysis,[&] {
+                    if (auto* chooser=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                        offered=chooser->selectedFiles().value(0).endsWith("_"+name+"."+suffix)
+                             && chooser->nameFilters().join(" ").contains("*."+suffix);
+                        chooser->reject();
+                    }
+                });
+                if (name=="plots") pngButton->click();
+                else if(name=="periodogram") analysis->exportPeriodogram();
+                else if(name=="window") analysis->exportWindow();
+                else analysis->exportFolded();
+                QVERIFY(offered);
+                QVERIFY(QDir(root.path()).entryList({"*_analysis_*."+suffix},QDir::Files).isEmpty());
+                QCOMPARE(contents(chooserSentinel),QByteArray("original"));
+                QCOMPARE(&*analysis->result(),stableResult);
+            }
+        }
         QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
         auto* phaseData=window.dynspecWidget->dataTable;
         phaseData->setExportFormat(spectral_container::ExportFormat::Csv,';');
@@ -2964,6 +5175,14 @@ private slots:
         QFileInfo offsetBase(QString::fromStdString(phaseData->getVelocityAverageFileName(*analysis->source())));
         auto offsetExport=contents(offsetBase.absolutePath()+"/"+offsetBase.completeBaseName()+"_analysis_1_folded.csv");
         QVERIFY(offsetExport.contains(("reference_MJD = "+QString::number(effectiveReference,'g',17)).toUtf8()));
+        QVERIFY(window.statusBar()->currentMessage().endsWith("_analysis_1_folded.csv"));
+        collection->tabs->setCurrentWidget(analysis);
+        QCoreApplication::processEvents();
+        pngButton->click();
+        const auto pngPath=offsetBase.absolutePath()+"/"+offsetBase.completeBaseName()+"_analysis_1_plots.png";
+        QVERIFY(!QImage(pngPath).isNull());
+        QVERIFY(window.statusBar()->currentMessage().endsWith("_analysis_1_plots.png"));
+        QCOMPARE(&*analysis->result(),stableResult);
         const auto phaseScreens=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
         if(!phaseScreens.isEmpty()){
             QDir().mkpath(phaseScreens);collection->tabs->setCurrentWidget(analysis);
@@ -3757,6 +5976,338 @@ private slots:
         QVERIFY(QFileInfo::exists(QString::fromStdString(data->getAverOverVelFileName(1,1))));
     }
 
+    void individualExportCancellation()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("first.fits"));
+        copyFixture(nextFixture,root.filePath("second.fits"));
+        body window;
+        window.show();
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(definition(root.path(),InputType::Files,{"first.fits","second.fits"}));
+        auto* data=window.dynspecWidget->dataTable;
+        QTRY_COMPARE(data->size(),std::size_t(2));
+        auto check=[&](const std::string& path, const std::function<void()>& action) {
+            const QString expected=QString::fromStdString(path);
+            QVERIFY(put(expected,"original export"));
+            bool prefilled=false;
+            QTimer::singleShot(0,&window,[&] {
+                if (auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                    prefilled=dialog->selectedFiles().value(0)==expected;
+                    dialog->reject();
+                }
+            });
+            action();
+            QVERIFY(prefilled);
+            QCOMPARE(contents(expected),QByteArray("original export"));
+        };
+        auto* dynamic=window.dynspecWidget;
+        check(data->getAverOverTimeFileName(1,1),[&] { dynamic->makeSpectrum(); });
+        window.openAOTSection();
+        window.averOverTimeWidget->startingChannelInt->setValue(1);
+        window.averOverTimeWidget->endingChannelInt->setValue(2);
+        check(data->getAverOverTimeFileName(1,2),[&] { window.calculate_aver_over_time(); });
+
+        window.openAOVSection();
+        window.aovMode->setCurrentIndex(0);
+        window.aovLower->setText("-1");
+        window.aovUpper->setText("1");
+        const auto averaged=data->averageVelocityInterval(-1,1);
+        check(data->getVelocityAverageFileName(averaged),[&] { window.calculate_aver_over_velocity(); });
+
+        window.openWDSection();
+        window.exDynspWidget->startEpochSpinBox->setValue(1);
+        window.exDynspWidget->endEpochSpinBox->setValue(2);
+        check(data->getDynSpecFileName(1,2),[&] { window.export_file_for_dynamic_spectrum(); });
+        window.closeWDSection();
+
+        window.lcsExtractorWidget->startingChannelInt->setRange(1,2048);
+        window.lcsExtractorWidget->endingChannelInt->setRange(1,2048);
+        window.lcsExtractorWidget->startingChannelInt->setValue(100);
+        window.lcsExtractorWidget->endingChannelInt->setValue(110);
+        check(data->getExtractedFileName(100,110),[&] { window.performExtraction(); });
+
+        window.ssWidget->addSpectrumToPlot(0,StokesV);
+        window.display_single_spectrum();
+        check(data->getFileNameForAsciiSave(1),[&] { window.exportSpectraFromGraphA->trigger(); });
+        QVERIFY(!QFileInfo::exists(QString::fromStdString(data->getFileNameForAsciiSave(2))));
+
+        window.open_rms_section_slot();
+        auto* rms=window.rms_sec_w;
+        QTRY_VERIFY(rms->displayedIntegration());
+        check(data->getFileNameForExportedRms(),[&] { rms->exportRmsVsTme->click(); });
+        check(data->getFileNameForExportedTsys(),[&] { rms->exportTsysVsTme->click(); });
+        check(data->getIntegrationFileName(rms->displayedIntegration()->selection),[&] { rms->exportTintVsTme->click(); });
+        window.openIntegrateSection();
+        window.integrationExportMode->setCurrentIndex(0);
+        check(data->getIntegrationFileName(spectral_container::IntegrationSelection::full()),[&] { window.intWidget->make->click(); });
+
+        auto* curves=window.lightCurveWidget;
+        curves->addCurve(data->averageVelocityInterval(-2,2),StokesI,false);
+        const auto curvePath=data->getVelocityAverageFileName(data->averageVelocityInterval(-2,2));
+        check(curvePath,[&] { curves->exportCurves(); });
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        curves->exportCurves();
+        QVERIFY(contents(QString::fromStdString(curvePath))!="original export");
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 1"));
+        curves->addCurve(data->averageVelocityInterval(-2,2),StokesV,false);
+        QTimer::singleShot(0,&window,[&] {
+            auto* confirmation=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (confirmation) confirmation->button(QMessageBox::Yes)->click();
+        });
+        curves->exportCurves();
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 2"));
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",false);
+        bool directory=false;
+        QTimer::singleShot(0,&window,[&] {
+            if (auto* choice=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                directory=choice->fileMode()==QFileDialog::Directory;
+                choice->reject();
+            }
+        });
+        const auto before=contents(QString::fromStdString(curvePath));
+        curves->exportCurves();
+        QVERIFY(directory);
+        QCOMPARE(contents(QString::fromStdString(curvePath)),before);
+    }
+
+    void groupedExportDestinations()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("first.fits"));
+        copyFixture(nextFixture,root.filePath("second.fits"));
+        QVERIFY(QDir(root.path()).mkdir("selected"));
+        body window;
+        window.show();
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(definition(root.path(),InputType::Files,{"first.fits","second.fits"}));
+        auto* data=window.dynspecWidget->dataTable;
+        QTRY_COMPARE(data->size(),std::size_t(2));
+        auto* range=window.SpectralIndexWidget;
+        range->startingChannelInt->setRange(1,2);
+        range->endingChannelInt->setRange(1,2);
+        range->startingChannelInt->setValue(1);
+        range->endingChannelInt->setValue(2);
+        const auto relativeError=range->relativeErrorBox->value();
+        const QString sentinel=root.filePath("selected/VI.txt");
+        QVERIFY(put(sentinel,"sentinel"));
+        const auto automaticVI=QString::fromStdString(data->getVIFileName(1,2));
+        bool seen=false;
+        QTimer::singleShot(0,&window,[&] {
+            auto* dialog=window.findChild<QDialog*>("groupedExportDestinations");
+            if (!dialog) return;
+            seen=dialog->findChild<QLineEdit*>("exportFilename0")->text()==QFileInfo(automaticVI).fileName();
+            dialog->reject();
+        });
+        window.calculate_spectral_index();
+        QVERIFY(seen);
+        QCOMPARE(contents(sentinel),QByteArray("sentinel"));
+        QVERIFY(!QFileInfo::exists(automaticVI));
+
+        auto select=[&](const QString& directory, const QStringList& names) {
+            QTimer::singleShot(0,&window,[&,directory,names] {
+                auto* dialog=window.findChild<QDialog*>("groupedExportDestinations");
+                if (!dialog) return;
+                dialog->findChild<QLineEdit*>("outputDirectory")->setText(directory);
+                for (int i=0;i<names.size();++i)
+                    dialog->findChild<QLineEdit*>(QStringLiteral("exportFilename%1").arg(i))->setText(names[i]);
+                dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+            });
+        };
+        bool gotError=false,gotOverwrite=false;
+        QTimer response;
+        connect(&response,&QTimer::timeout,&window,[&] {
+            auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!box) return;
+            if (box->windowTitle()=="Invalid destinations") {
+                gotError=true;
+                box->accept();
+                auto* dialog=window.findChild<QDialog*>("groupedExportDestinations");
+                QTimer::singleShot(0,dialog,&QDialog::reject);
+            } else if (box->windowTitle()=="Overwrite exports?") {
+                gotOverwrite=true;
+                box->button(QMessageBox::Cancel)->click();
+            }
+        });
+        response.start(5);
+        for (const auto& names : {QStringList{"VI.txt","VI.txt","chi.txt"},
+                                 QStringList{"VI.txt","FI.csv","chi.txt"},
+                                 QStringList{"VI.txt","../FI.txt","chi.txt"}}) {
+            gotError=false;
+            select(root.filePath("selected"),names);
+            window.calculate_spectral_index();
+            QVERIFY(gotError);
+            QCOMPARE(contents(sentinel),QByteArray("sentinel"));
+        }
+        gotError=false;
+        select(root.filePath("unknown"),{"VI.txt","FI.txt","chi.txt"});
+        window.calculate_spectral_index();
+        QVERIFY(gotError);
+        select(root.filePath("selected"),{"VI.txt","FI.txt","chi.txt"});
+        window.calculate_spectral_index();
+        QVERIFY(gotOverwrite);
+        response.stop();
+        QCOMPARE(contents(sentinel),QByteArray("sentinel"));
+        QVERIFY(!QFileInfo::exists(root.filePath("selected/FI.txt")));
+
+        QTimer allow;
+        connect(&allow,&QTimer::timeout,&window, [] {
+            if (auto* message=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                if (auto* yes=message->button(QMessageBox::Yes)) yes->click();
+        });
+        allow.start(5);
+        select(root.filePath("selected"),{"VI.txt","FI.txt","chi.txt"});
+        window.calculate_spectral_index();
+        allow.stop();
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 3"));
+        QVERIFY(!QFileInfo::exists(automaticVI));
+        data->spectralIndex4Pol(1,2,relativeError);
+        QCOMPARE(contents(sentinel),contents(automaticVI));
+        QCOMPARE(contents(root.filePath("selected/FI.txt")),contents(QString::fromStdString(data->getFIFileName(1,2))));
+        QCOMPARE(contents(root.filePath("selected/chi.txt")),contents(QString::fromStdString(data->getChi2RedFileName(1,2))));
+
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        QVERIFY(put(automaticVI,"older export"));
+        window.calculate_spectral_index();
+        QCOMPARE(contents(automaticVI),contents(sentinel));
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 3"));
+
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",false);
+        window.open_rms_section_slot();
+        auto* rms=window.rms_sec_w;
+        QTRY_VERIFY(rms->displayedIntegration());
+        const auto selection=rms->displayedIntegration()->selection;
+        QVERIFY(put(root.filePath("selected/RMS.txt"),"diagnostic sentinel"));
+        QTimer::singleShot(0,&window,[&] {
+            if (auto* dialog=window.findChild<QDialog*>("groupedExportDestinations")) dialog->reject();
+        });
+        rms->exportAllVSTme->click();
+        QCOMPARE(contents(root.filePath("selected/RMS.txt")),QByteArray("diagnostic sentinel"));
+        QVERIFY(!QFileInfo::exists(QString::fromStdString(data->getFileNameForExportedRms())));
+        allow.start(5);
+        select(root.filePath("selected"),{"RMS.txt","Tsys.txt","integral.txt"});
+        rms->exportAllVSTme->click();
+        allow.stop();
+        QVERIFY(window.statusBar()->currentMessage().contains("Saved 3"));
+        data->exportRmsData();
+        data->exportTsysData();
+        data->exportIntegration(*rms->displayedIntegration(),data->includesIsoTime());
+        QCOMPARE(contents(root.filePath("selected/RMS.txt")),contents(QString::fromStdString(data->getFileNameForExportedRms())));
+        QCOMPARE(contents(root.filePath("selected/Tsys.txt")),contents(QString::fromStdString(data->getFileNameForExportedTsys())));
+        QCOMPARE(contents(root.filePath("selected/integral.txt")),contents(QString::fromStdString(data->getIntegrationFileName(selection))));
+
+        bool failed=false;
+        QTimer failure;
+        connect(&failure,&QTimer::timeout,&window,[&] {
+            if (auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                failed=box->windowTitle()=="Export failed" && box->text().contains("1 of 3")
+                     && box->detailedText().contains("done.txt");
+                box->accept();
+            }
+        });
+        failure.start(5);
+        const auto done=root.filePath("done.txt"),missing=root.filePath("absent/fail.txt"),untouched=root.filePath("untouched.txt");
+        QVERIFY(put(untouched,"untouched"));
+        window.statusBar()->clearMessage();
+        QVERIFY(!writeGroupedExports(&window,{done.toStdString(),missing.toStdString(),untouched.toStdString()},
+            [&](std::size_t, const std::string& path) {
+                if (!put(QString::fromStdString(path),"new")) throw std::runtime_error("File write failed");
+            }));
+        failure.stop();
+        QVERIFY(failed);
+        QCOMPARE(contents(done),QByteArray("new"));
+        QCOMPARE(contents(untouched),QByteArray("untouched"));
+        QVERIFY(window.statusBar()->currentMessage().isEmpty());
+        window.statusBar()->showMessage("Amplitude unit warning");
+        showExportComplete(&window,{done.toStdString()});
+        showExportComplete(&window,{sentinel.toStdString()});
+        auto* feedback=window.statusBar()->findChild<QTimer*>("exportFeedback");
+        QVERIFY(feedback);
+        QVERIFY(QMetaObject::invokeMethod(feedback,"timeout"));
+        QCOMPARE(window.statusBar()->currentMessage(),QString("Amplitude unit warning"));
+    }
+
+    void nativeStrokeWidths()
+    {
+        using namespace rt4plot;
+        auto sampleRow=[](bool descending) {
+            Observation record;
+            record.mjd=descending?60001.:60000.;
+            std::vector<double> axis(4096), channels(4096), samples(4096);
+            for (std::size_t i=0;i<axis.size();++i) {
+                const double position=double(i)/4095.;
+                axis[i]=descending?2.-4.*position:-2.+4.*position;
+                channels[i]=double(i+1);
+                samples[i]=descending?-.5:std::abs(axis[i])<.15?NAN:.25;
+            }
+            record.channels=std::move(channels);
+            record.velocityKmPerSecond=std::move(axis);
+            for (auto& row:record.flux) row=samples;
+            record.rms.fill(.1);
+            return record;
+        };
+        spectral_container dataset({sampleRow(false),sampleRow(true)});
+        DatasetView view;
+        view.publish(dataset);
+        ResourceManager resources;
+        const bool gpu=qEnvironmentVariable("RT4SVPP_G2_NATIVE_BACKEND")=="auto";
+        Chart chart(nullptr,&resources,nullptr,gpu?BackendChoice::Auto:BackendChoice::Software);
+        chart.resize(720,440);
+        chart.xAxis->setRange(-1,1);
+        chart.yAxis->setRange(-1,1);
+        chart.setBackground(Qt::black);
+        auto* solid=chart.addGraph();
+        solid->setNative(view,0,StokesI);
+        auto* dashed=chart.addGraph();
+        dashed->setNative(view,1,StokesV);
+        dashed->setPen(QPen(Qt::cyan,2.5,Qt::DashDotLine));
+        dashed->setName("Descending · V");
+        const auto captures=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+        chart.show();
+        for (double width:{1.,1.5,2.5}) {
+            solid->setPen(QPen(Qt::red,width));
+            solid->setName("Ascending · I");
+            solid->setSelection({1024});
+            const auto prior=chart.host()->lastFrame().frame;
+            chart.replot();
+            QTRY_VERIFY(chart.host()->lastFrame().frame!=prior && chart.host()->lastFrame().complete);
+            if (gpu) QVERIFY2(chart.host()->lastFrame().gpu,qPrintable(chart.host()->lastFrame().reason));
+            QCOMPARE(chart.scene().traces.size(),std::size_t(2));
+            QCOMPARE(chart.scene().traces.front().width,width);
+            QCOMPARE(chart.scene().markers.size(),std::size_t(1));
+            const auto image=chart.host()->capture();
+            const auto viewport=chart.host()->viewport();
+            const auto on=viewport.pixel(chart.scene().camera,{-.55,.25})*viewport.dpr;
+            const auto gap=viewport.pixel(chart.scene().camera,{0.,.25})*viewport.dpr;
+            bool lineDrawn=false;
+            for (int dy=-3;dy<=3;++dy) {
+                QColor line=image.pixelColor(qRound(on.x()),qRound(on.y())+dy);
+                lineDrawn|=line.red()>100 && line.green()<80;
+                const QColor missing=image.pixelColor(qRound(gap.x()),qRound(gap.y())+dy);
+                QVERIFY(missing.red()<=100 || missing.green()>=80);
+            }
+            QVERIFY(lineDrawn);
+            const auto resumed=resources.counters().sampleBytes;
+            const auto frame=chart.host()->lastFrame().frame;
+            chart.host()->requestFrame();
+            QTRY_VERIFY(chart.host()->lastFrame().frame!=frame && chart.host()->lastFrame().complete);
+            QCOMPARE(resources.counters().sampleBytes,resumed);
+            if (!captures.isEmpty()) {
+                QDir().mkpath(captures);
+                QVERIFY(image.save(QDir(captures).filePath(QString("native-stroke-%1.png").arg(width))));
+                QVERIFY(chart.renderImage(chart.size(),2.).save(QDir(captures).filePath(QString("native-stroke-%1-export.png").arg(width))));
+            }
+        }
+        chart.host()->forceSoftware("test GPU fallback");
+        QTRY_VERIFY(chart.host()->lastFrame().complete);
+        QVERIFY(!chart.host()->lastFrame().gpu);
+        QCOMPARE(chart.xAxis->range(),Range(-1,1));
+        QCOMPARE(chart.yAxis->range(),Range(-1,1));
+        QCOMPARE(solid->selection().index,1024);
+        QCOMPARE(view.sample(0,1024,StokesI,false),.25);
+        QVERIFY(std::isnan(view.sample(0,2048,StokesI,false)));
+    }
+
     void initialSpectrumGeometry_data()
     {
         QTest::addColumn<QSize>("windowSize");
@@ -3856,6 +6407,504 @@ private slots:
         checkViewport(map);
     }
 
+    void singleSpectrumWorkspace()
+    {
+        auto record=[](std::vector<double> velocity, double mjd, const char* file, const char* unit, double offset) {
+            Observation obs;
+            obs.mjd=mjd;
+            obs.isoTime=mjd==60000.25?"2023-02-25T06:00:00":"2023-02-26T06:00:00";
+            obs.filename=file;
+            obs.source="test source";
+            obs.absolutePath=std::string("/fixture/")+std::to_string(int(offset))+"/"+file;
+            obs.intensityUnit=unit;
+            const auto count=velocity.size();
+            obs.velocityKmPerSecond=std::move(velocity);
+            std::vector<double> channels(count);
+            for (std::size_t j=0;j<count;++j) channels[j]=j+1;
+            obs.channels=std::move(channels);
+            for (std::size_t p=0;p<polarizationCount;++p) {
+                std::vector<double> samples(count);
+                for (std::size_t j=0;j<count;++j) samples[j]=offset+p*10+j*.123456789012345;
+                if (offset==1. && p==StokesI) samples[1]=NAN;
+                obs.flux[p]=std::move(samples);
+            }
+            obs.rms.fill(.1);
+            return obs;
+        };
+        spectral_container data({record({0,2,4,6,8},60000.25,"duplicate.fits","K",1),
+                                 record({9,7,5,3,1},60000.25,"duplicate.fits","Jy",2),
+                                 record({20,21,24,28,30},60001.25,"disjoint.fits","",3),
+                                 record({-2,-.5,1.5,4,9,13},60001.25,"ragged.fits","K",4)});
+        rt4plot::DatasetView native;
+        native.publish(data);
+        single_spec_widget view(&data,native);
+        view.resize(1050,600);
+        view.show();
+        auto* traces=view.findChild<QTableView*>("singleSpectrumTraces");
+        auto* remove=view.findChild<QPushButton*>("singleSpectrumRemoveSelected");
+        auto* clear=view.findChild<QPushButton*>("singleSpectrumClear");
+        auto* compare=view.findChild<QTableView*>("singleSpectrumComparison");
+        auto* reference=view.findChild<QLineEdit*>("singleSpectrumReference");
+        auto* tabs=view.findChild<QTabWidget*>("singleSpectrumTabs");
+        auto* plot=view.SingleSpectrumWidget;
+        QVERIFY(traces&&remove&&clear&&compare&&reference&&tabs);
+        auto* tm=traces->model();
+        auto* cm=compare->model();
+        QCOMPARE(view.findChildren<QTableView*>().size(),2);
+        QCOMPARE(tabs->count(),2);
+        QCOMPARE(tm->rowCount(),0);
+        for (int p=0;p<4;++p) {
+            view.addSpectrumToPlot(0,Polarization(p));
+            view.addSpectrumToPlot(1,Polarization(p));
+            QCOMPARE(plot->graphCount(),2*(p+1));
+            QCOMPARE(tm->rowCount(),2*(p+1));
+        }
+        QCOMPARE(plot->graph(0)->native()->trace.epoch,std::size_t(0));
+        QCOMPARE(plot->graph(1)->native()->trace.epoch,std::size_t(1));
+        QCOMPARE(plot->graph(4)->native()->trace.pol,Lhc);
+        QCOMPARE(plot->graph(6)->native()->trace.pol,Rhc);
+        QVERIFY(tm->index(0,0).data(Qt::ToolTipRole).toString().contains("/fixture/1/duplicate.fits"));
+        QVERIFY(tm->index(1,0).data(Qt::ToolTipRole).toString().contains("/fixture/2/duplicate.fits"));
+        QVERIFY(plot->yAxis->label().contains("mixed units"));
+        view.addSpectrumToPlot(1,Rhc);
+        QCOMPARE(tm->rowCount(),8);
+        const auto key=tm->index(0,0).data(Qt::UserRole+2).toULongLong();
+        QVERIFY(key>0);
+        tm->setData(tm->index(0,0),Qt::Unchecked,Qt::CheckStateRole);
+        QCOMPARE(cm->rowCount(),7);
+        view.addSpectrumToPlot(0,StokesI);
+        QCOMPARE(plot->graphCount(),8);
+        QCOMPARE(cm->rowCount(),8);
+        QCOMPARE(tm->index(0,0).data(Qt::CheckStateRole).toInt(),int(Qt::Checked));
+        QCOMPARE(plot->graph(0)->pen().widthF(),2.5);
+        QCOMPARE(plot->graph(1)->pen().widthF(),1.5);
+        view.addSpectrumToPlot(2,StokesI);
+        view.addSpectrumToPlot(3,StokesV);
+        QCOMPARE(cm->rowCount(),10);
+        QCOMPARE(data.observation(0).mjd,data.observation(1).mjd);
+
+        // Independent exhaustive nearest-center oracle. Coverage is determined
+        // from the two outer half widths, and midpoint ties prefer higher v.
+        auto oracle=[](const Observation& obs,double v) {
+            const auto& axis=obs.velocityKmPerSecond;
+            const bool asc=axis.front()<axis.back();
+            const auto n=axis.size();
+            const auto lo=asc?0:n-1, hi=asc?n-1:0;
+            const auto next=asc?1:n-2, previous=asc?n-2:1;
+            if (v<axis[lo]-(axis[next]-axis[lo])/2 || v>axis[hi]+(axis[hi]-axis[previous])/2) return -1;
+            std::size_t best=0;
+            for (std::size_t i=1;i<n;++i) {
+                const auto a=std::abs(v-axis[i]), b=std::abs(v-axis[best]);
+                if (a<b || (a==b && axis[i]>axis[best])) best=i;
+            }
+            return int(best);
+        };
+        for (double v : {-1., -.75, 0., 1., 1.25, 2., 4., 7., 9., 10., 19.5, 22.5, 31., 50.}) {
+            reference->setText(QString::number(v));
+            QVERIFY(QMetaObject::invokeMethod(reference,"editingFinished"));
+            for (int row=0;row<cm->rowCount();++row) {
+                const auto index=cm->index(row,0);
+                const auto& obs=data.observation(index.data(Qt::UserRole).toInt());
+                const auto p=index.data(Qt::UserRole+1).toUInt();
+                const int channel=oracle(obs,v);
+                const auto amplitude=cm->index(row,3).data().toString();
+                if (channel<0) {
+                    QVERIFY(amplitude.contains("Uncovered"));
+                    QCOMPARE(cm->index(row,1).data().toString(),QStringLiteral("—"));
+                } else {
+                    QCOMPARE(cm->index(row,2).data().toInt(),channel+1);
+                    QCOMPARE(cm->index(row,1).data().toDouble(),obs.velocityKmPerSecond[channel]);
+                    const auto value=obs.flux[p][channel];
+                    if (std::isfinite(value))
+                        QVERIFY(index.data(Qt::ToolTipRole).toString().contains(QString::number(value,'g',17)));
+                    else
+                        QVERIFY(amplitude.contains("Missing"));
+                }
+                QCOMPARE(cm->index(row,4).data().toString(),QString::fromStdString(obs.displayUnit(p)));
+            }
+        }
+        view.setDefaultRangeSlot();
+        QCoreApplication::processEvents();
+        const auto target=QPoint(qRound(plot->xAxis->coordToPixel(1.)),plot->axisRect()->rect().center().y());
+        QTest::mouseClick(plot->host()->canvas(),Qt::LeftButton,Qt::NoModifier,target);
+        QTRY_VERIFY(std::abs(reference->text().toDouble()-1.)<.2);
+        const auto camera=plot->xAxis->range();
+        tabs->setCurrentWidget(traces->parentWidget());
+        const auto color=plot->graph(2)->pen().color();
+        traces->selectionModel()->select(QItemSelection(tm->index(0,0),tm->index(1,2)),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+        remove->click();
+        QCOMPARE(plot->graphCount(),8);
+        QCOMPARE(plot->graph(0)->pen().color(),color);
+        QCOMPARE(plot->xAxis->range(),camera);
+        view.pop();
+        QCOMPARE(plot->graphCount(),7);
+        clear->click();
+        QCOMPARE(plot->graphCount(),0);
+        QCOMPARE(cm->rowCount(),0);
+        QCOMPARE(tm->rowCount(),0);
+        view.reset();
+        QCOMPARE(reference->text(),QString{});
+        QCOMPARE(tm->rowCount(),0);
+    }
+
+    void singleSpectrumCollectedOnlyAtScale()
+    {
+        auto data=gpu_test::synthetic(65000,64,false,726141,2,true);
+        rt4plot::DatasetView native;
+        native.publish(data);
+        single_spec_widget view(&data,native);
+        view.resize(1050,600);
+        auto* traces=view.findChild<QTableView*>("singleSpectrumTraces");
+        auto* compare=view.findChild<QTableView*>("singleSpectrumComparison");
+        QVERIFY(traces && compare);
+        QCOMPARE(view.findChildren<QTableView*>().size(),2);
+        QCOMPARE(traces->model()->rowCount(),0);
+        view.show();
+        QCOMPARE(traces->model()->rowCount(),0);
+        view.hide();
+
+        view.addSpectrumToPlot(64999,Lhc);
+        view.addSpectrumToPlot(64999,Rhc);
+        QCOMPARE(traces->model()->rowCount(),2);
+        QSignalSpy insertions(traces->model(),&QAbstractItemModel::rowsInserted);
+        QSignalSpy resets(traces->model(),&QAbstractItemModel::modelReset);
+        for(int i=0;i<2;++i){
+            view.show();
+            QCoreApplication::processEvents();
+            QCOMPARE(data.size(),std::size_t(65000));
+            QCOMPARE(traces->model()->rowCount(),2);
+            QCOMPARE(compare->model()->rowCount(),2);
+            QCOMPARE(view.SingleSpectrumWidget->graphCount(),2);
+            QCOMPARE(traces->model()->index(0,0).data(Qt::UserRole).toInt(),64999);
+            QCOMPARE(traces->model()->index(1,0).data(Qt::UserRole+1).toUInt(),uint(Rhc));
+            view.hide();
+        }
+        QCOMPARE(insertions.count(),0);
+        QCOMPARE(resets.count(),0);
+    }
+
+    void singleSpectrumExportParity()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QDir directory(root.path());
+        QVERIFY(directory.mkdir("a")&&directory.mkdir("b")&&directory.mkdir("exports"));
+        auto make=[&](QString subdir, int count) {
+            Observation obs;
+            obs.absolutePath=root.filePath(subdir+"/same.fits").toStdString();
+            obs.filename="same.fits";
+            obs.mjd=60000.5;
+            obs.isoTime="2023-02-25T12:00:00";
+            obs.intensityUnit=subdir=="a"?"K":"Jy";
+            std::vector<double> velocity(count),channels(count),samples(count);
+            for(int i=0;i<count;++i) {
+                channels[i]=i+1;
+                velocity[i]=subdir=="a"?i*.2:-i*.3+1;
+                samples[i]=.01*(2+i);
+            }
+            obs.velocityKmPerSecond=std::move(velocity);
+            obs.channels=std::move(channels);
+            for (auto& row:obs.flux) row=samples;
+            obs.rms.fill(.05);
+            return obs;
+        };
+        spectral_container data({make("a",80),make("b",106)});
+        data.setExportFormat(spectral_container::ExportFormat::Csv,';');
+        rt4plot::DatasetView native;
+        native.publish(data);
+        single_spec_widget view(&data,native);
+        view.resize(1000,620);
+        view.show();
+        const auto expectedA=root.filePath("reference-a.csv");
+        const auto expectedB=root.filePath("reference-b.csv");
+        data.saveSpectrum(1,expectedA.toStdString());
+        data.saveSpectrum(2,expectedB.toStdString());
+        QVERIFY(contents(expectedA).contains("LHC")&&contents(expectedA).contains("RHC"));
+        view.addSpectrumToPlot(0,StokesI);
+        view.addSpectrumToPlot(0,Rhc);
+        auto* list=view.findChild<QTableView*>("singleSpectrumTraces");
+        auto* model=list->model();
+        model->setData(model->index(0,0),Qt::Unchecked,Qt::CheckStateRole);
+        model->setData(model->index(1,0),Qt::Unchecked,Qt::CheckStateRole);
+        const auto one=root.filePath("exports/one.csv");
+        QTimer::singleShot(0,&view,[&]{
+            if (auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                dialog->selectFile(one);
+                QMetaObject::invokeMethod(dialog,"accept");
+            }
+        });
+        view.savePlotsOnSingleSpectrumSlot();
+        QCOMPARE(contents(one),contents(expectedA));
+
+        view.addSpectrumToPlot(1,Lhc);
+        list->selectAll();
+        QCOMPARE(list->selectionModel()->selectedRows().size(),3);
+        bool seen=false;
+        QTimer::singleShot(0,&view,[&]{
+            if (auto* dialog=view.findChild<QDialog*>("spectrumExportDestination")) {seen=true;dialog->reject();}
+        });
+        view.savePlotsOnSingleSpectrumSlot();
+        QVERIFY(seen);
+        const auto first=root.filePath("exports/same_ascii.csv");
+        const auto second=root.filePath("exports/same_ascii_2.csv");
+        QVERIFY(!QFileInfo::exists(first));
+        QVERIFY(put(first,"existing"));
+        auto chooseBatch=[&]{
+            QTimer::singleShot(0,&view,[&]{
+                auto* dialog=view.findChild<QDialog*>("spectrumExportDestination");
+                if (!dialog) return;
+                dialog->findChild<QLineEdit*>("outputDirectory")->setText(root.filePath("exports"));
+                dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+            });
+        };
+        auto answer=QMessageBox::No;
+        QTimer overwrite;
+        connect(&overwrite,&QTimer::timeout,&view,[&]{
+            if(auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                if(auto* button=box->button(answer))button->click();
+        });
+        overwrite.start(5);
+        chooseBatch();
+        view.savePlotsOnSingleSpectrumSlot();
+        QCOMPARE(contents(first),QByteArray("existing"));
+        QVERIFY(!QFileInfo::exists(second));
+        answer=QMessageBox::Yes;
+        chooseBatch();
+        view.savePlotsOnSingleSpectrumSlot();
+        overwrite.stop();
+        QCOMPARE(contents(first),contents(expectedA));
+        QCOMPARE(contents(second),contents(expectedB));
+
+        QSettings settings("NCU","RT4SV++");
+        settings.setValue("Export/automaticDestination",true);
+        const auto restore=qScopeGuard([&]{settings.setValue("Export/automaticDestination",false);});
+        QTimer::singleShot(0,&view,[&]{
+            if(auto* message=qobject_cast<QDialog*>(QApplication::activeModalWidget()))message->accept();
+        });
+        view.savePlotsOnSingleSpectrumSlot();
+        QCOMPARE(contents(QString::fromStdString(data.getFileNameForAsciiSave(1))),contents(expectedA));
+        QCOMPARE(contents(QString::fromStdString(data.getFileNameForAsciiSave(2))),contents(expectedB));
+    }
+
+    void observationMetadataPanel()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture, root.filePath("historical.fits"));
+        copyFixture(nextFixture, root.filePath("metadata.fits"));
+        copyFixture(lateFixture, root.filePath("invalid.fits"));
+        auto edit = [&](const char* name, bool invalid) {
+            fitsfile* file = nullptr;
+            int status = 0;
+            const auto path = QFile::encodeName(root.filePath(name));
+            fits_open_diskfile(&file, path.constData(), READWRITE, &status);
+            fits_movabs_hdu(file, 2, nullptr, &status);
+            if (invalid) {
+                fits_update_key_null(file, "DATE-OBS", nullptr, &status);
+            } else {
+                double azimuth = 0., coefficient = 1.234567890123456;
+                LONGLONG hardware = 9007199254740993LL;
+                fits_update_key(file, TDOUBLE, "AZ", &azimuth, nullptr, &status);
+                fits_update_key(file, TDOUBLE, "CALCOEF1", &coefficient, nullptr, &status);
+                fits_update_key(file, TLONGLONG, "BBCID1", &hardware, nullptr, &status);
+                fits_update_key_null(file, "CALCOEF2", nullptr, &status);
+                fits_update_key_null(file, "TSYS2", nullptr, &status);
+                fits_update_key_null(file, "DOPP_VOB", nullptr, &status);
+            }
+            int closeStatus = 0;
+            if (file) fits_close_file(file, &closeStatus);
+            QCOMPARE(status, 0);
+            QCOMPARE(closeStatus, 0);
+        };
+        edit("metadata.fits", false);
+        edit("invalid.fits", true);
+
+        body window;
+        window.resize(1024, 600);
+        window.show();
+        auto* welcome = window.findChild<WelcomeWidget*>();
+        auto* map = window.dynspecWidget;
+        auto* panel = map->cv;
+        auto* table = panel->findChild<QTableWidget*>("observationTable");
+        QVERIFY(table);
+        auto load = [&](std::vector<std::string> files) {
+            emit welcome->sessionRequested(definition(root.path(), InputType::Files, std::move(files)));
+        };
+        load({"historical.fits", "metadata.fits"});
+        QCOMPARE(map->dataTable->size(), std::size_t(2));
+        QCOMPARE(table->rowCount(), 0); // Closed properties defer formatting.
+        map->setMapPressed(1, 1000);
+        panel->show();
+        panel->activateWindow();
+        table->setFocus();
+        QTRY_VERIFY(panel->isVisible());
+        const auto row = [&](const QString& name) {
+            for (int i = 0; i < table->rowCount(); ++i)
+                if (table->item(i, 0)->text() == name) return i;
+            return -1;
+        };
+        const auto value = [&](const QString& name) -> QString {
+            const int index = row(name);
+            return index < 0 || !table->item(index, 1) ? QString() : table->item(index, 1)->text();
+        };
+        QCOMPARE(value("Filename"), QString("metadata.fits"));
+        QCOMPARE(value("Absolute path"), root.filePath("metadata.fits"));
+        QCOMPARE(value("Azimuth"), QString::fromUtf8("0 °"));
+        QCOMPARE(value("Observer Doppler term"), QString("Unavailable (undefined)"));
+        QCOMPARE(value("RHC Tsys"), QString("Unavailable (undefined)"));
+        QCOMPARE(value("System temperature"), QString("Unavailable (missing)"));
+        QCOMPARE(value("LHC BBC hardware ID"), QString("9007199254740993"));
+        QVERIFY(row("Polarization and calibration") >= 0);
+        QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+        const int coefficientRow = row("LHC calibration factor");
+        QVERIFY(coefficientRow >= 0);
+        auto* coefficient = table->item(coefficientRow, 1);
+        QVERIFY(coefficient->toolTip().contains("CALCOEF1"));
+        QVERIFY(coefficient->toolTip().contains("HDU 1"));
+        const auto exact = coefficient->data(Qt::UserRole).toString();
+        QVERIFY(exact.size() > coefficient->text().size());
+        table->setCurrentCell(coefficientRow, 1);
+        QTest::keySequence(table, QKeySequence(QKeySequence::Copy));
+        QTRY_COMPARE(QApplication::clipboard()->text(), exact);
+        table->setRangeSelected(QTableWidgetSelectionRange(coefficientRow, 0, coefficientRow, 1), true);
+        QTimer::singleShot(0, table, [] {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                menu->setActiveAction(menu->actions().front());
+                QTest::keyClick(menu, Qt::Key_Return);
+            }
+        });
+        emit table->customContextMenuRequested(table->visualItemRect(coefficient).center());
+        QCOMPARE(QApplication::clipboard()->text(), "LHC calibration factor\t" + exact);
+
+        const auto screenshots = qEnvironmentVariable("RT4SVPP_E3_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            const QSize desktop[] = {{1024,600},{1440,900},{2560,840}};
+            const QSize popup[] = {{550,444},{650,492},{760,620}};
+            const QString names[] = {"compact", "standard", "ultrawide"};
+            for (bool dark : {true, false}) {
+                window.set_dark_mode(dark);
+                for (int layout = 0; layout < 3; ++layout) {
+                    window.resize(desktop[layout]);
+                    panel->resize(popup[layout]);
+                    table->clearSelection();
+                    table->scrollToTop();
+                    QCoreApplication::processEvents();
+                    const auto name = names[layout] + (dark ? "-dark" : "-light");
+                    const auto frame = panel->grab();
+                    QCOMPARE(frame.devicePixelRatio(), panel->devicePixelRatioF());
+                    QVERIFY(frame.save(QDir(screenshots).filePath(name + "-overview.png")));
+                    table->scrollToItem(table->item(row("Polarization and calibration"), 0),
+                                        QAbstractItemView::PositionAtTop);
+                    QCoreApplication::processEvents();
+                    QVERIFY(panel->grab().save(QDir(screenshots).filePath(name + "-polarization.png")));
+                }
+            }
+        }
+
+        map->setMapPressed(0, 1000);
+        QCOMPARE(value("Filename"), QString("historical.fits"));
+        QCOMPARE(value("LHC BBC hardware ID"), QString());
+        map->setMapPressed(1, 1000);
+        QCOMPARE(value("Filename"), QString("metadata.fits"));
+        const auto generation = map->nativeView().generation();
+        {
+            AcknowledgeMessages errors;
+            load({"invalid.fits"});
+            QVERIFY(errors.lastError.contains("DATE-OBS"));
+        }
+        QCOMPARE(map->nativeView().generation(), generation);
+        QCOMPARE(value("Filename"), QString("metadata.fits"));
+        window.open_rms_section_slot();
+        auto* rms = window.rms_sec_w;
+        rms->fillWithData();
+        auto* temperatures = rms->tsysVsTime->graph(0)->data();
+        QCOMPARE(temperatures->size(), 2);
+        QCOMPARE(temperatures->at(1).key, map->dataTable->observation(1).mjd);
+        QVERIFY(std::isfinite(temperatures->at(0).value));
+        QVERIFY(std::isnan(temperatures->at(1).value));
+    }
+
+    void singleSpectrumContextAndScreenshots()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        copyFixture(earlyFixture,root.filePath("early.fits"));
+        copyFixture(nextFixture,root.filePath("next.fits"));
+        copyFixture(lateFixture,root.filePath("late.fits"));
+        body window;
+        window.resize(1440,900);
+        window.show();
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(
+            definition(root.path(),InputType::Files,{"early.fits","next.fits","late.fits"}));
+        auto* map=window.dynspecWidget;
+        auto* host=map->heatMapPlot->host();
+        QTRY_VERIFY(map->isVisible() && host->lastFrame().usable);
+        auto* single=window.ssWidget;
+        auto* plot=single->SingleSpectrumWidget;
+        map->setMapPressed(0,1000);
+        map->choosePolLHC();
+        auto openContext=[&]{
+            QCoreApplication::processEvents();
+            QTimer::singleShot(0,&window,[]{
+                if (auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    menu->setActiveAction(menu->actions().front());
+                    QTest::keyClick(menu,Qt::Key_Return);
+                }
+            });
+            auto* chart=map->heatMapPlot;
+            const auto click=chart->axisRect()->rect().center();
+            QContextMenuEvent event(QContextMenuEvent::Mouse,click,chart->mapToGlobal(click));
+            QCoreApplication::sendEvent(chart,&event);
+        };
+        openContext();
+        QCOMPARE(plot->graphCount(),1);
+        QCOMPARE(plot->graph(0)->native()->trace.epoch,std::size_t(0));
+        QCOMPARE(plot->graph(0)->native()->trace.pol,Lhc);
+        QVERIFY(map->isVisible());
+        window.display_single_spectrum();
+        plot->xAxis->setRange(-20.,15.);
+        const auto camera=plot->xAxis->range();
+        window.display_dynamic_spectrum();
+        map->choosePolRHC();
+        map->setMapPressed(2,1000);
+        openContext();
+        QCOMPARE(plot->graphCount(),2);
+        QCOMPARE(plot->graph(0)->native()->trace.pol,Lhc);
+        QCOMPARE(plot->graph(1)->native()->trace.epoch,std::size_t(2));
+        QCOMPARE(plot->graph(1)->native()->trace.pol,Rhc);
+        window.display_single_spectrum();
+        QCOMPARE(plot->xAxis->range(),camera);
+        auto* reference=single->findChild<QLineEdit*>("singleSpectrumReference");
+        reference->setText("-5");
+        QVERIFY(QMetaObject::invokeMethod(reference,"editingFinished"));
+        QTRY_VERIFY(plot->host()->lastFrame().usable && plot->host()->lastFrame().complete);
+        if (qEnvironmentVariable("RT4SVPP_G2_NATIVE_BACKEND")=="auto")
+            QVERIFY2(plot->host()->lastFrame().gpu,qPrintable(plot->host()->lastFrame().reason));
+
+        const auto images=qEnvironmentVariable("RT4SVPP_E2_SCREENSHOTS");
+        if (images.isEmpty()) return;
+        QVERIFY(QDir().mkpath(images));
+        single->addSpectrumToPlot(0,StokesI);
+        single->addSpectrumToPlot(1,StokesV);
+        auto* tabs=single->findChild<QTabWidget*>("singleSpectrumTabs");
+        auto* list=single->findChild<QTableView*>("singleSpectrumTraces");
+        for (const auto& size : {QSize(1024,600),QSize(1440,900),QSize(2560,840)}) {
+            window.resize(size);
+            for (const bool dark : {true,false}) {
+                window.set_dark_mode(dark);
+                for (int page=0;page<tabs->count();++page) {
+                    tabs->setCurrentIndex(page);
+                    if (page==0) list->selectRow(2);
+                    QTest::qWait(35);
+                    QVERIFY(plot->host()->lastFrame().usable);
+                    const auto name=QString("%1x%2-%3-%4.png").arg(size.width()).arg(size.height())
+                        .arg(dark?"dark":"light").arg(QStringList{"traces","compare"}.at(page));
+                    QVERIFY(window.grab().save(QDir(images).filePath(name)));
+                }
+            }
+        }
+    }
+
     void singleSpectrumActivation_data()
     {
         QTest::addColumn<QSize>("windowSize");
@@ -3893,8 +6942,9 @@ private slots:
         QCOMPARE(plot->graph(0)->dataCount(), 2048);
         QVERIFY(plot->graph(0)->name().endsWith("LHC"));
         QVERIFY(plot->graph(1)->name().endsWith("RHC"));
-        for (int i = 0; i < 2; ++i)
-            QVERIFY(view->listOfObservations->item(i)->background().style() != Qt::NoBrush);
+        auto* traceList = view->findChild<QTableView*>("singleSpectrumTraces");
+        QVERIFY(traceList);
+        QCOMPARE(traceList->model()->rowCount(),2);
         const auto firstFrame = plot->grab().toImage();
         QCoreApplication::processEvents();
         QVERIFY(replots.count()>=1);
@@ -3904,13 +6954,13 @@ private slots:
         const rt4plot::Range selectedFlux(-1, 100);
         plot->xAxis->setRange(selectedVelocity);
         plot->yAxis->setRange(selectedFlux);
-        view->listOfObservations->setCurrentRow(0);
-        view->displayPlotOnSingleSpectrum->click();
-        view->displayPlotOnSingleSpectrum->click();
+        emit window.dynspecWidget->addSpectrumRequested(0,StokesI);
+        emit window.dynspecWidget->addSpectrumRequested(0,StokesI);
         QVERIFY(replots.count()>=1);
         QCoreApplication::processEvents();
         QVERIFY(replots.count()>=2);
-        QCOMPARE(plot->graphCount(), 4);
+        QCOMPARE(plot->graphCount(), 3);
+        QCOMPARE(plot->graph(2)->pen().widthF(), 2.5);
         QCOMPARE(plot->xAxis->range(), selectedVelocity);
         QCOMPARE(plot->yAxis->range(), selectedFlux);
 
@@ -3922,7 +6972,7 @@ private slots:
         QVERIFY(replots.count()>=2);
         QCOMPARE(plot->xAxis->range(), selectedVelocity);
         QCOMPARE(plot->yAxis->range(), selectedFlux);
-        QCOMPARE(view->listOfObservations->currentRow(), 0);
+        QCOMPARE(traceList->selectionModel()->selectedRows().front().row(),2);
 
         window.display_dynamic_spectrum();
         window.resize(windowSize + QSize(37, 43));
@@ -4012,6 +7062,14 @@ private slots:
             QVERIFY(window.dynspecWidget->isVisible());
             auto* tabs = window.left_hand_list->findChild<QTabBar*>("viewTabs");
             QVERIFY(tabs);
+            const QStringList expectedOrder = {"Dynamic spectrum", "Single spectrum", "Light curve",
+                                               "3D Spectrum", "RMS section"};
+            QStringList visibleOrder;
+            for (int index = 0; index < tabs->count(); ++index) {
+                if (tabs->isTabVisible(index))
+                    visibleOrder.append(tabs->accessibleTabName(index));
+            }
+            QCOMPARE(visibleOrder, expectedOrder);
             const auto tabContainsColor = [tabs](int index, const QColor& color) {
                 QRect iconRect(QPoint(), tabs->iconSize());
                 iconRect.moveCenter(tabs->tabRect(index).center());
@@ -4024,7 +7082,7 @@ private slots:
                 }
                 return false;
             };
-            for (int index = vbox_mainw::DynamicSpectrum; index <= vbox_mainw::LightCurve; ++index) {
+            for (int index = vbox_mainw::DynamicSpectrum; index < vbox_mainw::NoView; ++index) {
                 verifyIcon(tabs->tabIcon(index), neutral);
                 verifyIcon(tabs->tabIcon(index), accent, QIcon::Selected, QIcon::On);
                 window.left_hand_list->setActiveView(static_cast<vbox_mainw::View>(index));

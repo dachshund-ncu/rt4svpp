@@ -20,6 +20,7 @@ void spectral_container::saveDynamicSpectrumToFile(int min_epoch, int max_epoch,
     int columnw = 15;
     // nagłówek
     ExportTable table(dynSpecFile, exportSeparator());
+    table.noiseProvenance(noiseEstimator(), rmsWindows());
     const auto unit = diagnostic.label();
     const bool mixed = diagnostic.mixed();
     table.intensityComment(unit);

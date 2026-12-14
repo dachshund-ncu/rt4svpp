@@ -25,13 +25,14 @@ void Series::setData(QVector<double> keys,QVector<double> values,bool sorted)
     if(!sorted)std::stable_sort(points->begin(),points->end(),[](auto a,auto b){return a.key<b.key;});
     setStableSource(points->size(),[points](std::size_t i){return points->at(i);});
 }
-void Series::setNative(const DatasetView& view,std::size_t epoch,Polarization pol,bool normalized)
+void Series::setNative(const DatasetView& view,std::size_t epoch,Polarization pol,bool normalized,bool residentOnly)
 {
     if(epoch>=view.size()){data_.clear();native_.reset();return;}
     const auto g=view.generation(),owner=view.revisions()->owner;
     const auto n=view.record(epoch).channels.size();
     bool ascending=view.record(epoch).velocityKmPerSecond.front()<view.record(epoch).velocityKmPerSecond.back();
     native_=Native{&view,{epoch,pol,Qt::blue,g,owner},normalized};
+    native_->trace.residentOnly=residentOnly;
     data_.set(n,[&view,epoch,pol,normalized,g,n,ascending](std::size_t i){
         if(g!=view.generation()||epoch>=view.size()||i>=n)return Point{NAN,NAN};
         auto channel=ascending?i:n-1-i;
@@ -176,8 +177,8 @@ void Chart::rebuildScene(){
     scene_.source=nullptr;scene_.traces.clear();scene_.polylines.clear();scene_.segments.clear();scene_.markers.clear();scene_.text.clear();scene_.legendEntries.clear();scene_.legend=legend->style;
     for(auto* g:graphs_)if(g->visible()&&!g->data()->empty()){
         auto* data=g->data();auto native=g->native();bool gpuLine=false;
-        if(native&&native->trace.validFor(*native->view)&&g->lineStyle()==Series::Connected&&g->pen().widthF()<=1&&(g->pen().style()==Qt::SolidLine||g->pen().style()==Qt::DashLine||g->pen().style()==Qt::DashDotLine)&&(!scene_.source||(scene_.source==native->view&&scene_.normalized==native->normalized))){
-            scene_.source=native->view;scene_.normalized=native->normalized;auto t=native->trace;t.color=g->pen().color();t.style=g->pen().style();scene_.traces.push_back(t);gpuLine=true;
+        if(native&&native->trace.validFor(*native->view)&&g->lineStyle()==Series::Connected&&(g->pen().style()==Qt::SolidLine||g->pen().style()==Qt::DashLine||g->pen().style()==Qt::DashDotLine)&&(!scene_.source||(scene_.source==native->view&&scene_.normalized==native->normalized))){
+            scene_.source=native->view;scene_.normalized=native->normalized;auto t=native->trace;t.color=g->pen().color();t.style=g->pen().style();t.width=std::max(1.,g->pen().widthF());scene_.traces.push_back(t);gpuLine=true;
         }
         Polyline p;p.count=data->size();p.revision=data->revision();p.persistent=data->persistent();p.point=[data=*data](std::size_t i){auto pt=data.at(i);return QPointF(pt.key,pt.value);};
         p.sorted=data->sorted();p.connected=!gpuLine&&g->lineStyle()==Series::Connected;p.color=g->pen().color();p.width=std::max(1.,g->pen().widthF());p.style=g->pen().style();
@@ -260,13 +261,16 @@ void Chart::mouseReleaseEvent(QMouseEvent* e){
 }
 void Chart::keyPressEvent(QKeyEvent* e){if(e->key()==Qt::Key_Escape){panning_=selecting_=false;rubber_->hide();setCursor(Qt::CrossCursor);}else QWidget::keyPressEvent(e);}
 void Chart::selectAt(QPointF pixel){
+    if(pointSelectionHandler_){pointSelectionHandler_(pixel);return;}
     Series* best=nullptr;int index=-1;double min=64;
     for(auto* g:graphs_){g->selection().clear();if(!g->visible()||!g->selectable())continue;auto* data=g->data();
         auto a=data->findBegin(xAxis->pixelToCoord(pixel.x()-8),true),b=data->findEnd(xAxis->pixelToCoord(pixel.x()+8),true);
         for(auto it=a;it!=b;++it){auto q=*it;double dx=xAxis->coordToPixel(q.key)-pixel.x(),dy=yAxis->coordToPixel(q.value)-pixel.y();double dist=dx*dx+dy*dy;if(dist<min){min=dist;best=g;index=int(it-data->constBegin());}}
     }
     if(best)best->setSelection({index});
-    emit selectionChangedByUser();replot();
+    emit selectionChangedByUser();
+    emit plotClicked({xAxis->pixelToCoord(pixel.x()),yAxis->pixelToCoord(pixel.y())});
+    replot();
 }
 void Chart::renderToPainter(QPainter& painter,QSize size,double dpr){
     if(size.isEmpty()||dpr<=0)return;

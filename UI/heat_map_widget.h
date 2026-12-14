@@ -22,6 +22,8 @@ class heat_map_widget : public QWidget
     Q_OBJECT
 
 public:
+    void configureObservationGaps();
+    void setObservationGapDisplay(GapDisplayMode mode, double days);
     // wskaźnik na kontener z danymi
     spectral_container* dataTable;
     // konstruktor
@@ -35,6 +37,9 @@ public:
     rt4plot::ColorScaleWidget* nativeColorScale() const { return nativeColorScale_; }
     rt4plot::ColorMapping& colorMapping() { return colorMapping_; }
     const rt4plot::DatasetView& nativeView() const { return nativeView_; }
+    // Velocity first, then time, matching the physical axes of 3D Spectrum.
+    std::array<rt4plot::Range,2> physicalViewport() const;
+    void setPhysicalViewport(rt4plot::Range velocity,rt4plot::Range time);
     double previewPreparationMs()const{return previewPreparationMs_;}
     void resetPreviewPreparationTiming(){previewPreparationMs_=0;}
     bool homogeneous() const { return homogeneous_; }
@@ -128,6 +133,8 @@ public:
     void darthMode(bool enabled = false);
     void firstPlotOnDynamicSpectrum();
     void clearDataset();
+    std::optional<rt4plot::ObservationIdentity> selectedObservation() const;
+    void selectObservation(rt4plot::ObservationIdentity);
     void setMapPressed(unsigned long int x, unsigned long int y);
     Polarization selectedPolarization() const;
     double requestedVelocity() const { return requestedVelocity_; }
@@ -136,6 +143,11 @@ public:
     void setColorGradient(rt4plot::Palette preset);
 
 signals:
+    void observationSelectionChanged();
+    void nativeSelectionChanged(int observation,int channel);
+    void nativeSpectraChanged();
+    void gapConfigurationChanged();
+    void physicalViewportChanged();
     void addSpectrumRequested(int epochIndex, Polarization polarization);
     void addLightCurveRequested(double velocity, Polarization polarization);
 
@@ -177,6 +189,8 @@ private:
     QMargins colorScaleMargins_;
     double previewPreparationMs_=0;
     bool homogeneous_=true,hiddenRebuildPending_=false;
+    bool viewportNotificationPending_=false;
+    std::array<rt4plot::Range,2> notifiedViewport_;
     void showEvent(QShowEvent*) override;
     rt4plot::Range nativeCellRange(std::size_t epoch,std::size_t channel) const;
     double displayedSample(std::size_t epoch,std::size_t channel)const{return nativeView_.sample(epoch,channel,selectedPolarization(),normalizationB);}
@@ -206,7 +220,7 @@ private:
     // klikanie widma dynamicznego
     //void setMapPressed(unsigned long int x, unsigned long int y);
         void setCrosshair(unsigned long int x, unsigned long int y);
-        void plotSingleSpectrum(unsigned long int x, unsigned long int y, bool refreshData);
+        void plotSingleSpectrum(unsigned long int x, unsigned long int y, bool refreshData, bool residentOnly);
         void plotLCS(unsigned long x, unsigned long y, bool refreshData);
         void setLabelClicked(unsigned long int x, unsigned long int y);
     // ogólne do skalowania wykresu etc.
@@ -219,8 +233,10 @@ private:
     struct PreviewFit {rt4plot::Id revision=0;rt4plot::Range x;std::optional<rt4plot::Range> y;};
     PreviewFit spectrumFit_,lightFit_;
     void applyBoundary(bool time, bool lower);
-    void refreshSelection(unsigned long x, unsigned long y, bool refreshData);
-    void selectVelocityAtEpoch(unsigned long epoch, bool force = false);
+    void refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged);
+    void selectVelocityAtEpoch(unsigned long epoch, bool force = false, bool fitPreviews = true);
+    bool showObservationGap(const QPoint& position, const QPoint& globalPosition);
+    void paintObservationGaps(QPainter&, const rt4plot::Camera&, const rt4plot::Viewport&) const;
     double requestedVelocity_ = 0;
     bool selectedChannelAvailable_ = true;
     unsigned long referenceEpoch_ = 0, referenceChannel_ = 0;

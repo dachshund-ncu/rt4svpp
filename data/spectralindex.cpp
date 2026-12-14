@@ -3,17 +3,40 @@
 
 void spectral_container::spectralIndex4Pol(int begin_epoch, int end_epoch, double relativeError) const
 {
+    const auto result = variabilitySpectra(begin_epoch, end_epoch, relativeError);
+    exportVariabilitySpectrum(VariabilityProduct::VI, begin_epoch, end_epoch, relativeError, result,
+                              getVIFileName(begin_epoch, end_epoch));
+    exportVariabilitySpectrum(VariabilityProduct::FI, begin_epoch, end_epoch, relativeError, result,
+                              getFIFileName(begin_epoch, end_epoch));
+    exportVariabilitySpectrum(VariabilityProduct::ReducedChiSquared, begin_epoch, end_epoch, relativeError, result,
+                              getChi2RedFileName(begin_epoch, end_epoch));
+}
+
+spectral_analysis::VariabilitySpectra spectral_container::variabilitySpectra(
+    int begin_epoch, int end_epoch, double relativeError) const
+{
     validateCommonGrid(begin_epoch, end_epoch);
     for(int i=begin_epoch-1;i<end_epoch;++i)
         if(spectral_analysis::hasMissingSamples(observation(i)))
             throw std::invalid_argument("Variability requires complete samples.");
-    const auto result = spectral_analysis::variability(observations(), begin_epoch - 1, end_epoch, relativeError);
-    saveVariabilitySpectrum(getVIFileName(begin_epoch, end_epoch), "VI",
-                            begin_epoch, end_epoch, relativeError, result.vi);
-    saveVariabilitySpectrum(getFIFileName(begin_epoch, end_epoch), "FI",
-                            begin_epoch, end_epoch, relativeError, result.fi);
-    saveVariabilitySpectrum(getChi2RedFileName(begin_epoch, end_epoch), "Chi2Red",
-                            begin_epoch, end_epoch, relativeError, result.reducedChiSquared);
+    return spectral_analysis::variability(observations(), begin_epoch - 1, end_epoch, relativeError);
+}
+
+void spectral_container::exportVariabilitySpectrum(
+    VariabilityProduct product, int first, int last, double relativeError,
+    const spectral_analysis::VariabilitySpectra& result, const std::string& path) const
+{
+    switch (product) {
+    case VariabilityProduct::VI:
+        saveVariabilitySpectrum(path, "VI", first, last, relativeError, result.vi);
+        break;
+    case VariabilityProduct::FI:
+        saveVariabilitySpectrum(path, "FI", first, last, relativeError, result.fi);
+        break;
+    case VariabilityProduct::ReducedChiSquared:
+        saveVariabilitySpectrum(path, "Chi2Red", first, last, relativeError, result.reducedChiSquared);
+        break;
+    }
 }
 
 std::string spectral_container::getFIFileName(int begin_epoch, int end_epoch) const
@@ -44,6 +67,7 @@ void spectral_container::saveVariabilitySpectrum(
 {
     ExportFile output(path);
     ExportTable table(output, exportSeparator());
+    table.noiseProvenance(noiseEstimator(), rmsWindows());
     const int start = beginEpoch - 1;
     const int end = endEpoch - 1;
     table.inputUnitProvenance(unitDiagnostic(beginEpoch,endEpoch), observations(), beginEpoch, endEpoch);

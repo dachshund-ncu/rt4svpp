@@ -97,23 +97,37 @@ void spectral_container::calibrateAll(bool direction)
     for (const auto& observation : observations_) {
         const double left = coefficientAt(calibration_[0], observation.mjd);
         const double right = coefficientAt(calibration_[1], observation.mjd);
-        for (std::size_t channel = 0; channel < observation.channels.size(); ++channel) {
-            const double lhc = applyCoefficient(observation.flux[Lhc][channel], left, direction);
-            const double rhc = applyCoefficient(observation.flux[Rhc][channel], right, direction);
-            if (!std::isfinite(lhc + rhc) || !std::isfinite(rhc - lhc))
-                throw std::runtime_error("Calibration overflow for " + observation.filename);
-        }
+        SampleRow::visitStoredPair(observation.flux[Lhc], observation.flux[Rhc],
+                                  [&](const auto& lhcSamples, const auto& rhcSamples) {
+            for (std::size_t channel = 0; channel < lhcSamples.size(); ++channel) {
+                const double lhc = applyCoefficient(lhcSamples[channel], left, direction);
+                const double rhc = applyCoefficient(rhcSamples[channel], right, direction);
+                if (!std::isfinite(lhc + rhc) || !std::isfinite(rhc - lhc))
+                    throw std::runtime_error("Calibration overflow for " + observation.filename);
+            }
+        });
         coefficients.push_back({left, right});
     }
 
     invalidateIntegration(true,true);
     for (std::size_t index = 0; index < size(); ++index) {
         auto& observation = observations_[index];
+        // Stage only this epoch so a failed allocation leaves its samples,
+        // Stokes dependencies and noise at the same revision.
+        Observation updated;
+        updated.format = observation.format;
+        updated.stokesStorage = observation.stokesStorage;
+        updated.flux = observation.flux;
         for (std::size_t pol = Lhc; pol <= Rhc; ++pol) {
-            for (auto& sample : observation.flux[pol].writable())
-                sample = applyCoefficient(sample, coefficients[index][pol - Lhc], direction);
+            updated.flux[pol].edit([&](auto& samples) {
+                for (auto& sample : samples)
+                    sample = applyCoefficient(sample, coefficients[index][pol - Lhc], direction);
+            });
         }
-        spectral_analysis::deriveStokes(observation);
+        spectral_analysis::deriveStokes(updated);
+        observation.flux = std::move(updated.flux);
+        observation.fitsStokesEdited = false;
+        observation.stokesOverrides = 0;
         observation.samplesEdited = true;
         refreshDerived(observation);
     }

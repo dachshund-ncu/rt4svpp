@@ -238,16 +238,23 @@ QTableWidget#observationTable {
 
 QListWidget::item,
 QTreeWidget#recentSessions::item,
-QTableWidget#observationTable::item {
+QTableWidget#observationTable::item,
+QTableView[spectrumWorkspaceTable="true"]::item {
     padding: 3px 6px;
 }
 
 QTreeWidget#recentSessions QHeaderView::section,
-QTableWidget#observationTable QHeaderView::section {
+QTableWidget#observationTable QHeaderView::section,
+QTableView[spectrumWorkspaceTable="true"] QHeaderView::section {
     border: none;
     border-bottom: 1px solid transparent;
     padding: 6px;
     font-weight: 600;
+}
+
+QTableView#singleSpectrumComparison::item,
+QTableView#singleSpectrumComparison QHeaderView::section {
+    padding: 3px 2px;
 }
 
 QTabWidget::pane {
@@ -294,6 +301,8 @@ QLineEdit#diagnosticIntegrationLower,
 QLineEdit#diagnosticIntegrationUpper,
 QLineEdit#integrationExportLower,
 QLineEdit#integrationExportUpper,
+QLineEdit#singleSpectrumReference,
+QLineEdit#observationGapThresholdDays,
 QDialog#sessionDialog QLineEdit,
 QDialog#sessionDialog QPlainTextEdit,
 QDialog#renderingDiagnosticsDialog QPlainTextEdit {
@@ -306,6 +315,8 @@ QLineEdit#diagnosticIntegrationLower:focus,
 QLineEdit#diagnosticIntegrationUpper:focus,
 QLineEdit#integrationExportLower:focus,
 QLineEdit#integrationExportUpper:focus,
+QLineEdit#singleSpectrumReference:focus,
+QLineEdit#observationGapThresholdDays:focus,
 QDialog#sessionDialog QLineEdit:focus,
 QDialog#sessionDialog QPlainTextEdit:focus {
     border-color: #C2185B;

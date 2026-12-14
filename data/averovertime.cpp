@@ -24,6 +24,7 @@ void spectral_container::saveAverOverTime(int begin_epoch, int end_epoch, const 
     int columnw = 13;
     // piszemy nagłówek pliku
     ExportTable table(averTime, exportSeparator());
+    table.noiseProvenance(noiseEstimator(), rmsWindows());
     const auto diagnostic = unitDiagnostic(begin_epoch,end_epoch);
     const auto unit = diagnostic.label();
     table.intensityComment(unit);

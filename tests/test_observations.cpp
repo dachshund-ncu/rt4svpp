@@ -8,6 +8,8 @@
 #include <thread>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <future>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -249,16 +251,124 @@ void testUnits(const fs::path& root, const fs::path& original)
 
 }
 
+bool sameSample(double actual, double expected)
+{
+    return (std::isnan(actual) && std::isnan(expected)) ||
+           std::memcmp(&actual, &expected, sizeof(double)) == 0;
+}
+
+void checkExactStokes(const Observation& observation)
+{
+    for (std::size_t channel = 0; channel < observation.channels.size(); ++channel) {
+        const double left = observation.flux[Lhc][channel];
+        const double right = observation.flux[Rhc][channel];
+        require(sameSample(observation.flux[StokesI][channel], (left + right) / 2.) &&
+                sameSample(observation.flux[StokesV][channel], (right - left) / 2.),
+                "Derived sample differed from eager Float64 Stokes");
+    }
+}
+
+void testDerivedRows(const fs::path& input)
+{
+    const double maximum = std::numeric_limits<double>::max();
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    const SampleRow left{0., -0., 0., smallest, maximum, -maximum, missing, 1.};
+    const SampleRow right{0., -0., -0., smallest, maximum, maximum, 1., missing};
+    const auto exact = SampleRow::stokes(left, right);
+    const double expectedI[]{0., -0., 0., smallest, infinity, 0., missing, missing};
+    const double expectedV[]{0., 0., -0., 0., 0., infinity, missing, missing};
+    for (std::size_t channel = 0; channel < left.size(); ++channel) {
+        require(sameSample(exact[0][channel], expectedI[channel]) &&
+                sameSample(exact[1][channel], expectedV[channel]), "Stokes edge arithmetic changed");
+    }
+    const auto floatMaximum = std::numeric_limits<float>::max();
+    const auto floatTiny = std::numeric_limits<float>::denorm_min();
+    const auto mixed = SampleRow::stokes(SampleRow(std::vector<float>{floatMaximum, floatTiny, -0.}),
+                                        SampleRow{floatMaximum, 0., -0.});
+    require(sameSample(mixed[0][0], static_cast<double>(floatMaximum)) &&
+            sameSample(mixed[0][1], static_cast<double>(floatTiny) / 2.) &&
+            sameSample(mixed[0][2], -0.), "Stokes computed at native Float32 precision");
+
+    const auto compact = SampleRow::stokes(SampleRow(std::vector<float>{floatMaximum, floatTiny}),
+                                         SampleRow(std::vector<float>{floatMaximum, 0.f}));
+    require(sameSample(compact[0][0], static_cast<double>(floatMaximum)) &&
+            sameSample(compact[0][1], static_cast<double>(floatTiny) / 2.),
+            "Two compact circular rows produced Float32 Stokes");
+
+    std::vector<Observation> tiny(2);
+    for (std::size_t i = 0; i < tiny.size(); ++i) {
+        tiny[i].channels = SharedAxis{1.};
+        tiny[i].flux[Lhc] = SampleRow{i == 0 ? 2. * smallest : smallest};
+        tiny[i].flux[Rhc] = SampleRow{0.};
+        spectral_analysis::deriveStokes(tiny[i]);
+    }
+    require(sameSample(spectral_analysis::averageOverTime(tiny, 0, 2).flux[StokesI][0], 0.),
+            "AOT contracted a subnormal Stokes value across its rounding boundary");
+
+    std::array<double, 4> chunk{{42., 0., 0., 42.}};
+    exact[1].copyTo(2, 2, chunk.data() + 1);
+    require(sameSample(chunk[1], -0.) && chunk[0] == 42. && chunk[3] == 42.,
+            "Chunk lost signed zero or wrote beyond its bounds");
+    exact[1].copyTo(left.size(), 0, nullptr);
+    expectError([&] { exact[1].copyTo(left.size() - 1, 2, chunk.data()); }, "exceeds the native row");
+
+    spectral_container data;
+    data.setStoragePreference(StoragePreference::ExactLazy);
+    data.load({input.u8string()});
+    const auto revision = data.dataRevision();
+    const auto snapshot = data.observation(0);
+    data.requestIntegration(spectral_container::IntegrationSelection::full());
+
+    // A copy of the row owns the exact circular revision, even when the
+    // dataset changes while a separate consumer scans the captured samples.
+    auto reader = std::async(std::launch::async, [row = snapshot.flux[StokesI]] {
+        double sum = 0.;
+        row.visit([&](const auto& values) {
+            for (std::size_t i = 0; i < values.size(); ++i)
+                sum += values[i];
+        });
+        return sum;
+    });
+    data.rotate(1, 1, true, true, false, false, false);
+    const auto edited = data.observation(0).flux[StokesI];
+    require(data.dataRevision().flux != revision.flux && data.dataRevision().rms != revision.rms &&
+            !data.cachedIntegration(spectral_container::IntegrationSelection::full()) &&
+            data.observation(0).fitsStokesEdited && !edited.isDerived() &&
+            edited.storageBytes() == edited.size() * sizeof(double) &&
+            data.observation(0).flux[StokesV].isDerived(), "Independent I edit ownership or invalidation");
+    data.rotate(1, 2, true, false, false, true, false);
+    data.rotate(1, 5, false, false, false, false, true);
+    require(data.observation(0).flux[StokesI] == edited &&
+            data.observation(0).flux[StokesV] == snapshot.flux[StokesV],
+            "Circular edits changed unrederived FITS Stokes values");
+    data.recalculateIfromPols(true);
+    require(!data.observation(0).fitsStokesEdited && data.observation(0).flux[StokesI].isDerived() &&
+            data.observation(0).flux[StokesV].isDerived(), "Explicit rederivation kept an override");
+    checkExactStokes(data.observation(0));
+    data.load({input.u8string()});
+    data = data.emptyWithCurrentSettings(true);
+    double eagerSum = 0.;
+    for (std::size_t i = 0; i < snapshot.channels.size(); ++i)
+        eagerSum += (snapshot.flux[Lhc][i] + snapshot.flux[Rhc][i]) / 2.;
+    require(sameSample(reader.get(), eagerSum), "Captured Stokes row changed after replacement or close");
+}
+
 void testPrecisionStorage(const fs::path& root, const fs::path& original)
 {
     const auto compact = observation_io::read(original);
     require(compact.flux[Lhc].compact() && compact.flux[Rhc].compact() &&
             !compact.flux[StokesI].compact() && !compact.flux[StokesV].compact(),
             "Native E storage policy failed");
+    for (auto pol : {StokesI, StokesV})
+        require(compact.flux[pol].isDerived() && compact.flux[pol].storageBytes() == 0,
+                "FITS decode retained an eager Stokes array");
+    checkExactStokes(compact);
     require(compact.flux[Lhc].storageBytes() == 2048 * sizeof(float),
             "Native E samples are not compact");
     auto shifted = compact;
-    shifted.flux[Lhc].writable()[100] += 1e-12;
+    shifted.flux[Lhc].edit([](auto& row) { row[100] += 1e-12; });
     require(!shifted.flux[Lhc].compact() && shifted.flux[Lhc][100] != compact.flux[Lhc][100],
             "Edit did not promote precision");
     const auto wide = root / "wide-precision.fits";
@@ -281,6 +391,7 @@ void testPrecisionStorage(const fs::path& root, const fs::path& original)
     const auto precise = observation_io::read(wide);
     require(!precise.flux[Lhc].compact() && precise.flux[Lhc][1947] == samples[100],
             "Native Float64 lost precision");
+    checkExactStokes(precise);
     const auto scaled = root / "scaled-precision.fits";
     fs::copy_file(original, scaled);
     status = 0;
@@ -295,11 +406,114 @@ void testPrecisionStorage(const fs::path& root, const fs::path& original)
     const auto physical = observation_io::read(scaled);
     require(!physical.flux[Lhc].compact() && physical.flux[Lhc][100] == compact.flux[Lhc][100]*scale,
             "Scaled E physical values lost precision");
+    checkExactStokes(physical);
     spectral_container data;
     data.load({original.u8string(), wide.u8string(), scaled.u8string()});
     require(&data.observation(0).channels.values() == &data.observation(1).channels.values() &&
             &data.observation(0).velocityKmPerSecond.values() == &data.observation(1).velocityKmPerSecond.values(),
             "Exact grids are not shared");
+}
+
+void testAdaptiveStorage(const fs::path& root, const fs::path& input)
+{
+    constexpr auto GiB = std::uint64_t{1} << 30;
+    using P = StoragePreference;
+    using S = ExactStorage;
+    StorageEstimate tiny;
+    auto layout = observation_io::inspectLayout(input);
+    require(layout && layout->channels == 2048 && layout->circularBytesPerChannel == 8,
+            "Native E column estimate");
+    auto wide = observation_io::inspectLayout(root / "wide-precision.fits");
+    require(wide && wide->channels == 2048 && wide->circularBytesPerChannel == 12,
+            "Native mixed E/D column estimate");
+    tiny.add(*layout);
+    tiny.add(*wide);
+    tiny.add({2048, 0, true});
+    require(tiny.circular == 2048 * 20 && tiny.fullStokes == 2048 * 32 &&
+            tiny.independent == 2048 * 32 && tiny.axesUpperBound == 3 * 2048 * 16,
+            "Mixed precision estimate arithmetic");
+
+    const MemoryInformation roomy{32 * GiB, 18 * GiB, {}, {}, {}, false};
+    const MemoryInformation small{8 * GiB, 7 * GiB, {}, {}, {}, false};
+    const auto fullDecision = chooseStorage(P::Automatic, roomy, tiny, 0);
+    require(fullDecision.effective == S::Full && fullDecision.availableBudget.has_value(),
+            "Automatic should use full for a small dataset with headroom");
+    require(chooseStorage(P::Automatic, small, tiny, 0).effective == S::Lazy &&
+            chooseStorage(P::Automatic, {}, tiny, 0).effective == S::Lazy &&
+            chooseStorage(P::ExactLazy, roomy, tiny, 0).effective == S::Lazy &&
+            chooseStorage(P::ExactFull, {}, tiny, 0).effective == S::Full,
+            "Low/unknown-memory resolution or explicit priority");
+    auto restricted = roomy;
+    restricted.physicalLimit = 12 * GiB;
+    restricted.limitHeadroom = GiB / 4;
+    require(chooseStorage(P::Automatic, restricted, tiny, 0).effective == S::Lazy &&
+            chooseStorage(P::ExactFull, restricted, tiny, 0).warnFull &&
+            chooseStorage(P::Automatic, roomy, tiny, 30 * GiB).effective == S::Lazy,
+            "Restricted or staged memory budget");
+    auto incomplete = tiny;
+    incomplete.complete = false;
+    require(chooseStorage(P::Automatic, roomy, incomplete, 0).effective == S::Lazy,
+            "Incomplete preflight should leave Auto lazy");
+    const auto native = systemMemoryInformation();
+#if defined(__linux__)
+    require(native.total && native.available && *native.available <= *native.total,
+            "Linux physical memory provider did not return usable bytes");
+#endif
+
+    spectral_container eager, lazy;
+    eager.setMemoryProvider([&] { return roomy; });
+    lazy.setStoragePreference(P::ExactLazy);
+    const std::vector<std::string> paths{input.u8string()};
+    eager.load(paths);
+    lazy.load(paths);
+    require(eager.storageDecision()->effective == S::Full && lazy.storageDecision()->effective == S::Lazy &&
+            !eager.observation(0).flux[StokesI].isDerived() && lazy.observation(0).flux[StokesI].isDerived(),
+            "Resolved mode was not applied to FITS");
+    const auto compare = [&] {
+        for (std::size_t p = 0; p < polarizationCount; ++p) {
+            require(sameSample(eager.observation(0).rms[p], lazy.observation(0).rms[p]), "Noise mode parity");
+            for (std::size_t c = 0; c < eager.commonChannelCount(); ++c)
+                require(sameSample(eager.observation(0).flux[p][c], lazy.observation(0).flux[p][c]), "Exact Full/Lazy sample parity");
+        }
+    };
+    compare();
+    require(eager.storagePayload().fullStokes == 2048 * 16 && lazy.storagePayload().fullStokes == 0,
+            "Actual Stokes ownership");
+    for (auto* data : {&eager, &lazy}) {
+        data->setNoiseConfiguration(data->rmsWindows(), NoiseEstimator::LegacyRms);
+        data->rotate(1, 1, true, true, false, false, false);
+        data->rotate(1, 2, true, false, false, true, false);
+        require(data->storagePayload().overrides == 2048 * 8, "Edited I payload accounting");
+    }
+    require(eager.storagePayload().snapshots == 0 && lazy.storagePayload().snapshots == 2048 * 4,
+            "Frozen compact circular snapshot accounting");
+    compare();
+    for (auto* data : {&eager, &lazy}) data->recalculateIfromPols();
+    compare();
+    require(!eager.observation(0).flux[StokesV].isDerived() && lazy.observation(0).flux[StokesV].isDerived(),
+            "Rederivation lost the dataset representation");
+
+    eager.setLoadConfiguration({1, 1});
+    eager.setStoragePreference(P::ExactFull);
+    const auto revision = eager.dataRevision();
+    const auto cohort = std::vector<std::string>(4, input.u8string());
+    expectError([&] {
+        eager.load(cohort, [](std::size_t done, std::size_t) { if (done == 1) throw std::bad_alloc(); });
+    }, "Exact Full could not allocate");
+    require(eager.size() == 1 && eager.hasEdits() && eager.dataRevision() == revision &&
+            eager.storageDecision()->effective == S::Full, "Explicit failure changed the active dataset");
+
+    eager.setStoragePreference(P::Automatic);
+    std::vector<std::size_t> progress;
+    eager.load(cohort, [&](std::size_t done, std::size_t) {
+        progress.push_back(done);
+        if (done == 1) throw std::bad_alloc();
+    });
+    require(progress == std::vector<std::size_t>{0,1,2,3,4} &&
+            eager.storageDecision()->requested == P::Automatic && eager.storageDecision()->effective == S::Lazy &&
+            eager.storageDecision()->active > 0 && eager.size() == 4 && !eager.hasEdits(),
+            "Automatic retry did not publish the lazy dataset with monotone progress");
+    std::cout << "Adaptive exact storage, ownership, platform memory and allocation recovery passed.\n";
 }
 
 void testSnapshotExports(const fs::path& root, const fs::path& original)
@@ -484,7 +698,7 @@ void testGrids(const fs::path& root, const fs::path& early, const fs::path& late
     data.load({early.u8string(), shifted.u8string()});
     expectError([&] { data.averOverTime4Pols(1, 2); }, "shifted.fits");
     expectError([&] { data.spectralIndex4Pol(1, 2); }, "shifted.fits");
-    expectError([&] { data.load({invalidDate.u8string()}); }, "Invalid observation date");
+    expectError([&] { data.load({invalidDate.u8string()}); }, "DATE-OBS in spectral extension (HDU 1): invalid UTC timestamp");
     expectError([&] { data.load({missingSample.u8string()}); }, "Invalid polarization samples");
     require(data.size() == 2 && data.observation(1).filename == shifted.filename().u8string(),
             "A malformed date replaced the active dataset");
@@ -518,6 +732,9 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
             original.dateTime[5] == 29.25 && original.flux[StokesV][24] == 2. &&
             original.flux[StokesI][23] == 0. && original.flux[Rhc][2023] == 5.999,
             "AVR metadata, polarization offsets or units are incorrect");
+    require(!original.flux[StokesI].isDerived() && !original.flux[StokesV].isDerived() &&
+            original.flux[StokesI][24] != (original.flux[Lhc][24] + original.flux[Rhc][24]) / 2.,
+            "AVR Stokes were reconstructed instead of read independently");
     avrData.rotate(1, 1, true, true, false, false, false);
     require(avrData.observation(0).flux[StokesI][24] == 1.001 &&
             avrData.observation(0).flux[StokesV][24] == 2., "AVR Stokes I edit changed another polarization");
@@ -545,7 +762,7 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
     fitsData.rotate(2, 1, true, false, false, true, false);
     const auto edited = fitsData.observation(1);
     require(edited.flux[Lhc][99] == unrotated && edited.normalization[Lhc] == unrotated &&
-            edited.rms[Lhc] == spectral_analysis::rms(edited.flux[Lhc], fitsData.rmsWindows()),
+            edited.rms[Lhc] == spectral_analysis::rms(edited.flux[Lhc], fitsData.rmsWindows(), fitsData.noiseEstimator()),
             "RMS or normalization was stale after rotation");
     const auto permissions = fs::status(late).permissions();
     fs::permissions(late, fs::perms::owner_read);
@@ -599,8 +816,10 @@ void testCalibration(const fs::path& root)
             calibrated.flux[StokesI][24] == (calibrated.flux[Lhc][24] + calibrated.flux[Rhc][24]) / 2. &&
             calibrated.flux[StokesV][24] == (calibrated.flux[Rhc][24] - calibrated.flux[Lhc][24]) / 2.,
             "Calibration interpolation, endpoint or polarization conversion is wrong");
+    require(!calibrated.flux[StokesI].isDerived() && !calibrated.flux[StokesV].isDerived(),
+            "Calibrated AVR rows are independently owned");
     require(calibrated.dirty() && calibrated.rms[StokesV] ==
-            spectral_analysis::rms(calibrated.flux[StokesV], data.rmsWindows()) &&
+            spectral_analysis::rms(calibrated.flux[StokesV], data.rmsWindows(), data.noiseEstimator()) &&
             calibrated.normalization[StokesI] == calibrated.flux[StokesI][99],
             "Calibration left stale RMS, normalization or edit state");
 
@@ -627,14 +846,10 @@ void compareRecords(const Observation& a, const Observation& b)
             a.properties() == b.properties() && a.jd == b.jd && a.mjd == b.mjd &&
             a.decimalYear == b.decimalYear && a.dateTime == b.dateTime &&
             a.intensityUnit == b.intensityUnit && a.circularUnits == b.circularUnits &&
-            a.systemTemperature == b.systemTemperature && a.azimuth == b.azimuth &&
-            a.elevation == b.elevation && a.zenithDistance == b.zenithDistance &&
+            (a.systemTemperature == b.systemTemperature ||
+             (std::isnan(a.systemTemperature) && std::isnan(b.systemTemperature))) &&
             a.restFrequencyMHz == b.restFrequencyMHz && a.bandwidthMHz == b.bandwidthMHz &&
             a.systemicVelocityKmPerSecond == b.systemicVelocityKmPerSecond &&
-            a.equinox == b.equinox && a.frequencyBeginMHz == b.frequencyBeginMHz &&
-            a.frequencyEndMHz == b.frequencyEndMHz &&
-            a.dopplerSunKmPerSecond == b.dopplerSunKmPerSecond &&
-            a.dopplerObserverKmPerSecond == b.dopplerObserverKmPerSecond &&
             a.dopplerTotalKmPerSecond == b.dopplerTotalKmPerSecond &&
             a.channels == b.channels && a.velocityKmPerSecond == b.velocityKmPerSecond &&
             a.flux == b.flux && a.rms == b.rms && a.normalization == b.normalization,
@@ -662,10 +877,241 @@ void testLegacyNumericKeywords(const fs::path& root, const fs::path& original)
     fits_close_file(file,&closeStatus);
     checkFitsStatus(status ? status : closeStatus);
     const auto record = observation_io::read(path);
-    // Reference values measured against the unchanged CCfits reader.
-    require(record.source == "123456789" && record.molecule == "12.3457" &&
+    const auto* transition = record.metadataValue("MOLECULE");
+    // Source identity and numeric-string tuning follow the legacy reader.
+    // Descriptive real values retain their full precision in the new model.
+    require(record.source == "123456789" && transition && std::get<double>(*transition) == molecule &&
             record.systemicVelocityKmPerSecond == -3.125,
             "Legacy FITS keyword conversion changed");
+}
+
+template <typename Edit>
+void editHeader(const fs::path& path, int hdu, Edit edit)
+{
+    fitsfile* file = nullptr;
+    int status = 0;
+    fits_open_diskfile(&file, path.u8string().c_str(), READWRITE, &status);
+    checkFitsStatus(status);
+    fits_movabs_hdu(file, hdu, nullptr, &status);
+    edit(file, status);
+    int closeStatus = 0;
+    fits_close_file(file, &closeStatus);
+    checkFitsStatus(status ? status : closeStatus);
+}
+
+struct SavedFitsMetadata
+{
+    std::vector<std::vector<std::string>> cards;
+    std::string extraImage;
+};
+
+SavedFitsMetadata fitsMetadataAndExtraImage(const fs::path& path)
+{
+    SavedFitsMetadata result;
+    fitsfile* file = nullptr;
+    int status = 0, hdus = 0;
+    fits_open_diskfile(&file, path.u8string().c_str(), READONLY, &status);
+    fits_get_num_hdus(file, &hdus, &status);
+    for (int hdu = 1; hdu <= hdus; ++hdu) {
+        fits_movabs_hdu(file, hdu, nullptr, &status);
+        int count = 0;
+        fits_get_hdrspace(file, &count, nullptr, &status);
+        auto& cards = result.cards.emplace_back();
+        for (int i = 1; i <= count; ++i) {
+            char card[FLEN_CARD]{};
+            fits_read_record(file, i, card, &status);
+            const std::string value(card);
+            if (value.compare(0, 8, "CHECKSUM") && value.compare(0, 7, "DATASUM"))
+                cards.push_back(value);
+        }
+        if (hdu == 3) {
+            LONGLONG head = 0, data = 0, end = 0;
+            fits_get_hduaddrll(file, &head, &data, &end, &status);
+            result.extraImage = readFile(path).substr(head, end - head);
+        }
+    }
+    fits_close_file(file, &status);
+    checkFitsStatus(status);
+    return result;
+}
+
+void testMetadata(const fs::path& root, const fs::path& early, const fs::path& late)
+{
+    const auto path = root / "metadata.fits";
+    fs::copy_file(early, path);
+    const std::string longTable =
+        "Calibration provenance: northern maser survey / release 1.40 / observing campaign "
+        "with an apostrophe ' and an ampersand & inside the full table identity";
+    constexpr LONGLONG hardware = 9007199254740993LL;
+    editHeader(path, 1, [&](fitsfile* file, int& status) {
+        double conflict = 22235080000.;
+        fits_update_key(file, TDOUBLE, "FREQ", &conflict, nullptr, &status);
+        fits_update_key_longstr(file, "SOFTWARE", longTable.c_str(), nullptr, &status);
+    });
+    editHeader(path, 2, [&](fitsfile* file, int& status) {
+        double zero = 0.;
+        auto id = hardware;
+        char blank[] = " ", bad[] = "unavailable", zeroText[] = " 0.000 ";
+        char kelvin[] = "K", jy[] = "Jy";
+        fits_delete_key(file, "DOPP_VSU", &status);
+        fits_update_key_null(file, "DOPP_VOB", nullptr, &status);
+        fits_update_key(file, TSTRING, "OBSERVEr", blank, nullptr, &status);
+        fits_update_key(file, TSTRING, "EQUINOX", bad, nullptr, &status);
+        fits_update_key(file, TSTRING, "AZ", zeroText, nullptr, &status);
+        fits_update_key_null(file, "TSYS1", nullptr, &status);
+        fits_update_key(file, TDOUBLE, "TSYS2", &zero, nullptr, &status);
+        fits_update_key(file, TLONGLONG, "BBCID1", &id, nullptr, &status);
+        fits_update_key_longstr(file, "CALTAB1", longTable.c_str(), nullptr, &status);
+        fits_update_key_null(file, "CALCOEF1", nullptr, &status);
+        fits_update_key_null(file, "TUNIT1", nullptr, &status);
+        fits_update_key(file, TSTRING, "TUNIT2", jy, nullptr, &status);
+        fits_update_key(file, TSTRING, "BUNIT", kelvin, nullptr, &status);
+        int mismatch = 0;
+        fits_update_key(file, TLOGICAL, "HIERARCH GRIDMATCH", &mismatch, nullptr, &status);
+        fits_write_chksum(file, &status);
+        long length = 8;
+        fits_create_img(file, BYTE_IMG, 1, &length, &status);
+        char name[] = "Preserved image";
+        fits_update_key(file, TSTRING, "EXTNAME", name, nullptr, &status);
+        std::array<unsigned char, 8> image{1, 21, 65, 99, 23, 8, 200, 201};
+        fits_write_img(file, TBYTE, 1, length, image.data(), &status);
+        fits_write_chksum(file, &status);
+    });
+
+    const auto original = observation_io::read(early);
+    const auto modified = observation_io::read(path);
+    const auto field = [&](const char* key, int hdu = 1) -> const MetadataValue& {
+        const auto* value = modified.metadataValue(key, hdu);
+        require(value != nullptr, key);
+        return *value;
+    };
+    require(!modified.metadataValue("DOPP_VSU") &&
+            field("DOPP_VOB") == MetadataValue(MetadataState::Undefined) &&
+            field("OBSERVER") == MetadataValue(MetadataState::Empty) &&
+            field("EQUINOX") == MetadataValue(MetadataState::Malformed) &&
+            field("AZ") == MetadataValue(0.), "Optional value states were conflated");
+    require(field("TSYS1") == MetadataValue(MetadataState::Undefined) &&
+            field("TSYS2") == MetadataValue(0.) && std::isnan(modified.systemTemperature),
+            "Partial system temperature fabricated a measurement");
+    require(field("BBCID1") == MetadataValue(static_cast<std::int64_t>(hardware)) &&
+            field("CALTAB1") == MetadataValue(longTable) && field("SOFTWARE", 0) == MetadataValue(longTable) &&
+            field("CALCOEF1") == MetadataValue(MetadataState::Undefined) && field("GRIDMATCH") == MetadataValue(false),
+            "Typed metadata or FITS long-string continuation changed");
+    require(field("FREQ", 0) == MetadataValue(22235080000.) && modified.restFrequencyMHz == original.restFrequencyMHz &&
+            modified.flux == original.flux && modified.velocityKmPerSecond == original.velocityKmPerSecond &&
+            modified.mjd == original.mjd, "Primary metadata affected Desktop science");
+    require(modified.unit(Lhc) == "K" && modified.unit(Rhc) == "Jy" &&
+            modified.fitsUnitSources[0].tableFallback &&
+            modified.fitsUnitSources[0].unavailableColumn == MetadataState::Undefined,
+            "An undefined column unit did not follow extension BUNIT precedence");
+    const auto properties = modified.propertyRows();
+    require(std::any_of(properties.begin(), properties.end(), [](const auto& row) {
+        return row.label == "FREQ (primary)" && row.provenance.find("Differs") != std::string::npos;
+    }), "HDU conflict was not shown in properties");
+
+    const auto direct = root / "direct-tsys.fits";
+    fs::copy_file(path, direct);
+    editHeader(direct, 2, [](fitsfile* file, int& status) {
+        double zero = 0.;
+        fits_update_key(file, TDOUBLE, "TSYS", &zero, nullptr, &status);
+    });
+    const auto complete = root / "complete-tsys.fits";
+    fs::copy_file(direct, complete);
+    editHeader(complete, 2, [](fitsfile* file, int& status) {
+        double twenty = 20.;
+        fits_update_key(file, TDOUBLE, "TSYS1", &twenty, nullptr, &status);
+    });
+    const auto noSource = root / "no-source.fits";
+    fs::copy_file(late, noSource);
+    editHeader(noSource, 2, [](fitsfile* file, int& status) {
+        fits_delete_key(file, "OBJECT", &status);
+        fits_delete_key(file, "SRC_RA", &status);
+        fits_delete_key(file, "SRC_DEC", &status);
+    });
+    require(observation_io::read(noSource).source.empty(), "Missing descriptive source prevented loading");
+
+    std::vector<std::string> inputs{path.u8string(), direct.u8string(), complete.u8string()};
+    spectral_container data;
+    data.setLoadConfiguration({4, 1});
+    data.load(inputs);
+    require(data.size() == 3 && data.observation(0).mjd == modified.mjd &&
+            std::isnan(data.observation(0).systemTemperature) && data.observation(1).systemTemperature == 0. &&
+            data.observation(2).systemTemperature == 10., "System temperature aggregation or ordering changed");
+    data.setExportFormat(spectral_container::ExportFormat::Csv, ',');
+    const auto csv = root / "metadata-tsys.csv";
+    data.exportTsysData(csv.u8string());
+    std::istringstream csvRows(readFile(csv));
+    std::string heading, missing, zero, mean;
+    std::getline(csvRows, heading);
+    std::getline(csvRows, missing);
+    std::getline(csvRows, zero);
+    std::getline(csvRows, mean);
+    require(heading == "MJD,Tsys" && missing.back() == ',' &&
+            zero == missing + "0.0000000" && mean == missing + "10.0000000",
+            "CSV Tsys missing or zero encoding lost epoch alignment");
+    data.setExportFormat(spectral_container::ExportFormat::Text, ',');
+    const auto txt = root / "metadata-tsys.txt";
+    data.exportTsysData(txt.u8string());
+    require(readFile(txt).find("           NA\n") != std::string::npos, "Fixed-width Tsys lacks missing marker");
+
+    const auto before = fitsMetadataAndExtraImage(path);
+    const auto edges = rawFitsEdges(path);
+    data.rotate(1, 1, true, false, false, true, false);
+    require(data.saveModifiedEpochs() == std::vector<std::string>{path.u8string()}, "Metadata fixture edit did not save");
+    const auto after = fitsMetadataAndExtraImage(path);
+    require(before.cards == after.cards && !before.extraImage.empty() && before.extraImage == after.extraImage &&
+            edges == rawFitsEdges(path), "FITS write-back changed metadata, extra HDU or raw edge samples");
+    const auto saved = observation_io::read(path);
+    require(saved.flux[Rhc] == modified.flux[Rhc] && saved.flux[Lhc] != modified.flux[Lhc],
+            "FITS write-back changed the untouched polarization or lost the edit");
+
+    const auto missingFreq = root / "missing-freq.fits";
+    fs::copy_file(path, missingFreq);
+    editHeader(missingFreq, 2, [](fitsfile* file, int& status) {
+        fits_delete_key(file, "FREQ", &status);
+    });
+    const auto undefinedDate = root / "undefined-date.fits";
+    fs::copy_file(path, undefinedDate);
+    editHeader(undefinedDate, 2, [](fitsfile* file, int& status) {
+        fits_update_key_null(file, "DATE-OBS", nullptr, &status);
+    });
+    const auto malformedDoppler = root / "malformed-doppler.fits";
+    fs::copy_file(path, malformedDoppler);
+    editHeader(malformedDoppler, 2, [](fitsfile* file, int& status) {
+        char value[] = "2.0 km/s";
+        fits_update_key(file, TSTRING, "DOPP_VTO", value, nullptr, &status);
+    });
+    expectError([&] { observation_io::read(missingFreq); }, "FREQ in spectral extension (HDU 1): missing");
+    expectError([&] { observation_io::read(undefinedDate); }, "DATE-OBS in spectral extension (HDU 1): undefined");
+    expectError([&] { observation_io::read(malformedDoppler); }, "DOPP_VTO in spectral extension (HDU 1): malformed");
+    const auto selected = data.observation(0).properties();
+    for (std::size_t workers : {1U, 4U}) {
+        data.setLoadConfiguration({workers, 1});
+        expectError([&] { data.load({path.u8string(), undefinedDate.u8string(), missingFreq.u8string()}); },
+                    undefinedDate.u8string() + ": Required FITS keyword DATE-OBS");
+        require(data.size() == 3 && data.observation(0).properties() == selected,
+                "Invalid required metadata changed the published dataset");
+    }
+
+    const auto avr = root / "optional.avr";
+    makeAvr(avr);
+    std::istringstream stream(readFile(avr));
+    std::string line, changed;
+    for (int i = 1; std::getline(stream, line); ++i) {
+        if (i == 2) line = "bad 56 17 62 1 49.125";
+        if (i == 4) line = "0 0 bad 15";
+        if (i == 7) line = "";
+        if (i == 12) line = " ";
+        changed += line + '\n';
+    }
+    writeFile(avr, changed);
+    const auto legacy = observation_io::read(avr);
+    require(legacy.source.empty() && std::isnan(legacy.systemTemperature) &&
+            *legacy.metadataValue("AZ") == MetadataValue(0.) &&
+            *legacy.metadataValue("SRC_RA") == MetadataValue(MetadataState::Malformed) &&
+            *legacy.metadataValue("SRC_DEC") == MetadataValue(std::string("62d01m49.125s")),
+            "An unavailable AVR diagnostic discarded usable pointing or spectra");
+    std::cout << "Typed FITS/AVR metadata, Tsys gaps, precedence and write-back passed.\n";
 }
 
 void testParallelLoading(const fs::path& root, const fs::path& early, const fs::path& late)
@@ -821,10 +1267,13 @@ int main(int argc, char** argv)
         fs::copy_file(fixtures / lateFixture, late);
         testUnits(output, early);
         testPrecisionStorage(output, early);
+        testDerivedRows(early);
+        testAdaptiveStorage(output, early);
         testSnapshotExports(output, early);
         testLoading(output, early, late);
         testGrids(output, early, late);
         testLegacyNumericKeywords(output, early);
+        testMetadata(output, early, late);
         testParallelLoading(output, early, late);
         testWriteBack(output, early, late);
         testCalibration(output);

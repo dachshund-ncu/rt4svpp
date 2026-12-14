@@ -1,5 +1,8 @@
 ﻿#include "UI/export_destination.h"
+#include "UI/spectrum_3d_widget.h"
+#include "UI/sidelobe_analysis_widget.h"
 #include "UI/rendering_diagnostics.h"
+#include "interface/storage_settings.h"
 #include "body.h"
 #include "UI/update_notifications.h"
 #include "interface/cli_runner.h"
@@ -228,7 +231,6 @@ body::body(
     connect(dynspecWidget, &heat_map_widget::addSpectrumRequested, this,
             [this](int epoch, Polarization polarization) {
         ssWidget->addSpectrumToPlot(epoch, polarization);
-        ssWidget->setDefaultRangeSlot();
     });
     connect(dynspecWidget, &heat_map_widget::addLightCurveRequested, this,
         [this](double, Polarization polarization) {
@@ -289,6 +291,9 @@ body::body(
             break;
         case vbox_mainw::LightCurve:
             if (!dataTable.empty()) showView(lightCurveWidget);
+            break;
+        case vbox_mainw::Spectrum3D:
+            displaySpectrum3D();
             break;
         case vbox_mainw::NoView:
             break;
@@ -371,6 +376,8 @@ void body::closeSession()
         tr("Discard spectrum edits and close the session?")) != QMessageBox::Yes) return;
     showWelcome();
     rms_sec_w->clearData();
+    if(spectrum3D_)spectrum3D_->clearDataset();
+    if(sidelobe_)sidelobe_->clearDataset();
     dynspecWidget->clearDataset();
     dataTable = dataTable.emptyWithCurrentSettings(true);
     currentSession.reset();
@@ -439,6 +446,8 @@ void body::showView(QWidget* view)
     openSingleSpectrumA->setEnabled(showDataset);
     openRmsSectionA->setEnabled(showDataset);
     openLightCurveA->setEnabled(showDataset);
+    openSpectrum3D_->setEnabled(showDataset);
+    openSidelobe_->setEnabled(showDataset);
     auto tab = vbox_mainw::NoView;
     if (displayedView == dynspecWidget)
         tab = vbox_mainw::DynamicSpectrum;
@@ -448,6 +457,8 @@ void body::showView(QWidget* view)
         tab = vbox_mainw::RmsSection;
     else if (displayedView == lightCurveWidget)
         tab = vbox_mainw::LightCurve;
+    else if (spectrum3D_ && displayedView == spectrum3D_)
+        tab = vbox_mainw::Spectrum3D;
     left_hand_list->setActiveView(tab);
     updateBar();
     if (displayedView) {
@@ -500,7 +511,7 @@ void body::makeActions()
     openExportDynSpectrumA->setText("Export dynamic spectrum");
     //openCalibrateSectionA->setText("Open calibrate section");
     darthModeA->setText("Darth Mode");
-    setRmsChannelsA->setText("Set channels for RMS calculation");
+    setRmsChannelsA->setText("Noise estimator and windows…");
     darthModeA->setCheckable(true);
     darthModeA->setChecked(true);
     showIonDS->setCheckable(true);
@@ -511,6 +522,9 @@ void body::makeActions()
     // --
     advancedM->addAction(openDynamicSpectrumA);
     advancedM->addAction(openSingleSpectrumA);
+    openSpectrum3D_=advancedM->addAction(tr("3D Spectrum"),this,&body::displaySpectrum3D);
+    openSidelobe_=advancedM->addAction(tr("Sidelobe Analysis"),this,&body::displaySidelobe);
+    openSidelobe_->setObjectName("openSidelobeAnalysis");
     openLightCurveA->setText(tr("Show light curve"));
     advancedM->addAction(openLightCurveA);
     connect(openLightCurveA, &QAction::triggered, this, [this] {
@@ -567,7 +581,7 @@ void body::makeActions()
     dynspecWidget->setColorGradient(static_cast<rt4plot::Palette>(selectedColor->data().toInt()));
     auto* exportSettingsAction = advancedM->addAction(tr("Export settings…"));
     connect(exportSettingsAction, &QAction::triggered, this, &body::showExportSettings);
-    renderingControls=new RenderingControls(*this,*advancedM,plotResources);
+    renderingControls=new RenderingControls(*this,*advancedM,plotResources,dataTable);
     advancedM->addSeparator();
     advancedM->addAction(setRmsChannelsA);
     advancedM->addSeparator();
@@ -618,19 +632,32 @@ void body::makeActions()
     dynSpecM->addSeparator();
     dynSpecM->addMenu(colors);
     dynSpecM->addAction(logScale);
+    auto* observationGaps = dynSpecM->addAction(tr("Observation gaps…"));
+    observationGaps->setObjectName("dynamicSpectrumObservationGaps");
+    connect(observationGaps, &QAction::triggered, dynspecWidget, &heat_map_widget::configureObservationGaps);
+    auto* exportMapImage = dynSpecM->addAction(tr("Export plot as PNG…"));
+    exportMapImage->setObjectName("dynamicSpectrumExportPng");
+    connect(exportMapImage, &QAction::triggered, this, [this] {
+        if (dataTable.empty()) return;
+        const auto suggested = (std::filesystem::u8path(working_directory) / "dynamic-spectrum.png").u8string();
+        const auto destination = chooseExportPath(this, suggested);
+        if (!destination) return;
+        auto* chart = dynspecWidget->heatMapPlot;
+        if (!chart->exportRaster(QString::fromStdString(*destination), chart->size(), chart->devicePixelRatioF()))
+            QMessageBox::warning(this, tr("Export error"), tr("Could not save the Dynamic Spectrum PNG."));
+        else if (automaticExportDestination()) popupMessage("Dynamic Spectrum exported", "Saved PNG to " + *destination);
+    });
     dynSpecM->addSeparator();
     dynSpecM->addAction(normalize);
     dynSpecM->addAction(cancelNormalize);
     dynSpecM->addSeparator();
     dynSpecM->addAction(showCV);
     // -----------------------
-    exportAllSpectraA->setText("Export all spectra to ASCII");
-    displayOnSingleSpecA->setText("Display marked epoch on plot");
-    setDefaultRangeA->setText("Autorange plot");
-    eraseLastGraphA->setText("Erase last added epoch from plot");
-    exportSpectraFromGraphA->setText("Save epochs from plot to ASCII");
+    exportAllSpectraA->setText(tr("Export all observations…"));
+    setDefaultRangeA->setText(tr("Reset plot range"));
+    eraseLastGraphA->setText(tr("Remove last trace"));
+    exportSpectraFromGraphA->setText(tr("Export plotted observations…"));
     // --
-    singSpecM->addAction(displayOnSingleSpecA);
     singSpecM->addAction(eraseLastGraphA);
     singSpecM->addAction(setDefaultRangeA);
     singSpecM->addSeparator();
@@ -662,7 +689,7 @@ void body::makeActions()
     showSelSpectrumA->setText("Show selected spectrum");
     rescaleA->setText("Rescale");
     // -
-    exportRmsVsTimeA->setText("Export RMS vs Time");
+    exportRmsVsTimeA->setText("Export noise vs time");
     exportSintVsTimeA->setText("Export Sint vs Time");
     exportTsysVsTimeA->setText("Export Tsys vs Time");
     exportAllParameA->setText("Export all of the above");
@@ -735,7 +762,6 @@ void body::connectActionsInSuperBar()
     QObject::connect(showCV, SIGNAL(triggered()), dynspecWidget->cv, SLOT(show()));
     // -------
     QObject::connect(exportAllSpectraA, SIGNAL(triggered()), ssWidget, SLOT(saveAllSpectraToGnuplotSlot()));
-    QObject::connect(displayOnSingleSpecA, SIGNAL(triggered()), ssWidget, SLOT(add()));
     QObject::connect(setDefaultRangeA, SIGNAL(triggered()), ssWidget, SLOT(setDefaultRangeSlot()));
     QObject::connect(eraseLastGraphA, SIGNAL(triggered()), ssWidget, SLOT(pop()));
     QObject::connect(exportSpectraFromGraphA, SIGNAL(triggered()), ssWidget, SLOT(savePlotsOnSingleSpectrumSlot()));
@@ -744,6 +770,11 @@ void body::connectActionsInSuperBar()
     QObject::connect(stokesVA, SIGNAL(triggered()), this, SLOT(checkboxPolRmsWrapperAction()));
     QObject::connect(stokesLHCA, SIGNAL(triggered()), this, SLOT(checkboxPolRmsWrapperAction()));
     QObject::connect(stokesRHCA, SIGNAL(triggered()), this, SLOT(checkboxPolRmsWrapperAction()));
+
+    rms_sec_w->bindObservationSelection([this](auto identity){dynspecWidget->selectObservation(identity);});
+    connect(dynspecWidget,&heat_map_widget::observationSelectionChanged,rms_sec_w,[this]{
+        rms_sec_w->showObservationSelection(dynspecWidget->selectedObservation());
+    });
 
     QObject::connect(rms_sec_w->IOnRms, SIGNAL(clicked()), this, SLOT(checkboxPolRmsWrapperButton()));
     QObject::connect(rms_sec_w->VOnRms, SIGNAL(clicked()), this, SLOT(checkboxPolRmsWrapperButton()));
@@ -1056,11 +1087,17 @@ void body::connectButtonsOnRmsSelection()
 
 void body::setNewRMSChannels()
 {
-    if (!runDataAction(this, "RMS channel error", [this] {
-            dataTable.setRmsWindows(selectorOfRMS->getValuesFromBoxes());
+    if (!runDataAction(this, "Noise estimation error", [this] {
+            const auto windows = selectorOfRMS->getValuesFromBoxes();
+            dataTable.setNoiseConfiguration(windows, selectorOfRMS->estimator(), windows != dataTable.rmsWindows());
         }))
         return;
     selectorOfRMS->setVisible(false);
+    if (currentSession) {
+        currentSession->options.noiseEstimator = dataTable.noiseEstimator();
+        currentSession->noiseWindows = dataTable.customRmsWindows();
+        session_history::update(*currentSession);
+    }
     // ----------
     dynspecWidget->displayMetadataChanged();
     dynspecWidget->updateHeatMap();
@@ -1078,6 +1115,8 @@ void body::showRmsSelector()
 //        QMessageBox::information(&window, tr("Error!"), tr("Please, load data first!"));
         return;
     }
+    selectorOfRMS->setValuesOfBoxes(dataTable.rmsWindows());
+    selectorOfRMS->setEstimator(dataTable.noiseEstimator());
     selectorOfRMS->show();
 }
 
@@ -1173,6 +1212,46 @@ void body::performExtraction()
     if (automaticExportDestination()) popupMessage("Message to you", message);
 }
 //-------------------------------------------------------------------------------
+
+void body::displaySidelobe()
+{
+    if(dataTable.empty())return;
+    if(!sidelobe_){
+        sidelobe_=new SidelobeAnalysisWidget(dataTable,plotResources,&window);
+        sidelobe_->hide();
+        sidelobe_->setDarkMode(darthModeA->isChecked());
+    }
+    sidelobe_->activate(int(dynspecWidget->xIndex),dynspecWidget->selectedPolarization(),
+        QString::fromStdString(working_directory));
+    showView(sidelobe_);
+}
+
+void body::displaySpectrum3D()
+{
+    if(dataTable.empty())return;
+    if(!dynspecWidget->firstPlotDone)dynspecWidget->firstPlotOnDynamicSpectrum();
+    if(!spectrum3D_){
+        spectrum3D_=new Spectrum3DWidget(*dynspecWidget,plotResources,&window);
+        spectrum3D_->hide();
+        spectrum3D_->setDarkMode(darthModeA->isChecked());
+        connect(dynspecWidget,&heat_map_widget::nativeSelectionChanged,spectrum3D_,&Spectrum3DWidget::selectNative);
+        connect(dynspecWidget,&heat_map_widget::nativeSpectraChanged,spectrum3D_,&Spectrum3DWidget::rowsChanged);
+        connect(dynspecWidget,&heat_map_widget::gapConfigurationChanged,spectrum3D_,&Spectrum3DWidget::gapConfigurationChanged);
+        connect(spectrum3D_,&Spectrum3DWidget::nativeSelected,dynspecWidget,&heat_map_widget::setMapPressed);
+        connect(spectrum3D_,&Spectrum3DWidget::gapSettingsRequested,dynspecWidget,&heat_map_widget::configureObservationGaps);
+        connect(spectrum3D_,&Spectrum3DWidget::pngRequested,this,[this]{
+            const auto suggested=(std::filesystem::u8path(working_directory)/"3d-spectrum.png").u8string();
+            const auto destination=chooseExportPath(this,suggested);
+            if(!destination)return;
+            if(!spectrum3D_->exportPng(QString::fromStdString(*destination)))
+                QMessageBox::warning(this,tr("Export error"),tr("Could not save the 3D Spectrum PNG."));
+            else if(automaticExportDestination())popupMessage("3D Spectrum exported","Saved PNG to "+*destination);
+        });
+    }
+    spectrum3D_->refreshDataset();
+    spectrum3D_->selectNative(int(dynspecWidget->xIndex),dynspecWidget->hasSelectedChannel()?int(dynspecWidget->yIndex):-1);
+    showView(spectrum3D_);
+}
 
 // - wyswietla w programie sekcje "single spectrum"
 void body::display_single_spectrum()
@@ -1711,30 +1790,22 @@ void body::calculate_spectral_index()
     const int max = minmax[1];
 
     const double relativeError = SpectralIndexWidget->relativeErrorBox->value();
-    try {
-        dataTable.spectralIndex4Pol(min, max, relativeError);
-    } catch (const std::exception& error) {
-        popupMessage("Variability calculation error", error.what());
-        return;
-    }
+    using Product = spectral_container::VariabilityProduct;
+    const std::array products{Product::VI, Product::FI, Product::ReducedChiSquared};
+    const auto paths = chooseGroupedExportPaths(this, tr("Export variability spectra"), {
+        {tr("Variability index (VI)"), dataTable.getVIFileName(min, max)},
+        {tr("Fluctuation index (FI)"), dataTable.getFIFileName(min, max)},
+        {tr("Reduced chi-squared"), dataTable.getChi2RedFileName(min, max)}
+    });
+    if (!paths) return;
 
-    // Build output message
-    std::string message =
-        "Spectral-indexed over epochs: " +
-        std::to_string(min) + " -> " +
-        std::to_string(max) + "\n";
-
-    message += "VI Saved to " +
-        dataTable.getVIFileName(min, max) + "\n";
-
-    message += "FI Saved to " +
-        dataTable.getFIFileName(min, max) + "\n";
-
-    message += "Chi2Red Saved to " +
-        dataTable.getChi2RedFileName(min, max) + "\n";
-
-    closeSPINDSection();
-    popupMessage("Message to you", message);
+    spectral_analysis::VariabilitySpectra result;
+    if (!runDataAction(this, tr("Variability calculation error"), [&] {
+            result = dataTable.variabilitySpectra(min, max, relativeError);
+        })) return;
+    if (writeGroupedExports(this, *paths, [&](std::size_t index, const std::string& path) {
+        dataTable.exportVariabilitySpectrum(products[index], min, max, relativeError, result, path);
+    })) closeSPINDSection();
 }
 
 void body::save_all_to_gnuplot_slot()
@@ -1836,6 +1907,8 @@ void body::set_dark_mode(bool mode)
 
     dynspecWidget->darthMode(mode);
     ssWidget->darthMode(mode);
+    if(spectrum3D_)spectrum3D_->setDarkMode(mode);
+    if(sidelobe_)sidelobe_->setDarkMode(mode);
     lightCurveWidget->darthMode(mode);
     rms_sec_w->darthMode(mode);
     left_hand_list->darthMode(mode);
@@ -2276,7 +2349,8 @@ void body::popupMessage(std::string message_type, std::string message_text)
 
 bool body::runLoading(
     const std::function<void(const spectral_container::ProgressCallback&,
-                             const spectral_container::CancelCallback&)>& loader)
+                             const spectral_container::CancelCallback&)>& loader,
+    const std::atomic<bool>& warnFull, bool* retryLazy)
 {
     // The main window remains alive throughout the nested GUI event loop.
     // An application-modal dialog prevents conflicting user mutations. Only
@@ -2302,7 +2376,12 @@ bool body::runLoading(
     bar->setRange(0, 0);
     auto* button = new QPushButton(tr("Cancel"), &dialog);
     button->setObjectName("cancelObservationLoading");
+    auto* storageWarning = new QLabel(tr("The estimated Exact Full load exceeds the available memory budget. You can cancel and choose Memory efficient storage."), &dialog);
+    storageWarning->setWordWrap(true);
+    storageWarning->setObjectName("storageLoadWarning");
+    storageWarning->hide();
     layout->addWidget(label);
+    layout->addWidget(storageWarning);
     layout->addWidget(bar);
     layout->addWidget(button, 0, Qt::AlignRight);
     dialog.setMinimumWidth(350);
@@ -2360,6 +2439,7 @@ bool body::runLoading(
     QTimer progressTimer;
     connect(&progressTimer, &QTimer::timeout, &dialog, [&] {
         if (cancelled.load()) return;
+        storageWarning->setVisible(warnFull.load());
         const auto maximum = total.load();
         const auto count = current.load();
         if (!maximum) return;
@@ -2384,8 +2464,12 @@ bool body::runLoading(
     if (cancelled.load()) return false;
     if (failure) {
         QString message = tr("Unknown observation loading error");
+        bool canRetryLazy = false;
         try {
             std::rethrow_exception(failure);
+        } catch (const StorageAllocationError& error) {
+            message = QString::fromUtf8(error.what());
+            canRetryLazy = retryLazy && error.attempted == ExactStorage::Full;
         } catch (const std::exception& error) {
             message = QString::fromUtf8(error.what());
         } catch (...) {}
@@ -2394,7 +2478,9 @@ bool body::runLoading(
                                 message, QMessageBox::Ok, this);
         errorDialog.setObjectName("sessionLoadError");
         errorDialog.setTextFormat(Qt::PlainText);
+        auto* retry = canRetryLazy ? errorDialog.addButton(tr("Retry with Memory efficient storage"), QMessageBox::ActionRole) : nullptr;
         errorDialog.exec();
+        if (retry && errorDialog.clickedButton() == retry) *retryLazy = true;
         return false;
     }
     return true;
@@ -2408,11 +2494,18 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     if (!confirmDiscardEdits())
         return;
 
-    // Saved CLI operations use the same RMS windows as a fresh headless launch.
-    auto staged = dataTable.emptyWithCurrentSettings(!session.options.hasOperations());
+    // A recorded session restores its own windows. Fresh interactive
+    // sessions still inherit explicitly configured windows from the active dataset.
+    auto staged = dataTable.emptyWithCurrentSettings(session.id.isEmpty() && !session.options.hasOperations());
+    staged.setStoragePreference(configuredSpectralStorage());
+    staged.setReplacementFootprint(dataTable.storagePayload().accounted());
     lightCurveWidget->cancelAnalyses();
-    if (!runLoading([&](const auto& progress, const auto& cancelled) {
-        session.load(staged, progress, cancelled);
+    std::atomic<bool> warnFull{false};
+    const auto load = [&](const auto& progress, const auto& cancelled) {
+        session.load(staged, progress, cancelled, [&](const StorageDecision& decision) {
+            warnFull.store(decision.warnFull);
+            if (decision.warnFull) std::cerr << "Spectral storage warning: " << decision.reason << '\n';
+        });
         if (session.options.hasOperations()) {
             const auto checkCancelled = [&] {
                 progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
@@ -2421,8 +2514,16 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
             CliRunner::process(staged, session.options, std::cout, checkCancelled);
         }
         progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
-    }))
-        return;
+    };
+    bool retryLazy = false;
+    if (!runLoading(load, warnFull, &retryLazy)) {
+        if (!retryLazy) return;
+        warnFull.store(false);
+        session.options.storageMode = StoragePreference::ExactLazy;
+        if (!runLoading(load, warnFull)) return;
+    }
+    // A command-line override or a one-time retry applies to this load.
+    session.options.storageMode.reset();
 
     closeOtherSections();
     hideNormalizationWindow();
@@ -2431,6 +2532,8 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     if (rms_sec_w->popupWindowOpened)
         rms_sec_w->closePopupWindowSlot();
     rms_sec_w->clearData();
+    if(spectrum3D_)spectrum3D_->clearDataset();
+    if(sidelobe_)sidelobe_->clearDataset();
     dynspecWidget->clearDataset();
     dataTable = std::move(staged);
     working_directory = session.workingDirectory.toStdString();
@@ -2439,6 +2542,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     if (!keepView || displayedView == welcome)
         showView(dynspecWidget);
     else if(displayedView==rms_sec_w)rms_sec_w->fillWithData();
+    else if(sidelobe_ && displayedView==sidelobe_)displaySidelobe();
     resumableView = displayedView;
 }
 
@@ -2456,6 +2560,11 @@ void body::refreshLoadedDataset()
     dynspecWidget->xIndex = 0;
     dynspecWidget->yIndex = 0;
     dynspecWidget->firstPlotOnDynamicSpectrum();
+    if(spectrum3D_ && displayedView==spectrum3D_){
+        spectrum3D_->refreshDataset();
+        spectrum3D_->selectNative(int(dynspecWidget->xIndex),
+            dynspecWidget->hasSelectedChannel()?int(dynspecWidget->yIndex):-1);
+    }
 
     ssWidget->reset();
     lightCurveWidget->reset();
@@ -2475,6 +2584,8 @@ body::~body()
 {
     delete renderingControls;
     // Release borrowed renderer resources while the dataset and manager live.
+    delete spectrum3D_;
+    delete sidelobe_;
     delete lightCurveWidget;
     delete rms_sec_w;
     delete ssWidget;

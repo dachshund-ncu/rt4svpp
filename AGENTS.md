@@ -10,11 +10,14 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 | `interface/cli.{h,cpp}` | Standard C++ argument parser and `CliOptions`. Positional paths and repeatable `--input` supply inputs and quoted filename patterns. Shell-expanded paths are accepted. `--flagged_files` selects a flag list. Batch export options select DAT (default), TXT or CSV, CSV delimiter and optional ISO/velocity provenance. |
 | `interface/cli_runner.cpp` | Coordinates headless loading and shares batch processing with restored GUI sessions. Resolves `all` against the shortest observation for AOV and the loaded epoch count for AOT. Validates bounds and time-averaging grids before writing, runs all `--aov` operations before `--aot`, and reports paths after successful writes. A scoped batch configuration temporarily overrides all four export preferences and restores them on exit. Optional GUI-worker cancellation checkpoints run between exports. Ranges are inclusive and 1-based. |
 | `interface/session.{h,cpp}`, `UI/welcome_widget.*` | Session definitions and the Welcome screen. History stores up to 20 successful opens in versioned JSON under `Sessions/history` in the same `QSettings` store. A recent session has its own working directory, inputs, flag file, averaging ranges, CLI export configuration and last resolved paths. |
+| `data/sidelobe_analysis.*`, `interface/maser_catalogue.*`, `interface/sidelobe_diagnostic.*`, `UI/sidelobe_analysis_widget.*` | Read-only theoretical RT4 beam model, spherical geometry, local MaserDB catalogue, candidate analysis and QPlotOC diagnostic workspace. |
 | `interface/update_checker.*`, `UI/update_notifications.*` | GUI-only update checks against GitHub's latest stable release endpoint. The checker uses Qt Network asynchronously and persists the enabled preference, most recent attempt, rate-limit backoff and skipped version under `Updates/` in `QSettings`. The UI adds Advanced menu actions and presents the check result, passes the validated returned project release URL to the desktop browser and offers a copy fallback. |
 | `body.{h,cpp}` | `QMainWindow` controller. Builds menus and the central layout, manages view switching and theming, stages asynchronous loads and reloads on one orchestration QThread (bounded decoder workers where CFITSIO is reentrant), publishes on the GUI thread, and calls processing methods from slots. `QSettings` under `NCU` / `RT4SV++` stores geometry, dark mode, export format, CSV delimiter, optional ISO timestamps and `Export/includeVelocityInfo` (default false), `Export/automaticDestination` (default false), and the dynamic spectrum preferences `DynamicSpectrum/logScale` and `DynamicSpectrum/colorGradient`. |
-| `data/spectral_container.{h,cpp}`, `data/observation.{h,cpp}` | Qt-independent dataset and observation records. The dataset owns its records, coordinates bounded deterministic batch decoding with runtime fallback, validates and publishes loads, provides const access, and coordinates processing for both entry points. Observation properties are formatted from the record's metadata. |
+| `data/spectral_container.{h,cpp}`, `data/observation.{h,cpp}` | Qt-independent dataset and observation records. The dataset owns its records, coordinates bounded deterministic batch decoding with runtime fallback, validates and publishes loads, provides const access, and coordinates processing for both entry points. Observation properties are formatted on demand from typed declarations in the selected record. |
 | `data/velocity_grid.h` | Non-owning ascending physical bin geometry over native monotone SharedAxis, nearest covered native sample and inclusive center intervals. |
-| `data/spectral_storage.h` | Lossless Float32 native circular rows where safe, double authoritative access and promoted edits; shared immutable exact double coordinate arrays. |
+| `data/temporal_coverage.h` | Float64 distinct-epoch geometry, stable duplicate representatives, shared gap detection and coverage, and an adjacency query that covers epochs skipped by visual LOD. |
+| `data/spectral_storage.h` | Lossless native circular rows, exact lazy or stored Float64 Stokes rows, independent overrides, and shared immutable double coordinate arrays. |
+| `data/storage_policy.*`, `data/system_memory.cpp`, `interface/storage_settings.h` | Qt-independent pre-load sizing and exact mode resolution, native memory probes, and the shared QSettings preference used by Desktop and CLI. |
 | `data/observation_io.*`, `data/observation_flags.*` | Local input classification, list resolution, per-record direct CFITSIO/AVR decoding, runtime reentrancy check, staged format-specific write-back, and flag-list I/O. Already decoded observations can also initialize a dataset directly. |
 | `data/time_series_analysis.*` | Qt-independent exact-MJD-deduplicated time-series preparation, weighted floating-mean GLS, spectral windows, Baluev FAP, phase/model and reproducible exports. |
 | `data/spectral_analysis.*` | Channel and grid validation, Stokes conversion, RMS, integration, averaging, peak extraction, and VI/FI/reduced χ². Computations work on const observation records or rows. |
@@ -24,9 +27,12 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 | `data/export_table.h` | Shared export stream with checked open, write, and close. The row writer handles fixed-width text and CSV. CSV uses the classic locale and quotes fields that contain the delimiter, quotes, or line breaks. |
 | `UI/heat_map_widget.*` | Application-side native nonuniform Dynamic Spectrum camera, color policy, native sample selection, linked previews and separate Material panels. |
 | `UI/plot/` | Shared QPlotOC infrastructure: QWidget Chart and RenderHost, native GL 3.3/software canvases, indexed non-owning series, exact statistics, shared bounded ResourceManager with runtime backend control and generic renderer telemetry, separately embeddable ColorScaleWidget and authoritative ColorMapping. |
+| `UI/plot/software_strokes.*` | Antialiased wide native spectra and connected solid curves for the independent software canvas and PNG export. Visible plot data feed bounded pixel bands. Dash-phase scratch preserves native continuity across parallel stripes. |
+| `UI/single_spec_widget.*`, `UI/spectrum_workspace_models.*`, `data/spectrum_comparison.h` | Collected native trace management and exact nearest-native amplitude comparison. Trace identities combine dataset generation, observation index and polarization. |
+| `UI/scientific_stroke.h` | Shared application stroke roles. Ordinary traces are 1.5 logical px and the existing emphasis role is 2.5 logical px. |
 | `UI/rendering_diagnostics.*` | RT4SV++ rendering preferences, permanent status-bar controls and modeless Material diagnostics. QSettings, platform process RSS and JSON export stay outside QPlotOC. |
 | `UI/light_curve_widget.*`, `UI/time_series_widget.*` | Compact collected-curve list with immutable shared snapshots and closable independent Time Series Analysis tabs, one bounded shared computation queue. Ordinary collection keeps duplicates; analysis only retains first valid exact MJD after epoch/validity filtering. |
-| `UI/export_destination.*` | Native single-file chooser and compact batch directory/prefix form; persisted automatic destination preference. |
+| `UI/export_destination.*` | Native single-file chooser, batch directory/prefix form and shared grouped diagnostics/variability preflight. The grouped form validates all paths and replacements before writing, and reports completed outputs if a later write fails. The automatic destination preference defaults to false. |
 | `resources.qrc`, `styles/`, `images/` | Compiled stylesheets at `:/styles/...` and Lucide action icons at `:/images/lucide/...`. `:/images/deathstaradder.svg` is the application and welcome-screen icon. `:/images/logo-umk-en.png` is the institutional logo. [Icon mapping and packaging](README-PACKAGING.md#ui-icon-source). |
 | `sample_data/`, `tests/` | Cepheus A FITS observations, a list (`lista`), two flag files, and standalone parser, numerical, and observation lifecycle regression tests. The `_AVR.fits` files contain FITS binary tables. |
 
@@ -40,8 +46,9 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 - `UI/heat_map_widget.*` displays the dynamic spectrum by sorted epoch and velocity. Selection drives the crosshair, spectrum at the selected epoch, light curve at the persistent reference velocity, and the observation details. The view has a wrapping toolbar for polarization, range controls, rotation, flagging, saving edits, and exporting the selected spectrum or light curve. Right-click within the plot for **Add to Single Spectrum View** or **Add to Light Curve View**. Both use the persistent crosshair sample and active polarization, not the pointer position. The former adds the full native spectrum; the latter adds a raw nearest-native-velocity curve with explicit missing coverage. Both keep Dynamic Spectrum open.
 - Middle-drag pans both axes, wheel over an axis zooms it and wheel inside the plot zooms both; left drag box-zooms (8 logical px activation, 10 px minimum each side), Escape cancels. Hover tooltip reports the native sample without changing persistent selection. L/P/D/G set the corresponding viewport edge and valid analysis bound, but all samples remain navigable. **Reset zoom**, **Reset heat map** and **B** all restore the complete dataset extent and analysis bounds, preserving selection, polarization, and normalization.
 - `UI/light_curve_widget.*` collects velocity-aligned and AOV curves independently of the live preview; markers, lines, RMS bars, legend, independent viewport, remove/clear/reset and export controls. AOV defaults to velocity bounds; reference channels identify a specific epoch and convert to its physical center interval. Queue multiple independent intervals, Export or Add to Light Curve View; exports use captured per-epoch native bounds and identity. Advanced export settings optionally append velocity provenance to TXT/CSV. Select a collected curve and use **Periodogram** from its context menu/button: an independent analysis tab uses its exact-MJD first-valid deduplicated input, not its plotted points or viewport; Search and Peaks / fold subpanels expose GLS/window/phase/export controls. Amplitude-unit declarations are diagnostic only; mixed-unit curves use all numerically valid samples within selected MJD bounds, with exact-MJD deduplication unchanged. Each tab has its own phase offset control, with the selected period and stable/manual reference anchor determining the effective MJD.
-- `UI/contentviewer.*` shows the selected observation's filename, absolute path, and metadata in a read-only two-column table. The Copy shortcut and context menu copy selected cells as tab-separated text.
-- `UI/single_spec_widget.*` overlays selected epoch spectra and exports them. The side list highlights each epoch while any of its traces is plotted. **Show legend** toggles the epoch and polarization labels. Traces use a fixed palette adapted to each theme and varying line styles when the palette repeats. `UI/rms_sec_widget.*` displays RMS, Tsys, and integrated flux versus MJD, with synchronized selections and a spectrum popup. The diagnostic workspace defaults to full native velocity integration, with explicit inclusive physical bounds in its Integration tab. It lazily prepares providers and asynchronously computes missing results; unchanged reactivation preserves the camera/selection and cached data. `UI/rms_selector.*` configures the two RMS windows.
+- `UI/contentviewer.*` shows the selected observation's filename, absolute path, and grouped metadata in a read-only two-column table. Tooltips show exact values and available FITS keyword/HDU provenance. The Copy shortcut and context menu copy selected cells as tab-separated text at full precision. A closed panel defers formatting.
+- **Single Spectrum** receives one native trace at a time from the Dynamic Spectrum context menu, which uses the persistent observation selection and active polarization. The Traces tab lists only collected traces and controls visibility and removal. Repeated adds select or reveal the same generation/observation/polarization pair. The Compare tab reports the native bin covering a velocity entered numerically or selected with a plot click. Its rows distinguish uncovered velocities from nonfinite native amplitudes. **Export plotted observations** writes each represented observation once with all four native polarizations, including observations represented by hidden traces. **Export all observations** remains dataset-wide.
+- `UI/rms_sec_widget.*` displays RMS, Tsys, and integrated flux versus MJD, with synchronized selections and a spectrum popup. The diagnostic workspace defaults to full native velocity integration, with manual inclusive physical bounds or a captured Dynamic Spectrum velocity viewport in its Integration tab. The plot-side Export button uses the displayed result and revision. It lazily prepares providers and asynchronously computes missing results. Unchanged reactivation preserves the camera, selection and cached data. `UI/rms_selector.*` configures the two RMS windows.
 - `UI/integrate_widget.*` supplies the reused two-bound form for integration, averaging, normalization, and light-curve extraction. The standalone integrated flux export defaults to a snapshot of the Dynamic Spectrum physical velocity camera and offers a Use current viewport button; full native range and reference-channel modes remain available, and all observation times are always included. `UI/varcoefscalcwidget.*` supplies the epoch bounds and fractional calibration uncertainty for variability coefficients. `UI/export_dynamic_spectrum_widget.*` supplies export bounds. `UI/calsection.*` implements legacy calibration controls whose menu entry is currently disabled.
 - **Advanced → Rendering settings…** and the permanent status-bar Auto/GPU/CPU selector, actual backend indicator and Diagnostics button control the shared renderer at runtime. Rendering preferences are stored as `Rendering/backend` (`auto`, `gpu`, `cpu`) and `Rendering/detailedProfiling` (default false). Existing and future plots inherit the shared choice without reloading or refitting the scientific model. The optional live FPS indicator (`Rendering/showFps`, default true) counts primary visible canvas swap/paint events, not physical display presentation. See the rendering diagnostics section at the end of this guide.
 - **Dynamic Spectrum → Color Scale** selects Jet, Grayscale, Thermal, Polar, Hot, or Cold. **Set log color scale** is in the Dynamic Spectrum menu. The application restores both preferences at startup. Advanced contains **Darth Mode** and **Export settings…**. The top-level **Help** menu is available in every view, including Welcome, and contains **Shortcuts** and **About**. `body::showShortcutHelp` reads the dynamic-spectrum key sequences from the view and lists the observation table's Copy shortcut. `body::showAbout` uses the version set by `main.cpp`.
@@ -53,7 +60,7 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 1. GUI and CLI call the same loader. A single argument may be a FITS file, an AVR file with the leading `???` token, or a text observation list. Multiple arguments are observation paths. Direct paths resolve from the process working directory and list entries from the list's directory. Each accepted record stores its absolute path and basename.
 2. The default `flagged_obs.dat` is optional and resolves beside the first input observation. A custom relative flag path resolves from the working directory. Flagging adds a basename to the active flag file and takes effect on reload. GUI Reload reopens the active definition in its saved working directory, including re-expanding a dynamic pattern and reading the current list and flags.
 3. Loading builds and validates a separate set of observations, computes RMS, and stably sorts whole records by MJD before publishing the new dataset. Missing, malformed, empty, or entirely flagged input raises an error and leaves the current observations, selection, and edits intact. Progress starts at zero, counts completed and flagged input paths (aggregated on the coordinator in parallel mode), and reaches total only after deterministic validation. Decoder threads own independent handles/results and join before publication or cancellation. The dataset is empty before its first successful load. GUI cancellation and worker failure leave the active data intact; no widgets are accessed from the worker.
-4. Each observation owns four polarization rows, two shared immutable double axes, declared intensity units (or unknown), four RMS values, dates and astronomical metadata, normalization coefficients, file identity and format, and its edit state. FITS extension 1 must be a binary table with scalar `Pol 1` and `Pol 2` samples. FITS samples are reversed to align with increasing velocity and `I = (LHC + RHC) / 2`, `V = (RHC - LHC) / 2`. AVR reads I, V, LHC, and RHC independently at fixed record offsets and converts recorded milli-units. Both formats mask 24 samples at each edge. Velocity is in km/s and frequency in MHz in the model. FITS TUNITn at actual named polarization column takes priority over BUNIT fallback; blank/missing is undeclared. Mixed units (including known vs unknown) are admitted transactionally. Metadata is informational only: derive I/V unconditionally in Float64 from structurally valid LHC/RHC, propagate genuine missing samples, and keep both independent effective declarations. No K/Jy conversion or inferred unit. Native unscaled E circular rows use Float32; scaled E is compacted only on exact round-trip, D and derived Stokes remain double. All science arithmetic and MJD/coordinates remain double. Interior FITS nulls outside RMS windows are retained as missing NaN; RMS windows containing missing samples reject rather than change the estimator. Unit metadata never changes RMS calculation or validity. Rotation, calibration and write-back reject incomplete spectra.
+4. Each observation owns four polarization rows, two shared immutable double axes, declared intensity units (or unknown), four RMS values, dates and astronomical metadata, normalization coefficients, file identity and format, and its edit state. FITS extension 1 must be a binary table with scalar `Pol 1` and `Pol 2` samples. FITS samples are reversed to align with increasing velocity and `I = (LHC + RHC) / 2`, `V = (RHC - LHC) / 2`. AVR reads I, V, LHC, and RHC independently at fixed record offsets and converts recorded milli-units. Both formats mask 24 samples at each edge. Velocity is in km/s and frequency in MHz in the model. FITS TUNITn at the actual named polarization column takes priority over the spectral-extension BUNIT fallback. An unavailable declaration after fallback is undeclared. Mixed units (including known vs unknown) are admitted transactionally. Metadata is informational only: derive I/V unconditionally in Float64 from structurally valid LHC/RHC, propagate genuine missing samples, and keep both independent effective declarations. No K/Jy conversion or inferred unit. Native unscaled E circular rows use Float32; scaled E is compacted only on exact round-trip, D and derived Stokes remain double. All science arithmetic and MJD/coordinates remain double. Interior FITS nulls outside RMS windows are retained as missing NaN; RMS windows containing missing samples reject rather than change the estimator. Unit metadata never changes RMS calculation or validity. Rotation, calibration and write-back reject incomplete spectra.
 5. Use zero-based record and channel offsets internally and inclusive, one-based processing bounds at entry points. Legacy shared local-channel ranges (CLI AOV, RMS/normalization) use the shortest observation. Native Dynamic Spectrum uses the union of per-observation physical midpoint bin extents, never a rectangular shared grid. Unique MJD centers define nonuniform time cells; duplicate times share one temporal cell rendered from the first stable dataset observation; all original observations remain navigable. Each epoch retains its complete native spectrum, uncovered bins are transparent, and nearest-velocity light curves resolve its own native channel. Reference-channel AOV converts explicit native center endpoints to a shared physical interval. See Velocity-aware architecture below.
 6. The main window owns the dataset by value and the view widgets borrow it. Line plots borrow native row and immutable science-result providers; the map raster borrows native const values rather than retaining a full matrix. A successful load resets the normalization toggle and edit state. The GUI confirms before discarding pending edits when loading or reloading.
 7. Default analysis export paths use the working directory captured at load and default ASCII paths are beside local inputs. GUI save chooser defaults to those exact paths; automatic destination preserves legacy behavior. Manual batch spectrum exports support directory and prefix. GUI exports default to fixed-width `.txt` and support comma- and semicolon-delimited `.csv`. Headless averaging defaults to legacy fixed-width `.dat` and accepts explicit TXT/CSV using the same exporters. Metadata flags require TXT/CSV; explicit delimiters require CSV. AOV preserves local channel bounds and uses the captured native provenance; AOT retains its existing spectrum columns and fixed-width time range. Known intensity units annotate CSV headings and fixed-width comments without changing data values/order; historical undeclared exports are byte-compatible. Integrated units include km/s. The optional ISO timestamp appears in integration, velocity averaging, extracted light curves, and dynamic spectrum exports. Mixed/uncertain independent results append per-row I/V/LHC/RHC unit fields (including undeclared/uncertain/mixed labels), with a CSV diagnostic status or fixed-width warning. Mixed/uncertain aggregate results record input declarations and warnings; homogeneous historical output is unchanged. A CLI batch validates all bounds and time-averaging grids up front; unit warnings are informational only. File failures are reported when they occur, with already completed exports retained.
@@ -71,14 +78,14 @@ RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio te
 - **Integration.** Full native channel-center extent independently per observation (diagnostic default), or exact inclusive physical velocity bounds (export defaults to the opening Dynamic Spectrum velocity camera). Legacy channel-domain API retains matching-grid validation. No resampling; no coverage returns NaN. Use the actual positive velocity spacing between adjacent channel centres and trapezoidal endpoint weights. The inclusive range selects the endpoint centres, so a singleton has zero width and zero uncertainty. With independent channel noise, the exported uncertainty is the polarization RMS times the square root of the sum of squared channel weights.
 - **Time averaging (AOT).** AOT and variability require matching channel counts and velocity grids, existing numerical and missing-sample checks, not matching unit declarations. At every channel centre, the tolerance is the smaller of `1e-6 km/s` and 0.1% of the reference channel spacing. Average each channel arithmetically across the selected epochs. For independent epoch noise, propagate each polarization's RMS as `sqrt(sum(RMS²)) / N`. A singleton keeps the epoch RMS. Velocity averaging (AOV) and peak-based light curves currently export the input epoch RMS for each polarization.
 - **Variability.** Use the RMS for the corresponding polarization and combine it in quadrature with `fraction × flux`. The GUI default fraction is `0.1` (10%). Reduced χ² uses `N − 1` degrees of freedom. FI uses inverse variance weights, computes the mean RMS over the selected epochs once per polarization, and reports zero for nonpositive excess variance. The regression tests cover singleton and two-epoch ranges with different polarization errors.
-- **RMS windows.** Two disjoint, ordered, inclusive windows are required. Preserve the legacy channels 100–400 and 1648–1948 when they fit the shared channel range. Shorter datasets use scaled defaults. Explicit windows persist across loads and must fit the new dataset. The estimator remains `sqrt(sum(sample²) / (N − 1))`.
+- **RMS windows.** Two disjoint, ordered, inclusive windows are required. Preserve the legacy channels 100–400 and 1648–1948 when they fit the shared channel range. Shorter datasets use scaled defaults. Explicit windows persist across loads and must fit the new dataset. New sessions use the E.4.1 pooled within-region estimate `sqrt((SS_left + SS_right) / (N − 2))`. The named historical mode preserves `sqrt(sum(sample²) / (N − 1))`.
 - **Heat-map normalization.** Divide each displayed polarization and epoch by its mean in the explicitly local selected channel range (not a velocity-aligned interval). A zero or nonfinite divisor makes the affected epoch transparent and its selection value unavailable. The linked spectrum and light curve use the same authoritative displayed samples; normalized preview RMS bars remain hidden.
 - **Dynamic Spectrum color range.** Zoom, pan, and zoom reset recalculate the linear or logarithmic color range from the visible map cells. The lower bound is twice the arithmetic mean of the visible epochs' RMS values with applicable finite native cells for the active polarization. With normalization enabled, divide each RMS by the absolute value of its epoch's normalization coefficient and exclude invalid coefficients. The upper bound is the nearest-rank 99.9th percentile of finite visible flux values. A log scale uses a positive fallback floor for zero RMS and assigns nonpositive samples the lowest color. If the percentile is at or below the floor, extend the upper bound above it to keep a valid range.
 
 ### Plot updates
 
 - All production plots use the shared QPlotOC infrastructure. The controller owns the ResourceManager and Dynamic Spectrum's borrowed DatasetView; native spectral traces share generation and row revision keys. Separate Material map/color-scale QWidget panels hold the generic Chart and ColorScaleWidget. ColorMapping is authoritative; drag/wheel changes only thresholds; navigation, reset, polarization, log-scale and display metadata restore exact automatic thresholds. Palette and selection preserve manual thresholds. Independent software is available for unsupported surfaces or with `RT4SVPP_MAP_BACKEND=software`; unset/auto selects the supported native path. Linked cameras refit horizontal ranges and finite amplitude/error extent; explicit selection refits both. Rotation and write-back invalidate affected sample rows; RMS and normalization invalidate display statistics, not raw samples.
-- Single Spectrum uses native one-pixel spectral strokes, shared GPU sample/axis chunks and bounded dashed stroke viewport geometry while retaining exact full channel data. Wheel zoom updates the axes directly. Wheel zoom, resizes, and visible trace changes queue redraws so multiple updates can share a replot. Changes while hidden defer rendering and any requested fit to the full range until activation. On activation, the view applies the pending fit, synchronizes the viewport and buffer device pixel ratio, and completes a single replot if content, geometry, scale, or a queued update requires one. An unchanged brief view switch preserves resident sample resources and camera; inactive chart surfaces are retired after a short grace period.
+- Single Spectrum uses 1.5 logical px native spectral strokes, shared GPU sample/axis chunks and bounded dashed stroke viewport geometry while retaining exact full channel data. Wheel zoom updates the axes directly. Wheel zoom, resizes, and visible trace changes queue redraws so multiple updates can share a replot. Changes while hidden defer rendering and any requested fit to the full range until activation. On activation, the view applies the pending fit, synchronizes the viewport and buffer device pixel ratio, and completes a single replot if content, geometry, scale, or a queued update requires one. An unchanged brief view switch preserves resident sample resources and camera; inactive chart surfaces are retired after a short grace period.
 - During view switches, the main window updates navigation and menus before showing the incoming view. RenderHost prepares the current logical and physical viewport in its paint pass. The current device pixel ratio and camera determine layout; repaint requests are coalesced by Qt. These changes leave native data, axis ranges, and color normalization intact.
 
 ## Build and verification
@@ -2157,3 +2164,238 @@ Raw per-action science, Chart/geometry preparation, scheduling/paint, uploaded b
 - The standalone Integrate / Integrated Flux Export form now opens in explicit physical velocity interval mode. Capture the current Dynamic Spectrum Y-camera bounds directly in km/s (including fractional/bin-edge positions), using 17 significant digits for exact double round-trip; do not derive them from channel indices or the MJD camera.
 - **Use current viewport** explicitly replaces both bounds and selects velocity interval mode, including from full-native or reference-channel mode. There is no camera-change connection, so subsequent navigation never changes the captured integration selection or triggers integration. All observation epochs remain included. Full-native and reference-channel alternatives remain available; the diagnostic dashboard still defaults to full native range.
 - Focused production and session C++17 builds passed. Offscreen Qt checks: 6 passed, zero failures/skips (new `integrationExportViewportDefaults`, existing native integration workflow, lazy diagnostic activation and integration cache lifecycle, init/cleanup). The new test verifies exact double bounds, independence of later velocity-camera changes, explicit refresh, reopening from latest camera, no computation until export, exact selection cache key and byte-equivalent export of every observation despite a restricted time viewport. Artifacts in `build/integration-viewport/`. No science, cache, async, renderer, other export form, version or release changes in this correction.
+
+### Es ist gut E.1 and E.1.1
+
+The [E.1 verification report](docs/es-ist-gut-e1-report.md) records the notification
+layout fix, grouped export behavior and native stroke experiment. The
+[E.1.1 report](docs/es-ist-gut-e11-report.md) records the software and PNG acceptance
+for 1.5 and 2.5 logical px. OpenGL 3.3 expands resident native sample/axis segments.
+The software canvas and PNG use the bounded stroke rasterizer. Compare native
+widths with `gpu-benchmark --stroke-workload thin,native` and connected solid curves
+with `--stroke-workload generic-thin,generic --stroke-style solid`. Keep the exact
+sample and coordinate oracles unchanged. Mean-centered RMS is an E.4 scientific
+investigation with its own acceptance gate.
+
+### Es ist gut E.2
+
+The [Single Spectrum workspace report](docs/es-ist-gut-e2-report.md) records the
+collected trace management, physical-velocity comparison, export scope
+and measured acceptance. The application borrows native rows through the
+shared DatasetView. Activation work scales with the collected traces. Dataset
+replacement or close clears the workspace.
+The `CONFIG+=single_spectrum_benchmark` target measures workspace actions and
+native frame completion separately.
+
+
+### Es ist gut E.3
+
+The [observation metadata report](docs/es-ist-gut-e3-report.md) records the
+required scientific inputs, optional diagnostic and descriptive values, HDU
+precedence, producer products and verification. FITS requires spectral-extension
+`DATE-OBS`, `FREQ`, `FRQ_RANG`, `VSYS` and `DOPP_VTO` for the established time
+and velocity reconstruction. Primary declarations do not supply those inputs.
+The typed observation record distinguishes unavailable states and retains
+selected provenance. A complete valid Tsys pair uses its existing arithmetic
+mean. An explicit finite legacy `TSYS` supplies the incomplete-pair fallback.
+The diagnostic keeps unavailable epochs as gaps, with an empty CSV field or
+`NA` in fixed-width output. Use disposable files to test metadata and sample
+preservation during FITS write-back.
+
+
+### Es ist gut E.4
+
+The [E.4 report](docs/es-ist-gut-e4-report.md) records the integrated-flux
+dashboard controls and plot-side export. Its viewport snapshot stores physical
+bounds independently of later camera changes and covers all epoch rows.
+Use the same native integration worker and exporter for existing and new
+consumers. The dashboard starts with full native coverage. Standalone export
+starts with the current Dynamic Spectrum velocity viewport and retains explicit
+full-native and reference-channel alternatives.
+
+Dynamic Spectrum's optional Observation gaps setting is a user-defined
+threshold in days, persisted as `DynamicSpectrum/gapThresholdDays` and off
+by default. It draws a clipped time rail between distinct epoch centers
+through the shared plot overlay for CPU, GPU and plot PNG. The rail is
+independent of cells, selection, statistics and scientific exports. Phase
+offset refolds the existing result around the stable anchor and reuses the
+selected-period fit. The Qt regression checks GLS and fit dispatch counters.
+
+The [RMS audit](docs/es-ist-gut-e4-rms-audit.md) records the production kernels,
+cross-project differences and isolated experimental evidence. The maintainer approved the estimator migration in E.4.1. Changes to temporal-cell ownership need separate approval. E.4 generated artifacts are under `build/es-ist-gut-e4/`.
+
+### Es ist gut E.4.1
+
+The [coordinated report](docs/es-ist-gut-e4-1-noise-migration-report.md) records
+the approved noise contract, scientific inventory and verification. Fresh FITS
+and AVR analyses use `pooled_within_region_std_v1` in the configured native
+windows. Historical sessions without an estimator field restore legacy RMS.
+**Advanced → Noise estimator and windows…** and `--noise-estimator legacy`
+provide explicit reproduction. Changing the estimator or windows refreshes the
+noise revision and dependent uncertainty cache. Existing collected curves are
+immutable snapshots and retain their captured estimator and windows. Version
+`2.20` and earlier artifacts are preserved.
+
+The E.4.1 scan-stage correction applies to SALSA and SSDDR reduction. RT4SV++
+analyzes reduced products and keeps pooled noise as its default.
+
+### Es ist gut E.5
+
+The [E.5 report](docs/es-ist-gut-e5-report.md) records the exact lazy Stokes
+implementation, lifecycle audit, paired scientific verification and measured
+memory and performance gates. The FITS loader retains its native circular
+precision and derives I and V in Float64 from an owned circular snapshot.
+Use `SampleRow::visit` for native traversals and `copyTo` for bounded contiguous
+reads. Independent AVR samples and explicit FITS Stokes edits own their
+values. Follow the existing FITS edit state when deciding whether to
+rederive. A derived peer can retain earlier circular values until explicit
+rederivation. Keep the existing dataset, row and display invalidation rules.
+The pooled and historical RMS modes continue to compute independent errors
+for all four polarizations.
+
+### Es ist gut E.5.1
+
+FITS staging resolves Exact Lazy or Exact Full once per load. Both use the
+same `SampleRow` scientific reader, arithmetic, mutation and invalidation
+contracts. Full owns two Float64 Stokes rows. Lazy owns derived views and
+uses bounded scratch, including an 8 KiB pooled-noise buffer for the common
+two-window case. The persisted `Performance/spectralStorageMode` preference
+applies on the next load or reload. The invocation-only CLI override is
+`--storage-mode auto|exact-lazy|exact-full`. Automatic considers native
+memory headroom and active plus staged ownership. Its single Lazy retry on
+Full allocation failure happens after staged memory has unwound. Explicit
+Full reports the failure and offers a separate Lazy retry in the GUI.
+Keep production storage scientifically exact. The developer-only compact
+evaluation has separate reference outputs and requires maintainer approval
+before any production use.
+[Implementation and verification](docs/es-ist-gut-e5-1-report.md) ·
+[Float32 evaluation](docs/es-ist-gut-e5-1-float32-evaluation.md).
+
+### Es ist gut E.6.0
+
+**Dynamic Spectrum → Observation gaps…** applies Disabled, Mark gaps or
+Mask gaps immediately. `DynamicSpectrum/gapDisplayMode` stores `disabled`,
+`markers` or `masked` alongside the existing positive threshold in days.
+Legacy positive thresholds restore marker mode. Masking leaves the open
+interval between the two half-threshold cutoffs uncovered. The same
+`TemporalCoverage` provides the MJD owner to the software raster,
+OpenGL runs, PNG, statistics and hit testing. Keep the physical MJD axis
+and authoritative spectra intact. Change only the coverage revision on
+mask edits so resident samples, velocity arrays and scientific results
+remain reusable. Surface patches use `canConnect` on the authoritative
+adjacent distinct-epoch indices.
+E.8 connects diagnostic observation selection through the existing Dynamic Spectrum identity.
+[E.6.0 verification and measurements](docs/es-ist-gut-e6-0-report.md).
+
+### Es ist gut E.6 and E.6.1
+
+**3D Spectrum** opens from the navigation toolbar or **Advanced**. The first
+activation creates the workspace. Waterfall draws independent native spectral
+curves. Surface zips adjacent distinct epochs in physical velocity order
+inside their shared native coverage. Masked Surface uses
+`TemporalCoverage::canConnect`. Missing native samples split finite runs.
+Display vertices at physical boundaries carry native provenance for picking.
+The **Choose observation…** control selects individual files, including duplicate MJD
+epochs. Dynamic Spectrum and 3D Spectrum share the selected observation and
+gap settings.
+
+On each dataset's first 3D activation, X is copied from Dynamic Spectrum's
+velocity axis and Y from its MJD axis. **Synchronize with Dynamic Spectrum**
+defaults on and persists under `Spectrum3D/synchronizeViewport`. The two
+workspaces exchange the accepted Float64 ranges. The 2D viewport publishes
+coalesced changes, and unchanged incoming ranges preserve the 3D mesh.
+When synchronization is off, **Use Dynamic Spectrum viewport** copies
+X/Y once. **Navigation axis** selects which axis the wheel zooms.
+Shift+wheel translates the selected physical interval by 10% of its width
+per notch. Shift+left-drag pans horizontally for velocity or MJD and
+vertically for amplitude. Velocity and MJD stop at the dataset boundaries
+with their displayed widths preserved. Ctrl+wheel uses the camera.
+**Axis ranges and scales…** sets and resets physical bounds and display
+proportions separately. Z remains local to 3D regardless of synchronization.
+
+`data/spectrum_mesh.*` prepares bounded geometry from shared immutable native
+row snapshots for the selected MJD interval and reads its native velocity
+interval with the neighbors necessary for clipping. Native detail uses all
+eligible curves and adjacent pairs that fit the geometry budget. Reduced
+spectral detail keeps endpoints and signed extrema within every finite run.
+The coverage overview bins extrema from all contributing rows and marks
+supported adjacent strips. The status identifies the detail level, counts
+distinct epochs and original files, and reports observation-pair coverage.
+`UI/plot/spectrum3d.*` shares projection, native picking and palette
+between the QPlotOC software and OpenGL canvases. GPU geometry, depth and
+staging are accounted within the shared renderer budget. Camera and palette
+updates reuse compatible geometry. The worker discards obsolete results on
+dataset, coverage and spectral revision changes. View close releases the
+workspace's native references and geometry. Left-drag orbits, middle- or
+right-drag pans, and the wheel zooms. PNG uses the current camera and render
+options through the software canvas path. Camera, LOD and amplitude
+exaggeration affect display only. [E.6 prototype](docs/es-ist-gut-e6-report.md) ·
+[E.6.1 implementation and verification](docs/es-ist-gut-e6-1-report.md).
+
+
+### Es ist gut E.7
+
+**Advanced → Sidelobe Analysis** starts from the active Dynamic Spectrum
+observation. The workspace borrows the active model and releases spectral
+providers and comparisons on session replacement or close. It uses the
+standard QPlotOC charts and grouped export destination policy.
+
+Use **Manage catalogues… → Add catalogue…** to import local MaserDB Class II
+methanol and water observation CSVs together or in separate sessions. Grouped
+object and user bibliography CSVs are optional. Management can replace or
+remove one selected file. Adding skips identical files by SHA-256. The bounded
+schema-v1 snapshot stores the original bytes with per-file provenance and is
+replaced atomically. Subsequent sessions validate and open it asynchronously
+without accessing the external CSVs. E.7 snapshots load directly and recover
+their original path associations from matching legacy settings when available.
+**Reload catalogue** reopens the local snapshot or, if missing, restores it
+from unchanged originals using its saved recovery receipt. Catalogue edits,
+reload and diagnostic preparation share one background worker. Current target
+and model inputs determine which results can publish. MaserDB data stay local
+pending redistribution permission. [Catalogue management verification](docs/es-ist-gut-e7-1-report.md)
+
+The transition registry covers 6.7 and 12.2 GHz methanol and 22 GHz water.
+Catalogue measurements preserve separate emission positions, original aliases,
+dates, statuses, units and bibliography. When a target lacks a frame
+declaration, **Frame** defaults to an explicitly labeled catalogue J2000
+assumption. FITS `RADESYS`, legacy `RADECSYS`, and the applicable equinox
+inform initialization. Incompatible declarations remain visible and block the
+query until the user chooses a compatible convention. The JSON diagnostic
+records declarations, assumptions, and user selections separately. The
+Float64 annular aperture uses the actual
+recorded observing frequency or an explicit override and a shared theoretical
+illumination profile. Pointing offsets, radial bounds and nominal OFF
+coordinates are explicit scenarios. Historical single-dish peak flux supports
+a conditional estimate only after reference selection. Native comparison
+spectra retain separate dates, grids and intensity units. The diagnostic
+leaves scientific values and reduction untouched.
+
+Verification commands and artifacts are in the [E.7 report](docs/es-ist-gut-e7-report.md).
+
+### Es ist gut E.8
+
+Dynamic Spectrum owns observation selection. Its `ObservationIdentity`
+combines the published `DatasetView` generation and native observation
+ordinal. RMS diagnostics display that identity and send point and ordinal
+requests through the owner. The 3D workspace retains its native selection
+and physical viewport connections. Frame and channel changes for the same
+observation do not republish the shared observation identity.
+
+Diagnostic series publish their observation-row mapping with the series
+revision. Dense providers borrow dataset order. A filtered provider can share
+an ordered list of native ordinals. Picking searches finite visible points
+near the clicked time and uses an eight-logical-pixel threshold. Exact
+overlaps prefer the current observation, then dataset order. **Plot settings
+→ Choose observation…** provides explicit ordinal access to duplicates and missing
+values. **Go to selected observation** recentres the synchronized diagnostic
+time axes on request. Normal selection leaves all primary plot ranges in
+place.
+
+The diagnostic selection line and marker use QPlotOC's paint overlay.
+Missing samples can still show the time line. The selected spectrum popup
+uses the shared identity when opened. Selection reuses diagnostic providers,
+integration results, and resident rendering resources. The software map
+retains a budgeted viewport raster independently of selection, with
+generation, coverage, display, camera and color keys governing invalidation.
+The active identity and provider mappings retire on dataset replacement or
+close. [E.8 implementation, verification and benchmarks](docs/es-ist-gut-e8-report.md).

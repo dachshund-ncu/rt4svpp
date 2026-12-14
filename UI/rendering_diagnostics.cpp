@@ -1,5 +1,6 @@
 #include "rendering_diagnostics.h"
 #include "plot_backend_choice.h"
+#include "interface/storage_settings.h"
 #include <QtWidgets>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -100,8 +101,46 @@ QJsonObject report(const DiagnosticsSnapshot& s,BackendChoice requested){
         {"workspace_latency_ms",QJsonObject{{"p50",measured(s.p50)},{"p95",measured(s.p95)},{"p99",measured(s.p99)},{"recent",history},{"details",detailedHistory},{"cancelled_requests",count(s.cancelledRequests)},{"cancelled_batches",count(s.cancelledBatches)},{"failed_batches",count(s.failedBatches)}}},{"plots",plots}};
 }
 }
-RenderingControls::RenderingControls(QMainWindow& w,QMenu& menu,rt4plot::ResourceManager& m)
-    :QObject(&w),window_(w),manager_(m){
+namespace {
+using Mode = StoragePreference;
+constexpr std::array<Mode, 3> storagePreferences{Mode::Automatic, Mode::ExactLazy, Mode::ExactFull};
+
+QString effectiveStorageLabel(const std::optional<StorageDecision>& decision)
+{
+    if (!decision) return QObject::tr("No file-backed dataset");
+    return decision->effective == ExactStorage::Full ? QObject::tr("Exact Full") : QObject::tr("Exact Lazy");
+}
+
+bool reloadNeeded(Mode preference, const std::optional<StorageDecision>& decision)
+{
+    if (!decision) return false;
+    switch (preference) {
+    case Mode::Automatic: return decision->requested != Mode::Automatic;
+    case Mode::ExactLazy: return decision->effective != ExactStorage::Lazy;
+    case Mode::ExactFull: return decision->effective != ExactStorage::Full;
+    }
+    return false;
+}
+
+QString storagePreferenceLabel(Mode preference)
+{
+    switch (preference) {
+    case Mode::Automatic: return QObject::tr("Automatic");
+    case Mode::ExactLazy: return QObject::tr("Memory efficient");
+    case Mode::ExactFull: return QObject::tr("Maximum performance");
+    }
+    return {};
+}
+
+QJsonValue bytes(std::optional<std::uint64_t> amount)
+{
+    return amount ? QJsonValue(static_cast<double>(*amount)) : QJsonValue(QJsonValue::Null);
+}
+}
+
+RenderingControls::RenderingControls(QMainWindow& w,QMenu& menu,rt4plot::ResourceManager& m,
+                                     const spectral_container& dataset)
+    :QObject(&w),window_(w),manager_(m),dataset_(dataset){
     QSettings settings("NCU","RT4SV++");
     const auto saved=settings.value("Rendering/backend",applicationPlotBackend()==BackendChoice::Software?"cpu":"auto").toString();
     requested_=saved=="gpu"?BackendChoice::OpenGL:saved=="cpu"?BackendChoice::Software:BackendChoice::Auto;
@@ -123,6 +162,8 @@ RenderingControls::RenderingControls(QMainWindow& w,QMenu& menu,rt4plot::Resourc
     fpsClock_.start();setFpsEnabled(settings.value("Rendering/showFps",true).toBool());
     connect(selector_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int i){applyMode(i);});
     menu.addAction(tr("Rendering settings…"),this,[this]{open();});
+    auto* storageAction = menu.addAction(tr("Spectral storage mode…"), this, [this] { openStorageSettings(); });
+    storageAction->setObjectName("spectralStorageSettings");
     auto* timer=new QTimer(this);timer->setTimerType(Qt::PreciseTimer);timer->setInterval(1000);connect(timer,&QTimer::timeout,this,[this]{refresh();});timer->start();
     refresh();
 }
@@ -154,7 +195,133 @@ void RenderingControls::refreshFps(){
     fps_->setToolTip(tr("Primary surface: %1\n%2 over a rolling ~1-second window. Not physical display presentation FPS. No redraws requested by this counter.")
         .arg(current.surface?current.name:tr("none"),current.swapEvents?tr("Qt frameSwapped events following new primary-canvas paints"):tr("Completed independent software paint events")));
 }
-QJsonObject RenderingControls::diagnosticReport()const{return report(manager_.diagnostics(),requested_);}
+void RenderingControls::openStorageSettings()
+{
+    QDialog panel(&window_);
+    panel.setObjectName("spectralStorageDialog");
+    panel.setWindowTitle(tr("Spectral storage mode"));
+    panel.setMinimumWidth(405);
+    auto* layout = new QVBoxLayout(&panel);
+    auto* label = new QLabel(tr("Spectral storage mode"), &panel);
+    auto* mode = new QComboBox(&panel);
+    mode->setObjectName("spectralStoragePreference");
+    label->setBuddy(mode);
+    auto* detail = new QLabel(&panel);
+    detail->setWordWrap(true);
+    auto* effective = new QLabel(&panel);
+    effective->setObjectName("effectiveSpectralStorage");
+    effective->setWordWrap(true);
+    const auto configured = configuredSpectralStorage();
+    for (auto preference : storagePreferences) mode->addItem(storagePreferenceLabel(preference));
+    mode->setCurrentIndex(int(std::find(storagePreferences.begin(), storagePreferences.end(), configured) -
+                              storagePreferences.begin()));
+    const auto update = [&] {
+        const auto preference = storagePreferences.at(mode->currentIndex());
+        switch (preference) {
+        case Mode::Automatic:
+            detail->setText(tr("Choose an exact representation for each load using available memory and the estimated dataset size."));
+            break;
+        case Mode::ExactLazy:
+            detail->setText(tr("Derive exact Float64 Stokes I and V on demand. This saves memory and can make cold views slower."));
+            break;
+        case Mode::ExactFull:
+            detail->setText(tr("Store exact Float64 Stokes I and V for faster direct access. This uses more memory."));
+            break;
+        }
+        auto active = tr("Active dataset: %1").arg(effectiveStorageLabel(dataset_.storageDecision()));
+        if (reloadNeeded(preference, dataset_.storageDecision()))
+            active += "\n" + tr("Reload required to apply this preference.");
+        effective->setText(active);
+    };
+    connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), &panel, update);
+    update();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &panel);
+    connect(buttons, &QDialogButtonBox::accepted, &panel, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &panel, &QDialog::reject);
+    layout->addWidget(label);
+    layout->addWidget(mode);
+    layout->addWidget(detail);
+    layout->addWidget(effective);
+    layout->addWidget(buttons);
+    if (panel.exec() == QDialog::Accepted) {
+        setConfiguredSpectralStorage(storagePreferences.at(mode->currentIndex()));
+        refresh();
+    }
+}
+
+QJsonObject RenderingControls::storageReport() const
+{
+    const auto preference = configuredSpectralStorage();
+    const auto payload = dataset_.storagePayload();
+    const auto& decision = dataset_.storageDecision();
+    QJsonObject out{
+        {"configured", QString::fromLatin1(storageId(preference).data())},
+        {"effective", decision ? QJsonValue(QString::fromLatin1(storageId(decision->effective).data())) : QJsonValue(QJsonValue::Null)},
+        {"reloadRequired", reloadNeeded(preference, decision)},
+        {"sampleBytes", bytes(payload.samples())}, {"circularBytes", bytes(payload.circular)},
+        {"materializedStokesBytes", bytes(payload.fullStokes)}, {"avrBytes", bytes(payload.independent)},
+        {"overrideBytes", bytes(payload.overrides)}, {"snapshotBytes", bytes(payload.snapshots)},
+        {"axisBytes", bytes(payload.axes)}, {"metadataEstimateBytes", bytes(payload.metadata)},
+        {"derivedCacheBytes", 0}, {"statisticsScratchPerWorkerBytes", 4096},
+        {"uploadScratchBytes", 2048}, {"pooledNoiseScratchBytes", 8192}
+    };
+    if (decision) {
+        const auto& memory = decision->memory;
+        out.insert("selectionPreference", QString::fromLatin1(storageId(decision->requested).data()));
+        out.insert("reason", QString::fromUtf8(decision->reason));
+        out.insert("memory", QJsonObject{
+            {"totalBytes", bytes(memory.total)}, {"availableBytes", bytes(memory.available)},
+            {"physicalLimitBytes", bytes(memory.physicalLimit)}, {"limitHeadroomBytes", bytes(memory.limitHeadroom)},
+            {"addressSpaceHeadroomBytes", bytes(memory.addressSpaceHeadroom)}, {"limitUncertain", memory.limitUncertain}
+        });
+        out.insert("estimate", QJsonObject{
+            {"complete", decision->estimate.complete}, {"warnFull", decision->warnFull},
+            {"datasetBytes", bytes(decision->estimate.dataset(decision->effective))},
+            {"replacementPeakBytes", bytes(decision->replacementPeak(decision->effective))},
+            {"fullReplacementPeakBytes", bytes(decision->replacementPeak(ExactStorage::Full))},
+            {"activeBytes", bytes(decision->active)}, {"temporaryBytes", bytes(decision->estimate.temporary)},
+            {"reserveBytes", bytes(decision->reserve)}, {"availableBudgetBytes", bytes(decision->availableBudget)}
+        });
+    }
+    return out;
+}
+
+QString RenderingControls::storageSummary() const
+{
+    const auto preference = configuredSpectralStorage();
+    const auto& decision = dataset_.storageDecision();
+    const auto payload = dataset_.storagePayload();
+    QStringList lines;
+    lines << tr("Configured preference: %1").arg(storagePreferenceLabel(preference))
+          << tr("Active dataset: %1").arg(effectiveStorageLabel(decision));
+    if (reloadNeeded(preference, decision)) lines << tr("Reload required to apply this preference.");
+    if (decision) {
+        const auto show = [&](std::optional<std::uint64_t> value) {
+            return value ? mib(*value) : tr("unavailable");
+        };
+        lines << QString::fromUtf8(decision->reason)
+              << tr("Physical memory at selection: %1 total, %2 available").arg(show(decision->memory.total), show(decision->memory.available))
+              << tr("Effective physical memory limit: %1").arg(show(decision->memory.physicalLimit))
+              << tr("Estimated dataset: %1. Staged replacement peak: %2.")
+                     .arg(show(decision->estimate.dataset(decision->effective)), show(decision->replacementPeak(decision->effective)));
+        if (!decision->estimate.complete) lines << tr("Estimate covers inputs with readable layout information.");
+    }
+    lines << QString()
+          << tr("Authoritative sample capacity: %1").arg(mib(payload.samples()))
+          << tr("Circular: %1. Stored Stokes: %2. Independent AVR: %3.")
+                 .arg(mib(payload.circular), mib(payload.fullStokes), mib(payload.independent))
+          << tr("Overrides: %1. Retained circular snapshots: %2. Axes: %3.")
+                 .arg(mib(payload.overrides), mib(payload.snapshots), mib(payload.axes))
+          << tr("Derived sample cache: 0 bytes. Stack scratch: 4 KiB per statistics worker, 2 KiB per upload, and 8 KiB per pooled-noise traversal.");
+    return lines.join('\n');
+}
+
+QJsonObject RenderingControls::diagnosticReport() const
+{
+    auto out = report(manager_.diagnostics(), requested_);
+    out.insert("spectralStorage", storageReport());
+    return out;
+}
 void RenderingControls::open(){
     if(!dialog_){
         dialog_=new QDialog(&window_);dialog_->setObjectName("renderingDiagnosticsDialog");dialog_->setWindowTitle(tr("Rendering Diagnostics"));dialog_->resize(780,650);
@@ -173,6 +340,9 @@ void RenderingControls::open(){
         auto* tabs=new QTabWidget(dialog_);layout->addWidget(tabs,1);
         auto add=[&](const QString& name){auto* edit=new QPlainTextEdit(tabs);edit->setReadOnly(true);tabs->addTab(edit,name);return edit;};
         summary_=add(tr("Overview"));plots_=add(tr("Plots"));history_=add(tr("Latency history"));
+        storage_ = add(tr("Spectral storage"));
+        storage_->setObjectName("spectralStorageDiagnostics");
+        connect(tabs, &QTabWidget::currentChanged, this, [this] { refresh(); });
         auto* actions=new QHBoxLayout;auto* reset=new QPushButton(tr("Reset statistics"),dialog_);reset->setObjectName("resetRenderingStatistics");actions->addWidget(reset);
         connect(reset,&QPushButton::clicked,this,[this]{manager_.resetStatistics();refresh();});
         auto* exp=new QPushButton(tr("Export diagnostics to JSON…"),dialog_);exp->setObjectName("exportRenderingDiagnostics");actions->addWidget(exp);connect(exp,&QPushButton::clicked,this,[this]{exportReport();});
@@ -227,6 +397,7 @@ void RenderingControls::refresh(){
          <<tr("p50: %1    p95: %2    p99: %3").arg(ms(s.p50),ms(s.p95),ms(s.p99));
     auto update=[](QPlainTextEdit* edit,const QString& text){if(edit->toPlainText()!=text){int pos=edit->verticalScrollBar()->value();edit->setPlainText(text);edit->verticalScrollBar()->setValue(pos);}};
     update(summary_,lines.join('\n'));update(plots_,perPlot.join('\n'));
+    if (storage_->isVisible()) update(storage_, storageSummary());
     QStringList hist;hist<<tr("Visible request → paired completion. Scheduling wait and paint CPU work are sums across plots (not additive to wall time). Chart preparation is separate; scientific computation before requests is excluded.")
         <<tr("Recent batches (including cancelled/failed), oldest first (up to 256).")<<"";
     if(!s.detailedProfiling)hist<<tr("Detailed profiling is disabled; history is not collecting.");

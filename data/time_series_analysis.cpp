@@ -307,6 +307,7 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
     file.imbue(std::locale::classic());file<<std::setprecision(std::numeric_limits<double>::max_digits10);
     const char* pols[]={"I","V","LHC","RHC"};
     auto meta=[&](const char* key,const auto& value){file<<"# "<<key<<" = "<<value<<'\n';};
+    table.noiseProvenance(source.noiseEstimator, source.noiseWindows, true);
     meta("source_curve",label);meta("polarization",pols[p.polarization]);
     meta("unit",p.unit.empty()?"undeclared":p.unit);
     if (p.unitDiagnostic.mixed()) {

@@ -10,6 +10,8 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QLabel>
+#include <QComboBox>
+#include "data/noise.h"
 #include <array>
 #include <UI/custom_ui_elements.h>
 
@@ -36,6 +38,10 @@ public:
     // methods
     void setUpWidgets();
     void setMaximumValues(int value);
+    NoiseEstimator estimator() const;
+    void setEstimator(NoiseEstimator estimator);
+private:
+    QComboBox* estimatorBox = new QComboBox(this);
 public slots:
     void cancelSlot();
     void show();

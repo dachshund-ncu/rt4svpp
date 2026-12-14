@@ -6,6 +6,8 @@ The application provides both a graphical user interface (GUI) and a command-lin
 
 RT4SV++ is built using **Qt 6** and its in-tree **QPlotOverclocked (QPlotOC)** infrastructure for scientific plotting, with a shared OpenGL renderer and an independent software backend. FITS file handling is provided by [CCfits](https://heasarc.gsfc.nasa.gov/fitsio/CCfits/) and [CFITSIO](https://heasarc.gsfc.nasa.gov/docs/software/fitsio/fitsio.html).
 
+See the [2.20 Es ist gut release notes](docs/release-2.20-notes.md) for changes since 2.10.
+
 ## Features
 
 ### Graphical interface
@@ -86,6 +88,37 @@ Open multiple observations:
 rt4sv++ --input observations/*.fits
 ```
 
+### Desktop workspaces
+
+The left navigation runs from Dynamic Spectrum through Single Spectrum, Light
+Curve and 3D Spectrum to RMS section. Selecting an observation in Dynamic
+Spectrum, 3D Spectrum or an RMS diagnostic updates the shared observation.
+In RMS, **Plot settings → Choose observation…** can select duplicate timestamps
+and observations with missing diagnostic values.
+
+- **3D Spectrum** offers Waterfall and Surface views with physical velocity, MJD
+  and amplitude axes. Left-drag orbits. Middle- or right-drag pans the camera.
+  Ctrl+wheel zooms the camera. Select a physical **Navigation axis** and use
+  the wheel to zoom or Shift+wheel or Shift+left-drag to pan it. Velocity and
+  MJD synchronize with Dynamic Spectrum by default. **Use Dynamic Spectrum
+  viewport** copies its bounds once when the views are independent.
+- **Dynamic Spectrum → Observation gaps…** marks or masks separations longer
+  than the threshold in days. Masking leaves blank intervals in the map and
+  prevents connecting surfaces across those intervals in 3D.
+- **Advanced → Spectral storage mode…** applies to the next load. **Exact Lazy**
+  computes FITS Stokes I/V on demand, while **Exact Full** stores the same
+  Float64 results. Both keep native circular precision and independent AVR
+  rows. **Automatic** chooses an exact mode using the estimated memory needs.
+- **Advanced → Sidelobe Analysis** estimates theoretical RT4 coupling for
+  nearby maser candidates. In **Manage catalogues…**, add the local MaserDB
+  **CH₃OH (II class)** and **H₂O** observation CSVs together or separately.
+  Grouped-object CSVs are optional. Imported files are available offline, and
+  each file can be replaced or removed individually. The model assumes a
+  symmetric tapered aperture. Catalogue
+  peaks and nominal coordinates support a conditional estimate. See the
+  [release notes](docs/release-2.20-notes.md#new-scientific-analysis-capabilities)
+  for interpretation and import details.
+
 ### Update notifications
 
 By default, the desktop app checks GitHub Releases in the background on startup
@@ -94,8 +127,8 @@ Automatically check for updates** to turn this off, or **Advanced → Check for
 updates…** to check on demand. Manual checks report the outcome. Startup checks
 only notify you when a newer stable release is available.
 
-The notification shows both versions. **Open release page** opens GitHub in
-your default browser. **Skip this release** hides future startup notifications
+The notification lists the installed and available versions. **Open release page** opens GitHub in
+your default browser. **Copy release URL** copies the address for manual use. **Skip this release** hides future startup notifications
 for that version, and you can still find it with a manual check. RT4SV++ leaves
 downloads and installation to you. Headless commands run without update checks.
 
@@ -137,6 +170,21 @@ spectrum edits. A failed opening leaves the active dataset available to resume.
 
 Use **Advanced → Export settings…** to choose fixed-width text (`.txt`) or CSV (`.csv`) with a comma or semicolon delimiter. **Include ISO time** adds a timestamp column to velocity averages, extracted light curves, integrated flux, and dynamic spectrum exports. The application saves these settings. New GUI configurations default to fixed-width text. Headless averaging defaults to historical fixed-width `.dat` files and accepts explicit TXT/CSV export options independently of GUI preferences.
 
+**Automatic export destination** is off by default. Individual exports open a
+Save dialog at the generated path. Variability and **Export all of the above**
+in RMS diagnostics show all three proposed filenames together. Choose a directory,
+edit the filenames and confirm any replacements before saving. Cancelling the
+group leaves existing files intact. If a write fails, the app lists the completed
+files and the destination that failed. **Export all spectra** opens a directory
+and filename-prefix form, and collected light curves retain their batch
+directory chooser.
+
+With **Automatic export destination** enabled, the generated paths are used
+directly. The status bar reports completion for grouped diagnostic exports,
+collected light curves and Time Series Analysis data and PNGs. Plotted Single
+Spectrum exports use the epochs represented in the plot. **Export all spectra**
+uses the complete loaded dataset.
+
 Open **Help → Shortcuts** for keyboard shortcuts or **Help → About** for the application version.
 
 ### Command-line mode
@@ -167,6 +215,8 @@ rt4sv++ --input FILE [FILE ...] [OPTIONS]
 | `--delimiter comma\|semicolon` | CSV separator (default: comma; CSV only) |
 | `--include-isotime` | Include observation ISO timestamps where applicable (TXT/CSV only) |
 | `--include-velocity-info` | Include native channel and velocity provenance where applicable (TXT/CSV only) |
+| `--noise-estimator pooled\|legacy` | Use pooled within-region noise (default) or historical RMS about zero |
+| `--storage-mode auto\|exact-lazy\|exact-full` | Select the lossless spectral storage policy for this load |
 | `-h`, `--help` | Display command-line help |
 | `-v`, `--version` | Display the application version |
 

@@ -1,136 +1,254 @@
+#include "single_spec_widget.h"
+#include "UI/custom_ui_elements.h"
 #include "UI/plot_backend_choice.h"
 #include "export_destination.h"
-#include "single_spec_widget.h"
+#include "scientific_stroke.h"
 
-#include <QWheelEvent>
-
-#include <algorithm>
-#include <cmath>
-#include <array>
+#include <QCheckBox>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPushButton>
+#include <QShortcut>
+#include <QScopedValueRollback>
+#include <QSplitter>
+#include <QTabWidget>
+#include <QTableView>
+#include <QToolButton>
+#include <unordered_set>
 
 namespace {
-QString observationLabel(int epoch, const Observation& observation)
+QTableView* workspaceTable(QWidget* parent, QAbstractItemModel* model, const char* name)
 {
-    return QStringLiteral("[%1] %2").arg(epoch).arg(QString::fromStdString(observation.isoTime));
+    auto* table = new QTableView(parent);
+    table->setObjectName(name);
+    table->setProperty("spectrumWorkspaceTable", true);
+    table->setModel(model);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setWordWrap(false);
+    table->setShowGrid(false);
+    table->verticalHeader()->hide();
+    table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    table->verticalHeader()->setDefaultSectionSize(table->fontMetrics().height() + 10);
+    table->horizontalHeader()->setMinimumSectionSize(38);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    return table;
+}
+
+QWidget* tabPage(QTabWidget* tabs, const QString& title, QVBoxLayout*& layout)
+{
+    auto* page = new QWidget(tabs);
+    layout = new QVBoxLayout(page);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(6);
+    tabs->addTab(page, title);
+    return page;
+}
+
+void configureColumns(QTableView* table, int stretch, std::initializer_list<int> widths)
+{
+    int column = 0;
+    for (int width : widths) table->setColumnWidth(column++, width);
+    table->horizontalHeader()->setSectionResizeMode(stretch, QHeaderView::Stretch);
+}
+
+std::vector<int> selectedRows(QTableView* table)
+{
+    std::vector<int> rows;
+    for (const auto& index : table->selectionModel()->selectedRows()) rows.push_back(index.row());
+    return rows;
 }
 }
 
-single_spec_widget::single_spec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,const rt4plot::DatasetView* native)
-    : dataTable(dataTable), SingleSpectrumWidget(new rt4plot::Chart(this,resources,nullptr,applicationPlotBackend())),native_(native?native:&localView_)
+single_spec_widget::single_spec_widget(spectral_container* data, const rt4plot::DatasetView& native,
+                                       rt4plot::ResourceManager* resources)
+    : SingleSpectrumWidget(new rt4plot::Chart(this,resources,nullptr,applicationPlotBackend())),
+      dataTable(data), native_(native),
+      traces_(new SpectrumTraceModel(*data,this)),
+      comparison_(new SpectrumComparisonModel(*data,this))
 {
-    SingleSpectrumWidget->setRetainHiddenSurface(true);
-    SingleSpectrumWidget->host()->setDiagnosticName(tr("Single Spectrum"));
     setAttribute(Qt::WA_StyledBackground);
     setProperty("appSurface", "view");
-    this->setVisible(false);
-    setUpButtons();
-    placeEverythingTogether();
-    connectEv();
-    setUpGraphs();
+    hide();
+    buildWorkspace();
+    configurePlot();
+    repaint_.setSingleShot(true);
+    connect(&repaint_, &QTimer::timeout, this, [this] {
+        if (!isVisible() || !refreshPending_) return;
+        refreshPending_ = false;
+        SingleSpectrumWidget->replot();
+    });
+    darthMode(true);
+    updateTraceActions();
 }
 
-single_spec_widget::~single_spec_widget(){delete SingleSpectrumWidget;}
+single_spec_widget::~single_spec_widget() { delete SingleSpectrumWidget; }
 
-void single_spec_widget::setUpButtons()
+void single_spec_widget::buildWorkspace()
 {
-    // -- rozmiary --
-    savePlotsOnSingleSpectrum->setMinimumSize(0,0);
-    displayPlotOnSingleSpectrum->setMinimumSize(0,0);
-    setDefaultRangeButton->setMinimumSize(0,0);
-    eraseLastGraph->setMinimumSize(0,0);
-    saveAllSpectraToGnuplot->setMinimumSize(0,0);
-    savePlotsOnSingleSpectrum->setMaximumSize(10000,10000);
-    displayPlotOnSingleSpectrum->setMaximumSize(10000,10000);
-    setDefaultRangeButton->setMaximumSize(10000,10000);
-    eraseLastGraph->setMaximumSize(10000,10000);
-    saveAllSpectraToGnuplot->setMaximumSize(10000,10000);
-    // -- teksty --
-    savePlotsOnSingleSpectrum->setText("Save plots from single spectrum");
-    displayPlotOnSingleSpectrum->setText("Display plot on single spectrum");
-    setDefaultRangeButton->setText("Set default range");
-    eraseLastGraph->setText("Erase last graph");
-    saveAllSpectraToGnuplot->setText(tr("Export all spectra"));
-    showLegend->setChecked(true);
-    showLegend->setEnabled(false);
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(6, 6, 6, 6);
+    layout->setSpacing(6);
+    auto* toolbar = new QHBoxLayout;
+    auto* resetRange = new QPushButton(tr("Reset range"),this);
+    showLegend_ = new QCheckBox(tr("Show legend"),this);
+    showLegend_->setChecked(true);
+    auto* exportButton = new QToolButton(this);
+    exportButton->setText(tr("Export"));
+    exportButton->setPopupMode(QToolButton::InstantPopup);
+    auto* exports = new QMenu(exportButton);
+    exportPlotted_ = exports->addAction(tr("Export plotted observations…"),this,&single_spec_widget::savePlotsOnSingleSpectrumSlot);
+    exportPlotted_->setToolTip(tr("Export full native observations once each, including hidden traces and all polarizations."));
+    exports->setToolTipsVisible(true);
+    exports->addAction(tr("Export all observations…"),this,&single_spec_widget::saveAllSpectraToGnuplotSlot);
+    exportButton->setMenu(exports);
+    auto* sidebar = new QPushButton(tr("Side panel"),this);
+    sidebar->setCheckable(true);
+    sidebar->setChecked(true);
+    sidebar->setObjectName("singleSpectrumSidebar");
+    toolbar->addWidget(resetRange);
+    toolbar->addWidget(showLegend_);
+    toolbar->addStretch();
+    toolbar->addWidget(exportButton);
+    toolbar->addWidget(sidebar);
+    layout->addLayout(toolbar);
+
+    auto* splitter = new QSplitter(Qt::Horizontal,this);
+    splitter->setObjectName("singleSpectrumSplitter");
+    splitter->setChildrenCollapsible(false);
+    auto* panel = new customWidget(splitter);
+    panel->setMinimumWidth(264);
+    auto* panelLayout = new QVBoxLayout(panel);
+    panelLayout->setContentsMargins(4,4,4,4);
+    auto* tabs = new QTabWidget(panel);
+    tabs->setObjectName("singleSpectrumTabs");
+    tabs->setDocumentMode(true);
+    panelLayout->addWidget(tabs);
+    splitter->addWidget(SingleSpectrumWidget);
+    splitter->addWidget(panel);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 0);
+    splitter->setSizes({820, 380});
+    layout->addWidget(splitter,1);
+
+    QVBoxLayout* controls = nullptr;
+    auto* page = tabPage(tabs,tr("Traces"),controls);
+    traceList_ = workspaceTable(page,traces_,"singleSpectrumTraces");
+    traceList_->setAccessibleName(tr("Plotted traces"));
+    traceList_->setIconSize(QSize(28,12));
+    configureColumns(traceList_,0,{180,49,82});
+    controls->addWidget(traceList_,1);
+    auto* removeBar = new QHBoxLayout;
+    removeButton_ = new QPushButton(tr("Remove selected"),page);
+    removeButton_->setObjectName("singleSpectrumRemoveSelected");
+    removeLast_ = new QPushButton(tr("Remove last"),page);
+    clearButton_ = new QPushButton(tr("Clear"),page);
+    clearButton_->setObjectName("singleSpectrumClear");
+    removeBar->addWidget(removeButton_,1);
+    removeBar->addWidget(removeLast_);
+    removeBar->addWidget(clearButton_);
+    controls->addLayout(removeBar);
+
+    page = tabPage(tabs,tr("Compare"),controls);
+    auto* referenceBar = new QHBoxLayout;
+    auto* referenceLabel = new QLabel(tr("Reference (km/s)"),page);
+    reference_ = new QLineEdit(page);
+    reference_->setObjectName("singleSpectrumReference");
+    reference_->setPlaceholderText(tr("Enter a value or click plot"));
+    reference_->setClearButtonEnabled(true);
+    referenceLabel->setBuddy(reference_);
+    referenceBar->addWidget(referenceLabel);
+    referenceBar->addWidget(reference_,1);
+    controls->addLayout(referenceBar);
+    comparisonWarning_ = new QLabel(page);
+    comparisonWarning_->setWordWrap(true);
+    comparisonWarning_->hide();
+    controls->addWidget(comparisonWarning_);
+    auto* comparisonTable = workspaceTable(page,comparison_,"singleSpectrumComparison");
+    comparisonTable->setAccessibleName(tr("Native samples from visible spectra"));
+    configureColumns(comparisonTable,0,{110,78,40,78,79});
+    controls->addWidget(comparisonTable,1);
+
+    connect(sidebar,&QPushButton::toggled,panel,&QWidget::setVisible);
+    connect(resetRange,&QPushButton::clicked,this,&single_spec_widget::setDefaultRangeSlot);
+    connect(showLegend_,&QCheckBox::toggled,this,&single_spec_widget::updatePlotLabels);
+    connect(removeButton_,&QPushButton::clicked,this,&single_spec_widget::removeSelected);
+    connect(removeLast_,&QPushButton::clicked,this,&single_spec_widget::pop);
+    connect(clearButton_,&QPushButton::clicked,this,&single_spec_widget::clearTraces);
+    auto* removeShortcut = new QShortcut(QKeySequence(Qt::Key_Delete),traceList_);
+    removeShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(removeShortcut,&QShortcut::activated,this,&single_spec_widget::removeSelected);
+    connect(traceList_->selectionModel(),&QItemSelectionModel::selectionChanged,this,&single_spec_widget::updateTraceActions);
+    connect(traceList_->selectionModel(),&QItemSelectionModel::currentRowChanged,this,[this](const QModelIndex& current) {
+        if (!updatingTraceSelection_ && current.isValid() && current.row() < traces_->rowCount())
+            emphasize(traces_->traces()[current.row()].graph);
+    });
+    connect(traceList_,&QTableView::clicked,this,[this](const QModelIndex& index) {
+        if (index.isValid()) emphasize(traces_->traces()[index.row()].graph);
+    });
+    connect(traces_,&SpectrumTraceModel::dataChanged,this,[this](const QModelIndex&,const QModelIndex&,const QList<int>& roles) {
+        if (!roles.contains(Qt::CheckStateRole)) return;
+        updateComparison();
+        updatePlotLabels();
+    });
+    connect(reference_,&QLineEdit::editingFinished,this,&single_spec_widget::readReference);
 }
 
-void single_spec_widget::placeEverythingTogether()
+void single_spec_widget::configurePlot()
 {
-    singleSpectrumWidget__layout->addWidget(SingleSpectrumWidget);
-    // -- dodajemy widgety do grida --
-    grid->addWidget(singleSpectrumWidget_w, 0,0,18,4);
-    auto* controls = new customWidget(this);
-    auto* controlsLayout = new QVBoxLayout(controls);
-    controlsLayout->setContentsMargins(8, 8, 8, 8);
-    controlsLayout->addWidget(savePlotsOnSingleSpectrum);
-    controlsLayout->addWidget(displayPlotOnSingleSpectrum);
-    controlsLayout->addWidget(setDefaultRangeButton);
-    controlsLayout->addWidget(eraseLastGraph);
-    controlsLayout->addWidget(saveAllSpectraToGnuplot);
-    controlsLayout->addWidget(showLegend);
-    controlsLayout->addWidget(listOfObservations, 1);
-    grid->addWidget(controls, 0, 4, 18, 1);
-    // -- usztywniamy szerokość kolumny --
-    grid->setColumnStretch(0,2);
-    grid->setColumnStretch(1,2);
-    grid->setColumnStretch(2,2);
-    grid->setColumnStretch(3,2);
-    grid->setSpacing(10);
-}
-
-void single_spec_widget::fillListWithObservations()
-{
-    listOfObservations->clear();
-    for (std::size_t epoch = 0; epoch < dataTable->size(); ++epoch)
-        listOfObservations->addItem(observationLabel(epoch, dataTable->observation(epoch)));
-}
-
-void single_spec_widget::updateObservationHighlight(int epoch)
-{
-    auto* item = listOfObservations->item(epoch);
-    if (!item)
-        return;
-
-    const bool plotted = std::find(epochsPlotted.begin(), epochsPlotted.end(), epoch) != epochsPlotted.end();
-    QFont font = listOfObservations->font();
-    font.setBold(plotted);
-    item->setFont(font);
-    const QColor highlight = darkMode ? QColor("#243953") : QColor("#F3DFE7");
-    item->setBackground(plotted ? QBrush(highlight) : QBrush());
-}
-
-void single_spec_widget::updateLegendVisibility()
-{
-    auto diagnostic = plottedUnits.empty() ? dataTable->unitDiagnostic() : AmplitudeUnitSummary{};
-    for (const auto& unit : plottedUnits) diagnostic.merge(unit);
-    SingleSpectrumWidget->yAxis->setLabel(tr("Amplitude (%1)").arg(QString::fromStdString(diagnostic.display())));
-    showLegend->setEnabled(!epochsPlotted.empty());
-    SingleSpectrumWidget->legend->setVisible(showLegend->isChecked() && !epochsPlotted.empty());
-    queuePlotRefresh();
-}
-
-void single_spec_widget::queuePlotRefresh()
-{
-    if (SingleSpectrumWidget->isVisible())
-        SingleSpectrumWidget->replot(rt4plot::Chart::Queued);
-    else
-        refreshPending = true;
+    auto* plot = SingleSpectrumWidget;
+    plot->setRetainHiddenSurface(true);
+    plot->host()->setDiagnosticName(tr("Single Spectrum"));
+    plot->xAxis->setLabel(tr("Velocity (km/s)"));
+    plot->yAxis->setLabel(tr("Amplitude"));
+    plot->xAxis2->setVisible(true);
+    plot->yAxis2->setVisible(true);
+    plot->xAxis2->setTickLabels(false);
+    plot->yAxis2->setTickLabels(false);
+    plot->setInteractions(rt4plot::Chart::Zoom | rt4plot::Chart::Select);
+    plot->axisRect()->setRangeZoom(Qt::Horizontal | Qt::Vertical);
+    plot->setSelectionRectMode(rt4plot::Chart::BoxZoom);
+    plot->setCursor(Qt::CrossCursor);
+    plot->legend->setMargins(QMargins(8,4,8,4));
+    referenceLine_ = new rt4plot::StraightLineAnnotation(plot);
+    referenceLine_->setVisible(false);
+    connect(plot->xAxis,&rt4plot::ChartAxis::rangeChanged,this,[plot](const auto& range){plot->xAxis2->setRange(range);});
+    connect(plot->yAxis,&rt4plot::ChartAxis::rangeChanged,this,[plot](const auto& range){plot->yAxis2->setRange(range);});
+    connect(plot,&rt4plot::Chart::plotClicked,this,&single_spec_widget::plotClicked);
 }
 
 void single_spec_widget::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    if(listPending_){fillListWithObservations();listPending_=false;for(int epoch:epochsPlotted)updateObservationHighlight(epoch);updateLegendVisibility();}
-    if (fitPending) {
-        rescaleGraph(SingleSpectrumWidget);
-        fitPending = false;
+    if (fitPending_) { rescaleGraph(); fitPending_ = false; }
+    if (comparisonRevision_ != native_.revisions()->payload) updateComparison();
+    if (refreshPending_) {
+        refreshPending_ = false;
+        SingleSpectrumWidget->replot();
     }
-    if(refreshPending){refreshPending=false;SingleSpectrumWidget->replot();}
 }
 
-void single_spec_widget::styleSpectrum(rt4plot::Series* graph, std::size_t index) const
+void single_spec_widget::queuePlotRefresh()
 {
-    // Each pair keeps the same hue across themes and contrasts with the plot background.
+    refreshPending_ = true;
+    if (isVisible() && !repaint_.isActive()) repaint_.start(0);
+}
+
+void single_spec_widget::rescaleGraph()
+{
+    SingleSpectrumWidget->rescaleAxes();
+    for (auto* axis : {SingleSpectrumWidget->xAxis,SingleSpectrumWidget->yAxis}) {
+        const auto range = axis->range();
+        axis->setRange(range.lower-0.05*range.span(), range.upper+0.05*range.span());
+    }
+}
+
+void single_spec_widget::styleSpectrum(const SpectrumTrace& trace) const
+{
+    // Keep each trace's hue and dash assignment through removals and theme changes.
     static constexpr std::array<QRgb, 8> light = {
         0xFF1764B7, 0xFFBC4B00, 0xFF137B65, 0xFF9B378B,
         0xFF967000, 0xFF306D86, 0xFFB23548, 0xFF5849AC
@@ -139,121 +257,221 @@ void single_spec_widget::styleSpectrum(rt4plot::Series* graph, std::size_t index
         0xFF68AFFF, 0xFFFFAD65, 0xFF55D4AE, 0xFFE292CF,
         0xFFE4C453, 0xFF72C7E6, 0xFFFF8294, 0xFFAA9AF8
     };
-    static constexpr std::array styles = {Qt::SolidLine, Qt::DashLine, Qt::DashDotLine};
-    QPen pen(QColor::fromRgb((darkMode ? dark : light)[index % light.size()]));
-    // rt4plot::Chart can draw a one-pixel stroke through Qt's fast cosmetic pen path.
-    pen.setWidthF(1.0);
-    pen.setStyle(styles[(index / light.size()) % styles.size()]);
-    graph->setPen(pen);
-    pen.setWidthF(2.5);
-    graph->selectionPen=pen;
-    graph->setSelectable(true);
+    static constexpr std::array styles{Qt::SolidLine,Qt::DashLine,Qt::DashDotLine};
+    const auto color = QColor::fromRgb((darkMode_ ? dark : light)[trace.style % light.size()]);
+    const auto style = styles[(trace.style / light.size()) % styles.size()];
+    trace.graph->setPen(scientific_stroke::trace(color,trace.graph==emphasized_ ?
+                        scientific_stroke::emphasized : scientific_stroke::ordinary,style));
+    trace.graph->selectionPen = scientific_stroke::trace(color,scientific_stroke::selectionMarker,style);
+    trace.graph->setSelectable(true);
 }
 
-void single_spec_widget::connectEv()
+void single_spec_widget::addSpectrumToPlot(int epoch, Polarization pol)
 {
-    //
-
-    // -- przyciski --
-    connect(displayPlotOnSingleSpectrum, SIGNAL(clicked()), this, SLOT(add() ));
-    connect(savePlotsOnSingleSpectrum, SIGNAL(clicked()), this, SLOT(savePlotsOnSingleSpectrumSlot() ));
-    connect(setDefaultRangeButton, SIGNAL(clicked()), this, SLOT(setDefaultRangeSlot() ));
-    connect(eraseLastGraph, SIGNAL(clicked()), this, SLOT(pop() ));
-    connect(saveAllSpectraToGnuplot, SIGNAL(clicked()), this, SLOT(saveAllSpectraToGnuplotSlot() ));
-    connect(showLegend, &QCheckBox::toggled, this, &single_spec_widget::updateLegendVisibility);
-
-    // -- akcje na widmie single spectrum --
-    connect(SingleSpectrumWidget->xAxis, SIGNAL(rangeChanged(rt4plot::Range)), SingleSpectrumWidget->xAxis2, SLOT(setRange(rt4plot::Range)));
-    connect(SingleSpectrumWidget->yAxis, SIGNAL(rangeChanged(rt4plot::Range)), SingleSpectrumWidget->yAxis2, SLOT(setRange(rt4plot::Range)));
-}
-
-void single_spec_widget::setUpGraphs()
-{
-    // -- podpis osi x --
-    SingleSpectrumWidget->xAxis->setLabel("Velocity (km/s)");
-    // -- ticki na górnej i prawej osi --
-    SingleSpectrumWidget->yAxis2->setVisible(true);
-    SingleSpectrumWidget->xAxis2->setVisible(true);
-    SingleSpectrumWidget->xAxis2->setTickLabels(false);
-    SingleSpectrumWidget->yAxis2->setTickLabels(false);
-    // -- interakcje --
-    SingleSpectrumWidget->setInteractions(rt4plot::Chart::Zoom | rt4plot::Chart::Select);
-    SingleSpectrumWidget->axisRect()->setRangeZoom(Qt::Horizontal| Qt::Vertical);
-    SingleSpectrumWidget->setSelectionRectMode(rt4plot::Chart::BoxZoom);
-    // -- krzyżyk --
-    SingleSpectrumWidget->setCursor(QCursor(Qt::CrossCursor));
-    SingleSpectrumWidget->legend->setMargins(QMargins(8, 4, 8, 4));
-}
-
-void single_spec_widget::rescaleGraph(rt4plot::Chart * plot)
-{
-    plot->rescaleAxes();
-    double max_x, min_x, max_y, min_y;
-    max_x = plot->xAxis->range().upper;
-    min_x = plot->xAxis->range().lower;
-    max_y = plot->yAxis->range().upper;
-    min_y = plot->yAxis->range().lower;
-    double diffrence_x = max_x - min_x;
-    double diffrence_y = max_y - min_y;
-    plot->xAxis->setRange(min_x - (0.05 * diffrence_x), max_x + (0.05 * diffrence_x));
-    plot->yAxis->setRange(min_y - (0.05 * diffrence_y), max_y + (0.05 * diffrence_y));
-}
-
-void single_spec_widget::addSpectrumToPlot(int epochNo, Polarization polarization)
-{
-    if (epochNo < 0 || static_cast<std::size_t>(epochNo) >= dataTable->size())
+    if (epoch < 0 || std::size_t(epoch) >= native_.size() || std::size_t(pol) >= polarizationCount)
         return;
-    const auto& observation = dataTable->observation(epochNo);
-    auto* graph = SingleSpectrumWidget->addGraph();
-    if(native_==&localView_ && localView_.data()!=dataTable)localView_.publish(*dataTable);
-    graph->setNative(*native_,epochNo,polarization);
-    static constexpr std::array polarizationNames = {"I", "V", "LHC", "RHC"};
-    graph->setName(QStringLiteral("%1 · %2").arg(observationLabel(epochNo, observation),
-                                                QLatin1String(polarizationNames[polarization])));
-    if(dataTable->mixedUnits()) graph->setName(graph->name()+QStringLiteral(" (%1)").arg(QString::fromStdString(observation.displayUnit(polarization))));
-    plottedUnits.push_back(observation.unitDiagnostic(polarization));
-    styleSpectrum(graph, epochsPlotted.size());
-    epochsPlotted.push_back(epochNo);
-    if (epochsPlotted.size() == 1){
-        if(isVisible())rescaleGraph(SingleSpectrumWidget);else fitPending=true;
+
+    const auto generation = native_.generation();
+    const int row = traces_->find(generation,epoch,pol);
+    if (row >= 0) {
+        traces_->setData(traces_->index(row,0),Qt::Checked,Qt::CheckStateRole);
+        selectTrace(row);
+        return;
     }
-    updateObservationHighlight(epochNo);
-    updateLegendVisibility();
+
+    const bool first = traces_->rowCount() == 0;
+    const auto& observation = native_.record(epoch);
+    auto* graph = SingleSpectrumWidget->addGraph();
+    graph->setNative(native_,epoch,pol);
+    auto name = QStringLiteral("[%1]").arg(epoch + 1);
+    if (!observation.isoTime.empty()) name += QLatin1Char(' ') + QString::fromStdString(observation.isoTime);
+    name += QStringLiteral(" · ") + spectrumPolarization(pol);
+    graph->setName(name);
+    const SpectrumTrace trace{generation,epoch,pol,nextStyle_++,graph};
+    styleSpectrum(trace);
+    traces_->append(trace);
+    updateComparison();
+    updatePlotLabels();
+    if (first) {
+        if (isVisible()) rescaleGraph();
+        else fitPending_ = true;
+    }
+    updateTraceActions();
 }
 
-void single_spec_widget::add()
+void single_spec_widget::selectTrace(int row)
 {
-    if (listOfObservations->currentRow() == -1)
-        return;
-    addSpectrumToPlot(listOfObservations->currentRow());
+    const auto index = traces_->index(row,0);
+    {
+        const QScopedValueRollback<bool> selecting(updatingTraceSelection_,true);
+        traceList_->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+    }
+    traceList_->scrollTo(index,QAbstractItemView::EnsureVisible);
+    emphasize(traces_->traces()[row].graph);
+}
+
+void single_spec_widget::emphasize(rt4plot::Series* graph)
+{
+    if (graph == emphasized_) return;
+    if (emphasized_) {
+        auto pen = emphasized_->pen();
+        pen.setWidthF(scientific_stroke::ordinary);
+        emphasized_->setPen(pen);
+        emphasized_->selection().clear();
+    }
+    emphasized_ = graph;
+    if (graph) {
+        auto pen = graph->pen();
+        pen.setWidthF(scientific_stroke::emphasized);
+        graph->setPen(pen);
+    }
+    queuePlotRefresh();
 }
 
 void single_spec_widget::pop()
 {
-    if (epochsPlotted.empty())
-        return;
-    const int epoch = epochsPlotted.back();
-    epochsPlotted.pop_back();
-    plottedUnits.pop_back();
-    SingleSpectrumWidget->removeGraph(epochsPlotted.size());
-    updateObservationHighlight(epoch);
-    updateLegendVisibility();
+    if (traces_->rowCount()) removeRows({traces_->rowCount()-1});
 }
-void single_spec_widget::setDefaultRangeSlot()
+
+void single_spec_widget::removeSelected() { removeRows(selectedRows(traceList_)); }
+
+void single_spec_widget::removeRows(std::vector<int> rows)
 {
-    if (isVisible())
-        rescaleGraph(SingleSpectrumWidget);
-    else
-        fitPending = true;
+    if (rows.empty()) return;
+    if (rows.size() == std::size_t(traces_->rowCount())) { clearTraces(); return; }
+    std::sort(rows.begin(),rows.end());
+    {
+        const QScopedValueRollback<bool> selecting(updatingTraceSelection_,true);
+        for (auto last = rows.size(); last;) {
+            auto first = last-1;
+            while (first && rows[first-1]+1 == rows[first]) --first;
+            for (auto i = last; i > first; --i) {
+                const auto& trace = traces_->traces()[rows[i-1]];
+                if (trace.graph == emphasized_) emphasized_ = nullptr;
+            }
+            traces_->remove(rows[first],rows[last-1]);
+            for (auto i = last; i > first; --i) SingleSpectrumWidget->removeGraph(rows[i-1]);
+            last = first;
+        }
+    }
+    traces_->rebuildLookup();
+    nextStyle_ = traces_->traces().back().style + 1;
+    updateComparison();
+    updatePlotLabels();
+    updateTraceActions();
+}
+
+void single_spec_widget::clearTraces()
+{
+    emphasized_ = nullptr;
+    {
+        const QScopedValueRollback<bool> selecting(updatingTraceSelection_,true);
+        traces_->clear();
+    }
+    while (SingleSpectrumWidget->graphCount())
+        SingleSpectrumWidget->removeGraph(SingleSpectrumWidget->graphCount()-1);
+    fitPending_ = false;
+    nextStyle_ = 0;
+    updateComparison();
+    updatePlotLabels();
+    updateTraceActions();
+}
+
+void single_spec_widget::updateTraceActions()
+{
+    removeButton_->setEnabled(traceList_->selectionModel()->hasSelection());
+    const bool any = traces_->rowCount() != 0;
+    removeLast_->setEnabled(any);
+    clearButton_->setEnabled(any);
+    exportPlotted_->setEnabled(any);
+}
+
+void single_spec_widget::updatePlotLabels()
+{
+    AmplitudeUnitSummary units;
+    bool visible = false;
+    for (const auto& trace : traces_->traces())
+        if (trace.graph->visible()) {
+            units.merge(dataTable->observation(trace.epoch).unitDiagnostic(trace.pol));
+            visible = true;
+        }
+    SingleSpectrumWidget->yAxis->setLabel(visible ? tr("Amplitude (%1)").arg(QString::fromStdString(units.display()))
+                                                  : tr("Amplitude"));
+    showLegend_->setEnabled(visible);
+    SingleSpectrumWidget->legend->setVisible(showLegend_->isChecked() && visible);
+    comparisonWarning_->setText(QString::fromStdString(visible ? units.warning() : std::string{}));
+    comparisonWarning_->setVisible(!comparisonWarning_->text().isEmpty());
     queuePlotRefresh();
 }
+
+void single_spec_widget::updateComparison()
+{
+    comparisonRevision_ = native_.revisions()->payload;
+    comparison_->update(traces_->traces(),referenceVelocity_);
+}
+
+void single_spec_widget::setReference(std::optional<double> velocity)
+{
+    if (referenceVelocity_ == velocity) return;
+    referenceVelocity_ = velocity;
+    referenceLine_->setVisible(bool(velocity));
+    if (velocity) {
+        referenceLine_->start->setCoords(*velocity,0.);
+        referenceLine_->end->setCoords(*velocity,1.);
+        comparison_->setReference(*velocity);
+        comparisonRevision_ = native_.revisions()->payload;
+    } else updateComparison();
+    queuePlotRefresh();
+}
+
+void single_spec_widget::readReference()
+{
+    const auto text = reference_->text().trimmed();
+    if (text.isEmpty()) { setReference({}); return; }
+    bool ok = false;
+    const double velocity = text.toDouble(&ok);
+    if (ok && std::isfinite(velocity)) setReference(velocity);
+    else reference_->setText(referenceVelocity_ ? QString::number(*referenceVelocity_,'g',17) : QString{});
+}
+
+void single_spec_widget::plotClicked(QPointF coordinate)
+{
+    const auto selected = SingleSpectrumWidget->selectedGraphs();
+    if (!selected.isEmpty()) {
+        const auto& native = selected.first()->native();
+        if (native) {
+            const auto& trace = native->trace;
+            const int row = traces_->find(trace.generation,int(trace.epoch),trace.pol);
+            if (row >= 0) {
+                const auto point = selected.first()->selection();
+                selectTrace(row);
+                selected.first()->setSelection(point);
+            }
+        }
+    }
+    if (!std::isfinite(coordinate.x())) return;
+    reference_->setText(QString::number(coordinate.x(),'g',17));
+    setReference(coordinate.x());
+    // Chart publishes the combined selection and annotation immediately after the click.
+    refreshPending_ = false;
+}
+
+void single_spec_widget::setDefaultRangeSlot()
+{
+    if (isVisible()) rescaleGraph();
+    else fitPending_ = true;
+    queuePlotRefresh();
+}
+
 void single_spec_widget::savePlotsOnSingleSpectrumSlot()
 {
-    if (epochsPlotted.empty()) return;
+    if (!traces_->rowCount()) return;
     std::vector<int> epochs;
-    for (int epoch : epochsPlotted)
-        if (std::find(epochs.begin(), epochs.end(), epoch + 1) == epochs.end())
-            epochs.push_back(epoch + 1);
+    std::unordered_set<int> represented;
+    // The historical plotted export includes every represented observation,
+    // regardless of the visibility, selection or polarization of its traces.
+    for (const auto& trace : traces_->traces())
+        if (represented.insert(trace.epoch).second) epochs.push_back(trace.epoch + 1);
     std::optional<std::vector<std::string>> paths;
     if (epochs.size() == 1) {
         const auto path = chooseExportPath(this, dataTable->getFileNameForAsciiSave(epochs.front()));
@@ -294,61 +512,34 @@ void single_spec_widget::saveAllSpectraToGnuplotSlot()
 
 void single_spec_widget::darthMode(bool enabled)
 {
-    darkMode = enabled;
-    const QColor foreground = enabled ? QColor(Qt::white) : QColor("#514349");
-    SingleSpectrumWidget->setBackground(enabled?QColor("#252525"):QColor("#FBF0F3"));
-    colorSpines(SingleSpectrumWidget, QPen(foreground));
-    auto* legend = SingleSpectrumWidget->legend;
-    legend->setTextColor(foreground);
-    legend->setBrush(enabled ? QColor("#E6222222") : QColor("#FBF0F3"));
-    legend->setBorderPen(QPen(enabled ? QColor("#505050") : QColor("#D6C4CC")));
-    for (std::size_t index = 0; index < epochsPlotted.size(); ++index) {
-        styleSpectrum(SingleSpectrumWidget->graph(index), index);
-        updateObservationHighlight(epochsPlotted[index]);
+    darkMode_ = enabled;
+    auto* plot = SingleSpectrumWidget;
+    const QPen foreground(enabled ? QColor(Qt::white) : QColor("#514349"));
+    plot->setBackground(enabled ? QColor("#252525") : QColor("#FBF0F3"));
+    for (auto* axis : {plot->xAxis,plot->xAxis2,plot->yAxis,plot->yAxis2}) {
+        axis->setBasePen(foreground);
+        axis->setTickLabelColor(foreground.color());
+        axis->setSubTickPen(foreground);
+        axis->setTickPen(foreground);
+        axis->setLabelColor(foreground.color());
     }
+    plot->legend->setTextColor(foreground.color());
+    plot->legend->setBrush(enabled ? QColor("#E6222222") : QColor("#FBF0F3"));
+    plot->legend->setBorderPen(QPen(enabled ? QColor("#505050") : QColor("#D6C4CC")));
+    referenceLine_->setPen(QPen(enabled ? QColor("#9BB5C9") : QColor("#626D86"),1.,Qt::DashLine));
+    auto palette = reference_->palette();
+    palette.setColor(QPalette::PlaceholderText,enabled ? QColor("#BDBDBD") : QColor("#6F5E65"));
+    reference_->setPalette(palette);
+    for (const auto& trace : traces_->traces()) styleSpectrum(trace);
+    traces_->stylesChanged();
     queuePlotRefresh();
-}
-
-void single_spec_widget::colorSpines(rt4plot::Chart *plot, QPen pendulum)
-{
-    plot->axisRect()->axis(rt4plot::ChartAxis::Top)->setBasePen(pendulum);
-    plot->axisRect()->axis(rt4plot::ChartAxis::Left)->setBasePen(pendulum);
-    plot->axisRect()->axis(rt4plot::ChartAxis::Bottom)->setBasePen(pendulum);
-    plot->axisRect()->axis(rt4plot::ChartAxis::Right)->setBasePen(pendulum);
-    // - zmiana kolorów czcionki -
-    // ticklabele
-    plot->xAxis->setTickLabelColor(pendulum.color());
-    plot->xAxis2->setTickLabelColor(pendulum.color());
-    plot->yAxis->setTickLabelColor(pendulum.color());
-    plot->yAxis2->setTickLabelColor(pendulum.color());
-    // subtick
-    plot->xAxis->setSubTickPen(pendulum);
-    plot->xAxis2->setSubTickPen(pendulum);
-    plot->yAxis->setSubTickPen(pendulum);
-    plot->yAxis2->setSubTickPen(pendulum);
-    // tick
-    plot->xAxis->setTickPen(pendulum);
-    plot->xAxis2->setTickPen(pendulum);
-    plot->yAxis->setTickPen(pendulum);
-    plot->yAxis2->setTickPen(pendulum);
-    // label
-    plot->xAxis->setLabelColor(pendulum.color());
-    plot->xAxis2->setLabelColor(pendulum.color());
-    plot->yAxis->setLabelColor(pendulum.color());
-    plot->yAxis2->setLabelColor(pendulum.color());
 }
 
 void single_spec_widget::reset()
 {
-    const auto unit=dataTable->intensityUnit();
-    SingleSpectrumWidget->yAxis->setLabel(unit.empty()?tr("Amplitude (undeclared)"):tr("Amplitude (%1)").arg(QString::fromStdString(unit)));
-    SingleSpectrumWidget->clearGraphs();
-    if(native_==&localView_)localView_.publish(*dataTable);
+    referenceVelocity_.reset();
+    reference_->clear();
+    referenceLine_->setVisible(false);
+    clearTraces();
     SingleSpectrumWidget->collectObsolete();
-    epochsPlotted.clear();
-    plottedUnits.clear();
-    fitPending = false;
-    listOfObservations->clear();listPending_=!dataTable->empty();
-    if(isVisible()){fillListWithObservations();listPending_=false;updateLegendVisibility();}
-    else{showLegend->setEnabled(false);SingleSpectrumWidget->legend->setVisible(false);refreshPending=true;}
 }
