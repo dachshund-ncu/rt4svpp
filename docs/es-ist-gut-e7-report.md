@@ -6,7 +6,7 @@ E.7 started at `aef5dfa` on `es-ist-gut`, development version `2.20`. **Advanced
 
 ## Catalogue and local import
 
-The [MaserDB download page](https://maserdb.net/download.pl) distinguishes grouped objects from individual observations. Download the **CH₃OH (II class)** and **H₂O** observation CSVs. The corresponding grouped-object CSVs from the same page are optional. In **Change catalogue…**, select the files for the complete replacement snapshot and enter the retrieval date and publisher version if known. **Catalogue details…** shows the snapshot identity, original file SHA-256 values, source URLs and import counts. The normal workflow is offline once the snapshot has been initialized. The verification download was made on 13 December 2026. The CSVs provided no named release.
+The MaserDB download page distinguishes grouped objects from individual observations. Download the **CH₃OH (II class)** and **H₂O** observation CSVs. The corresponding grouped-object CSVs are optional. In **Manage catalogues…**, add files together or in separate sessions and enter the retrieval date and publisher version if known. The dialog lists all imports, their types, supported transitions and accepted record counts. Select a file to see its original path, SHA-256 and provenance or to replace or remove it. Imported files are available offline. The verification download for E.7 was made on 13 December 2026 and had no named release. [MaserDB downloads](https://maserdb.net/download.pl) · [E.7.1 catalogue management](es-ist-gut-e7-1-report.md)
 
 The water catalogue publication describes a compilation for Galactic star-forming regions. The current public water CSV includes observations of additional source classes, including evolved stars. The importer does not filter by source class. The acknowledgement page requests citation of MaserDB’s catalogue papers and the original measurements. A public download and the acknowledgement page supplied no explicit redistribution grant for the exports, so the repository and packages contain no MaserDB data. Local verification copies and data-bearing exports are under the ignored build directory. [MaserDB acknowledgements and publications](https://maserdb.net/acknowledgement.html), [publication index](https://maserdb.net/list.pl).
 
@@ -150,7 +150,7 @@ and its provenance. Compatibility still requires a matching frame.
 The geometry, beam calculation, and candidate ranking use their accepted
 algorithms.
 
-After a successful import, the desktop stores the original source paths, snapshot
+The initial E.7 implementation stored the original source paths, snapshot
 path, SHA-256, retrieval date and version under `SidelobeAnalysis/catalogue`.
 The next application session asynchronously opens the validated local snapshot.
 The original on-disk CSVs are accessed only on explicit Reload or Change. Reload
@@ -158,8 +158,10 @@ verifies the saved source set against its existing hash and can restore a
 missing snapshot from unchanged inputs. A moved or changed original produces
 an inline message and leaves the active catalogue intact. **Change catalogue…**
 selects replacement files and their provenance. Workspaces with an older
-snapshot can open it offline and remember its location, with original paths
-remaining unavailable until the next import.
+snapshot could open it offline and remember its location. E.7.1 now manages
+files individually and loads retained snapshot bytes for edits. Older snapshots
+open directly, using matching legacy settings to associate original paths where
+they were recorded. [Current workflow and verification](es-ist-gut-e7-1-report.md)
 
 The focused application tests cover the automatic assumption, preserved
 incompatible FITS metadata, a compatible explicit convention, refresh on

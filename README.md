@@ -110,9 +110,11 @@ and observations with missing diagnostic values.
   Float64 results. Both keep native circular precision and independent AVR
   rows. **Automatic** chooses an exact mode using the estimated memory needs.
 - **Advanced → Sidelobe Analysis** estimates theoretical RT4 coupling for
-  nearby maser candidates. Import the local MaserDB observation CSVs for
-  **CH₃OH (II class)** and **H₂O** using **Change catalogue…**. Grouped-object
-  CSVs are optional. The model assumes a symmetric tapered aperture. Catalogue
+  nearby maser candidates. In **Manage catalogues…**, add the local MaserDB
+  **CH₃OH (II class)** and **H₂O** observation CSVs together or separately.
+  Grouped-object CSVs are optional. Imported files are available offline, and
+  each file can be replaced or removed individually. The model assumes a
+  symmetric tapered aperture. Catalogue
   peaks and nominal coordinates support a conditional estimate. See the
   [release notes](docs/release-2.20-notes.md#new-scientific-analysis-capabilities)
   for interpretation and import details.

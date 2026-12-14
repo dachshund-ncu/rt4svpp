@@ -2340,19 +2340,19 @@ observation. The workspace borrows the active model and releases spectral
 providers and comparisons on session replacement or close. It uses the
 standard QPlotOC charts and grouped export destination policy.
 
-Use **Change catalogue…** to import the local MaserDB Class II methanol and
-water observation CSVs. Grouped object and user bibliography CSVs are optional.
-The bounded schema-v1 snapshot retains original bytes and SHA-256 values and
-is replaced atomically. `SidelobeAnalysis/catalogue` in QSettings keeps the
-successful import's original file paths, snapshot path, hash, and supplied
-provenance. Subsequent sessions open and validate the snapshot asynchronously
-without reading the external CSVs. **Reload catalogue** restores the snapshot
-from the recorded local CSVs only when their contents match its saved hash.
-Unavailable or changed inputs leave the valid catalogue in place. Use
-**Change catalogue…** to locate moved files or adopt updated contents.
-Import, offline initialization and diagnostic preparation share one background
-worker. Current target and model inputs determine which results can publish.
-MaserDB data stay local pending redistribution permission.
+Use **Manage catalogues… → Add catalogue…** to import local MaserDB Class II
+methanol and water observation CSVs together or in separate sessions. Grouped
+object and user bibliography CSVs are optional. Management can replace or
+remove one selected file. Adding skips identical files by SHA-256. The bounded
+schema-v1 snapshot stores the original bytes with per-file provenance and is
+replaced atomically. Subsequent sessions validate and open it asynchronously
+without accessing the external CSVs. E.7 snapshots load directly and recover
+their original path associations from matching legacy settings when available.
+**Reload catalogue** reopens the local snapshot or, if missing, restores it
+from unchanged originals using its saved recovery receipt. Catalogue edits,
+reload and diagnostic preparation share one background worker. Current target
+and model inputs determine which results can publish. MaserDB data stay local
+pending redistribution permission. [Catalogue management verification](docs/es-ist-gut-e7-1-report.md)
 
 The transition registry covers 6.7 and 12.2 GHz methanol and 22 GHz water.
 Catalogue measurements preserve separate emission positions, original aliases,

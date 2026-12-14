@@ -22,6 +22,7 @@
 #include <QToolTip>
 #include <QDialogButtonBox>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 
 #include <QFileInfo>
@@ -428,7 +429,7 @@ private slots:
         auto* catalogue=view->findChild<QLabel*>("sidelobeCatalogue");
         const auto previous=catalogue->text();
         view->importFiles({csv});
-        QTRY_VERIFY(catalogue->text()!=previous && hint->isVisible());
+        QTRY_VERIFY(catalogue->text()!=previous && candidates->isEnabled() && !hint->isVisible());
         epoch->setValue(1);
         epoch->setValue(2);
         QCOMPARE(frame->currentIndex(),choice(sidelobe::Frame::Icrs));
@@ -445,10 +446,13 @@ private slots:
             QTRY_VERIFY(action->isEnabled());
             action->trigger();
         };
-        const auto parentSettings=qEnvironmentVariable("RT4SVPP_E7_RESTART_SETTINGS");
-        if(!parentSettings.isEmpty()){
-            const auto paths=QSettings("NCU","RT4SV++").value("SidelobeAnalysis/catalogue").toMap().value("files").toStringList();
-            QCOMPARE(paths.size(),2);
+        QSettings settings("NCU","RT4SV++");
+        const QString settingsKey="SidelobeAnalysis/catalogue";
+        if(qEnvironmentVariableIsSet("RT4SVPP_E7_RESTART_SETTINGS")){
+            const auto saved=settings.value(settingsKey).toMap();
+            const auto paths=saved["files"].toStringList();
+            const auto nextCatalogue=qEnvironmentVariable("RT4SVPP_E7_NEXT_CATALOGUE");
+            QCOMPARE(paths.size(),nextCatalogue.isEmpty()?2:1);
             for(const auto& path:paths)QVERIFY(!QFile::exists(path));
             CliOptions options;
             options.inputFiles={qEnvironmentVariable("RT4SVPP_E7_RESTART_FITS").toStdString()};
@@ -458,104 +462,179 @@ private slots:
             QVERIFY(view);
             auto* manifest=view->findChild<QLabel*>("sidelobeCatalogue");
             auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
-            QTRY_COMPARE(candidates->rowCount(),1);
-            QVERIFY(manifest->text().contains(qEnvironmentVariable("RT4SVPP_E7_RESTART_DIGEST").left(16)));
+            QTRY_VERIFY(candidates->rowCount()==1 && candidates->isEnabled());
+            QVERIFY(manifest->text().contains(saved["sha256"].toString().left(16)));
             QVERIFY(manifest->toolTip().contains("Opened offline"));
-            QVERIFY(manifest->toolTip().contains("test-release 2026-12-13"));
+            QVERIFY(manifest->toolTip().contains("met-release 2026-12-13"));
+            if(!nextCatalogue.isEmpty()){
+                view->importFiles({nextCatalogue},"2026-12-14","water-release");
+                QTRY_VERIFY(manifest->text().contains("2 files") && candidates->isEnabled());
+            }
+            const auto reopened=sidelobe::Catalogue::open(saved["snapshot"].toString());
+            QCOMPARE(reopened->sources().size(),std::size_t(2));
+            QCOMPARE(reopened->sources()[0].retrievedDate,QString("2026-12-13"));
+            QCOMPARE(reopened->sources()[1].version,QString("water-release"));
+            QCOMPARE(reopened->nearby("h2o-22235",{344.075,62.0303,sidelobe::Frame::CatalogueJ2000},.01).size(),std::size_t(1));
             return;
         }
 
         QTemporaryDir root;
         QVERIFY(root.isValid());
         const auto fits=root.filePath("observation.fits");
-        const auto csv=root.filePath("observations.csv"),refs=root.filePath("bibliography.csv");
+        const auto methanol=root.filePath("methanol.csv"),water=root.filePath("water.csv");
         const auto snapshot=root.filePath("validated.json");
         copyFixture(earlyFixture,fits);
-        const QByteArray source="detected,source_name,transition_id,ra,dec,frame,units\n"
-            "1,nearby,ch3oh-6668,344.075,62.0303,J2000,Jy\n";
-        QVERIFY(put(csv,source));
-        QVERIFY(put(refs,"ref,bibcode,title\nTEST,TestBibcode,Test bibliography\n"));
-        QSettings settings("NCU","RT4SV++");
-        settings.setValue("SidelobeAnalysis/catalogue",QVariantMap{{"snapshot",snapshot}});
+        const QByteArray header="detected,source_name,transition_id,ra,dec,frame,units\n";
+        const QByteArray methanolBytes=header+"1,Methanol,ch3oh-6668,344.075,62.0303,J2000,Jy\n";
+        const QByteArray waterBytes=header+"1,Water,h2o-22235,344.075,62.0303,J2000,Jy\n";
+        QVERIFY(put(methanol,methanolBytes));
+        QVERIFY(put(water,waterBytes));
+        settings.setValue(settingsKey,QVariantMap{{"snapshot",snapshot}});
         settings.sync();
 
-        QString hash;
+        CliOptions options;
+        options.inputFiles={fits.toStdString()};
         {
-            CliOptions options;
-            options.inputFiles={fits.toStdString()};
             body window(nullptr,options);
             activate(window);
             auto* view=window.findChild<SidelobeAnalysisWidget*>();
-            QVERIFY(view);
             auto* reload=view->findChild<QPushButton*>("sidelobeReloadCatalogue");
-            QVERIFY(reload && view->findChild<QPushButton*>("sidelobeChangeCatalogue"));
-            auto* status=view->findChild<QLabel*>("sidelobeCatalogueMessage");
-            auto* manifest=view->findChild<QLabel*>("sidelobeCatalogue");
+            auto* manage=view->findChild<QPushButton*>("sidelobeManageCatalogues");
             auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
-            QVERIFY(status && manifest && candidates);
-            view->importFiles({csv,refs},"2026-12-13","test-release");
-            QTRY_COMPARE(candidates->rowCount(),1);
-            QSettings persisted("NCU","RT4SV++");
-            const auto config=persisted.value("SidelobeAnalysis/catalogue").toMap();
-            QCOMPARE(config["files"].toStringList(),QStringList({csv,refs}));
+            QVERIFY(reload && manage && candidates);
+            QTRY_VERIFY(candidates->isEnabled());
+            view->importFiles({methanol},"2026-12-13","met-release");
+            QTRY_VERIFY(candidates->rowCount()==1 && candidates->isEnabled());
+            const auto config=settings.value(settingsKey).toMap();
+            QCOMPARE(config["files"].toStringList(),QStringList{methanol});
             QCOMPARE(config["snapshot"].toString(),snapshot);
-            QCOMPARE(config["retrievedDate"].toString(),QString("2026-12-13"));
-            QCOMPARE(config["version"].toString(),QString("test-release"));
-            hash=config["sha256"].toString();
-            QCOMPARE(hash.size(),64);
+            QCOMPARE(config["sha256"].toString().size(),64);
             const auto accepted=contents(snapshot);
-            QVERIFY(!accepted.isEmpty());
-
+            QVERIFY(QFile::rename(methanol,methanol+".moved"));
             reload->click();
-            QTRY_VERIFY(reload->isEnabled() && !status->isVisible());
-            QCOMPARE(contents(snapshot),accepted);
-
-            QVERIFY(put(csv,source+"1,extra,ch3oh-6668,344.076,62.0303,J2000,Jy\n"));
-            reload->click();
-            QTRY_VERIFY(reload->isEnabled() && status->text().contains("have changed"));
+            QTRY_VERIFY(reload->isEnabled() && candidates->isEnabled());
             QCOMPARE(contents(snapshot),accepted);
             QCOMPARE(candidates->rowCount(),1);
-            QVERIFY(put(csv,source));
-            QVERIFY(QFile::rename(csv,csv+".moved"));
-            reload->click();
-            QTRY_VERIFY(reload->isEnabled() && status->text().contains("unavailable"));
-            QCOMPARE(contents(snapshot),accepted);
-            QCOMPARE(candidates->rowCount(),1);
-            QCOMPARE(persisted.value("SidelobeAnalysis/catalogue").toMap(),config);
-            QVERIFY(manifest->text().contains(hash.left(16)));
         }
-        QVERIFY(QFile::rename(refs,refs+".moved"));
-        QProcess child;
-        auto environment=QProcessEnvironment::systemEnvironment();
-        environment.insert("XDG_CONFIG_HOME",settings_->path());
-        environment.insert("RT4SVPP_E7_RESTART_SETTINGS",settings_->path());
-        environment.insert("RT4SVPP_E7_RESTART_FITS",fits);
-        environment.insert("RT4SVPP_E7_RESTART_DIGEST",hash);
-        child.setProcessEnvironment(environment);
-        child.start(QCoreApplication::applicationFilePath(),{"sidelobeCataloguePersistence"});
-        QVERIFY(child.waitForStarted());
-        QVERIFY(child.waitForFinished(20000));
-        const auto output=child.readAllStandardOutput()+child.readAllStandardError();
-        QVERIFY2(child.exitStatus()==QProcess::NormalExit && child.exitCode()==0,output.constData());
 
-        QVERIFY(QFile::rename(csv+".moved",csv));
-        QVERIFY(QFile::rename(refs+".moved",refs));
-        QVERIFY(QFile::rename(snapshot,snapshot+".moved"));
-        CliOptions options;
-        options.inputFiles={fits.toStdString()};
+        const auto restart=[&](const QString& nextCatalogue){
+            QProcess child;
+            auto environment=QProcessEnvironment::systemEnvironment();
+            environment.insert("XDG_CONFIG_HOME",settings_->path());
+            environment.insert("RT4SVPP_E7_RESTART_SETTINGS",settings_->path());
+            environment.insert("RT4SVPP_E7_RESTART_FITS",fits);
+            environment.insert("RT4SVPP_E7_NEXT_CATALOGUE",nextCatalogue);
+            child.setProcessEnvironment(environment);
+            child.start(QCoreApplication::applicationFilePath(),{"sidelobeCataloguePersistence"});
+            QVERIFY(child.waitForStarted());
+            QVERIFY(child.waitForFinished(20000));
+            const auto output=child.readAllStandardOutput()+child.readAllStandardError();
+            QVERIFY2(child.exitStatus()==QProcess::NormalExit && child.exitCode()==0,output.constData());
+        };
+        restart(water);
+        QVERIFY(QFile::rename(water,water+".moved"));
+        restart({});
+
+        settings.sync();
         body window(nullptr,options);
         activate(window);
         auto* view=window.findChild<SidelobeAnalysisWidget*>();
-        QVERIFY(view);
-        auto* status=view->findChild<QLabel*>("sidelobeCatalogueMessage");
-        auto* reload=view->findChild<QPushButton*>("sidelobeReloadCatalogue");
+        auto* manage=view->findChild<QPushButton*>("sidelobeManageCatalogues");
         auto* candidates=view->findChild<QTableWidget*>("sidelobeCandidates");
-        QTRY_VERIFY(reload->isEnabled() && status->text().contains("snapshot is unavailable"));
-        QCOMPARE(candidates->rowCount(),0);
+        auto* status=view->findChild<QLabel*>("sidelobeCatalogueMessage");
+        QVERIFY(manage && candidates && status);
+        QTRY_VERIFY(candidates->rowCount()==1 && candidates->isEnabled());
+        const auto original=contents(snapshot);
+        const auto duplicate=root.filePath("renamed.csv");
+        const auto invalid=root.filePath("invalid.csv");
+        const auto replacement=root.filePath("replacement.csv");
+        const auto bibliography=root.filePath("bibliography.csv");
+        QVERIFY(put(duplicate,waterBytes));
+        QVERIFY(put(invalid,"not,a,catalogue\n"));
+        QVERIFY(put(replacement,header+"1,Replacement,ch3oh-6668,344.076,62.0303,J2000,Jy\n"));
+        QVERIFY(put(bibliography,"ref,bibcode,title\nR,TestBibcode,Test bibliography\n"));
+        view->importFiles({duplicate});
+        QTRY_VERIFY(status->text().contains("Already imported"));
+        QCOMPARE(contents(snapshot),original);
+        view->importFiles({replacement,invalid});
+        QTRY_VERIFY(status->isVisible() && status->text().contains("supported catalogue CSV schema"));
+        QCOMPARE(contents(snapshot),original);
+
+        QTimer::singleShot(0,view,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto close=qScopeGuard([&]{dialog->reject();});
+            QCOMPARE(dialog->objectName(),QString("sidelobeCatalogueManager"));
+            auto* files=dialog->findChild<QTableWidget*>("sidelobeCatalogueFiles");
+            auto* details=dialog->findChild<QPlainTextEdit*>("sidelobeCatalogueDetails");
+            auto* add=dialog->findChild<QPushButton*>("sidelobeCatalogueAdd");
+            auto* remove=dialog->findChild<QPushButton*>("sidelobeCatalogueRemove");
+            auto* replace=dialog->findChild<QPushButton*>("sidelobeCatalogueReplace");
+            auto* importStatus=dialog->findChild<QLabel*>("sidelobeCatalogueImportStatus");
+            QVERIFY(files && details && add && remove && replace && importStatus);
+            QCOMPARE(files->rowCount(),2);
+            QCOMPARE(files->item(0,0)->text(),QString("methanol.csv"));
+            QCOMPARE(files->item(0,1)->text(),QString("Supplementary observations"));
+            QCOMPARE(files->item(1,2)->text(),QString("h2o-22235"));
+            QCOMPARE(files->item(1,3)->data(Qt::DisplayRole).toInt(),1);
+            QCOMPARE(files->item(1,4)->text(),QString("2026-12-14"));
+            QVERIFY(importStatus->text().contains("supported catalogue CSV schema"));
+            files->setCurrentCell(1,0);
+            QVERIFY(details->toPlainText().contains(water) && details->toPlainText().contains("water-release"));
+            const auto choose=[&](QPushButton* action,const QStringList& paths,const QString& version){
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* picker=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+                    QVERIFY(picker);
+                    if(paths.size()==1){
+                        QCOMPARE(picker->fileMode(),QFileDialog::ExistingFile);
+                        picker->selectFile(paths.front());
+                    }else{
+                        QCOMPARE(picker->fileMode(),QFileDialog::ExistingFiles);
+                        auto* name=picker->findChild<QLineEdit*>("fileNameEdit");
+                        QVERIFY(name);
+                        name->setText(QString("\"%1\"").arg(paths.join("\" \"")));
+                    }
+                    QTimer::singleShot(0,dialog,[&]{
+                        auto* provenance=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        QVERIFY(provenance);
+                        const auto edits=provenance->findChildren<QLineEdit*>();
+                        QCOMPARE(edits.size(),2);
+                        edits[0]->setText("2026-12-15");
+                        edits[1]->setText(version);
+                        provenance->accept();
+                    });
+                    QVERIFY(QMetaObject::invokeMethod(picker,"accept"));
+                });
+                action->click();
+            };
+            choose(add,{bibliography,duplicate},"bibliography-release");
+            QTRY_COMPARE(files->rowCount(),3);
+            QCOMPARE(files->item(2,1)->text(),QString("Bibliography"));
+            QVERIFY(importStatus->text().contains("Already imported: renamed.csv"));
+            files->setCurrentCell(0,0);
+            choose(replace,{replacement},"replacement-release");
+            QTRY_COMPARE(files->item(0,0)->text(),QString("replacement.csv"));
+            QTRY_VERIFY(candidates->isEnabled() && candidates->item(0,0)->text()=="Replacement");
+            QCOMPARE(files->item(1,0)->text(),QString("water.csv"));
+            files->setCurrentCell(1,0);
+            remove->click();
+            QTRY_COMPARE(files->rowCount(),2);
+            QVERIFY(importStatus->text().contains("Catalogue updated"));
+        });
+        manage->click();
+
+        const auto persisted=sidelobe::Catalogue::open(snapshot);
+        QCOMPARE(persisted->sources().size(),std::size_t(2));
+        QCOMPARE(persisted->sources().front().version,QString("replacement-release"));
+        QCOMPARE(persisted->sources().front().originalPath,replacement);
+        QVERIFY(persisted->nearby("h2o-22235",{344.075,62.0303,sidelobe::Frame::CatalogueJ2000},.01).empty());
+        const auto accepted=contents(snapshot);
+        QVERIFY(QFile::rename(snapshot,snapshot+".moved"));
+        auto* reload=view->findChild<QPushButton*>("sidelobeReloadCatalogue");
+        QTRY_VERIFY(reload->isEnabled());
         reload->click();
-        QTRY_COMPARE(candidates->rowCount(),1);
-        QVERIFY(!status->isVisible());
-        QCOMPARE(contents(snapshot),contents(snapshot+".moved"));
+        QTRY_VERIFY(!status->isVisible() && status->text().contains("Restored"));
+        QCOMPARE(contents(snapshot),accepted);
     }
 
     void renderingLatencyPairing()

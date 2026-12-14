@@ -15,7 +15,6 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleValidator>
-#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHeaderView>
@@ -24,8 +23,10 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPalette>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSpinBox>
 #include <QSplitter>
@@ -148,17 +149,16 @@ SidelobeAnalysisWidget::SidelobeAnalysisWidget(const spectral_container& data,rt
     auto* title=label(tr("Sidelobe Analysis"),top);
     title->setProperty("textRole","title");
     actions->addWidget(title,1);
-    import_=new QPushButton(tr("Change catalogue…"),top);
-    import_->setObjectName("sidelobeChangeCatalogue");
+    manage_=new QPushButton(tr("Manage catalogues…"),top);
+    manage_->setObjectName("sidelobeManageCatalogues");
     reload_=new QPushButton(tr("Reload catalogue"),top);
     reload_->setObjectName("sidelobeReloadCatalogue");
-    reload_->setToolTip(tr("Restore the validated catalogue from the saved CSV paths. To adopt changed files, use Change catalogue."));
+    reload_->setToolTip(tr("Reload the local snapshot. If it is missing, restore it from unchanged originals."));
     reload_->setEnabled(false);
-    auto* catalogueInfo=new QPushButton(tr("Catalogue details…"),top);
     auto* setup=new QPushButton(tr("Beam and pointing…"),top);
     setup->setObjectName("sidelobeBeamScenario");
     export_=new QPushButton(tr("Export diagnostics…"),top);
-    for(auto* button:{reload_,import_,catalogueInfo,setup,export_})actions->addWidget(button);
+    for(auto* button:{reload_,manage_,setup,export_})actions->addWidget(button);
     topLayout->addLayout(actions);
     targetText_=label({},top);targetText_->setObjectName("sidelobeTarget");
     catalogueText_=label({},top);catalogueText_->setObjectName("sidelobeCatalogue");
@@ -302,19 +302,8 @@ SidelobeAnalysisWidget::SidelobeAnalysisWidget(const spectral_container& data,rt
     connect(reference_,&QPushButton::clicked,this,[this]{useReference(true);});
     connect(clearReference_,&QPushButton::clicked,this,[this]{useReference(false);});
     connect(setup,&QPushButton::clicked,this,&SidelobeAnalysisWidget::showScenario);
-    connect(import_,&QPushButton::clicked,this,&SidelobeAnalysisWidget::chooseCatalogue);
+    connect(manage_,&QPushButton::clicked,this,&SidelobeAnalysisWidget::manageCatalogues);
     connect(reload_,&QPushButton::clicked,this,&SidelobeAnalysisWidget::reloadCatalogue);
-    connect(catalogueInfo,&QPushButton::clicked,this,[this]{
-        QMessageBox detail(QMessageBox::Information,tr("Local catalogue"),
-            catalogueText_->text(),QMessageBox::Close,this);
-        detail.setTextFormat(Qt::PlainText);
-        const auto provenance=catalogue_?QString::fromUtf8(QJsonDocument(catalogue_->provenance()).toJson()):QString{};
-        detail.setDetailedText(tr("Snapshot: %1\nOriginal files:\n%2\n\n%3")
-            .arg(cataloguePath_,catalogueFiles_.join(u'\n'),provenance));
-        detail.setInformativeText(tr("MaserDB observation CSVs contain the historical detections and non-detections. "
-                                     "The local snapshot opens offline."));
-        detail.exec();
-    });
     connect(export_,&QPushButton::clicked,this,&SidelobeAnalysisWidget::chooseExports);
     connect(loadSpectrum_,&QPushButton::clicked,this,&SidelobeAnalysisWidget::selectSpectrum);
     connect(pol_,&QComboBox::currentIndexChanged,this,&SidelobeAnalysisWidget::updateSpectra);
@@ -343,13 +332,9 @@ SidelobeAnalysisWidget::SidelobeAnalysisWidget(const spectral_container& data,rt
         if(choice>=0)candidates_->selectRow(choice);
     });
     const auto directory=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    const auto saved=QSettings("NCU","RT4SV++").value(catalogueSettingsKey).toMap();
-    cataloguePath_=saved.value("snapshot",QDir(directory).filePath("maser-catalogue-v1.json")).toString();
-    catalogueHash_=saved.value("sha256").toString();
-    catalogueFiles_=saved.value("files").toStringList();
-    catalogueDate_=saved.value("retrievedDate").toString();
-    catalogueVersion_=saved.value("version").toString();
-    reload_->setEnabled(!catalogueHash_.isEmpty());
+    catalogueConfiguration_=QSettings("NCU","RT4SV++").value(catalogueSettingsKey).toMap();
+    cataloguePath_=catalogueConfiguration_.value("snapshot",QDir(directory).filePath("maser-catalogue-v1.json")).toString();
+    reload_->setEnabled(QFile::exists(cataloguePath_) || !catalogueConfiguration_.value("sha256").toString().isEmpty());
     updateCatalogueText();
     setDarkMode(true);
 }
@@ -357,13 +342,14 @@ SidelobeAnalysisWidget::SidelobeAnalysisWidget(const spectral_container& data,rt
 SidelobeAnalysisWidget::~SidelobeAnalysisWidget()
 {
     ++revision_;
-    if(worker_)worker_->wait();
+    if(worker_){worker_->requestInterruption();worker_->wait();}
 }
 
-void SidelobeAnalysisWidget::run(Task job,QLabel* errorLabel)
+void SidelobeAnalysisWidget::run(Task job,QLabel* errorLabel,bool catalogueWork)
 {
     if(worker_)return;
-    import_->setEnabled(false);reload_->setEnabled(false);loadSpectrum_->setEnabled(false);
+    catalogueWorking_=catalogueWork;
+    reload_->setEnabled(false);loadSpectrum_->setEnabled(false);
     auto completion=std::make_shared<std::function<void()>>();
     worker_=QThread::create([errors=errorLabel?errorLabel:status_,completion,job=std::move(job)]{
         try{*completion=job();}
@@ -375,12 +361,16 @@ void SidelobeAnalysisWidget::run(Task job,QLabel* errorLabel)
     worker_->setParent(this);
     connect(worker_,&QThread::finished,this,[this,completion]{
         auto* done=worker_;worker_=nullptr;done->deleteLater();
-        import_->setEnabled(true);loadSpectrum_->setEnabled(candidate()!=nullptr);
+        catalogueWorking_=false;
+        loadSpectrum_->setEnabled(candidate()!=nullptr);
         if(*completion)(*completion)();
-        reload_->setEnabled(catalogue_ || !catalogueHash_.isEmpty());
+        reload_->setEnabled(catalogue_ || QFile::exists(cataloguePath_) ||
+                            !catalogueConfiguration_.value("sha256").toString().isEmpty());
+        emit catalogueStateChanged();
         if(pending_ && !timer_->isActive())prepare();
     });
     worker_->start();
+    emit catalogueStateChanged();
 }
 void SidelobeAnalysisWidget::activate(int epoch,unsigned polarization,QString workingDirectory)
 {
@@ -453,126 +443,291 @@ void SidelobeAnalysisWidget::updateFrameText()
 
 void SidelobeAnalysisWidget::openCatalogue()
 {
-    // A previous E.7 snapshot can be present without settings for its original CSVs.
-    if(catalogueHash_.isEmpty() && !QFile::exists(cataloguePath_))return;
+    const auto hash=catalogueConfiguration_.value("sha256").toString();
+    if(hash.isEmpty() && !QFile::exists(cataloguePath_))return;
     catalogueMessage_->setText(tr("Opening the local catalogue snapshot…"));
     catalogueMessage_->show();
-    run([this,path=cataloguePath_,hash=catalogueHash_]{
-        QElapsedTimer clock;clock.start();
+    run([this,path=cataloguePath_,paths=catalogueConfiguration_.value("files").toStringList(),hash]{
         if(!QFile::exists(path))
-            throw std::runtime_error(tr("The local catalogue snapshot is unavailable at %1. Use Reload catalogue or Change catalogue.").arg(path).toStdString());
-        auto snapshot=Catalogue::open(path);
-        if(!hash.isEmpty() && snapshot->hash()!=hash)
-            throw std::runtime_error(tr("The local snapshot differs from the saved catalogue. Use Reload catalogue or Change catalogue.").toStdString());
-        const double ms=clock.nsecsElapsed()/1.e6;
-        return [this,snapshot=std::move(snapshot),ms]{
-            catalogue_=snapshot;
-            catalogueMessage_->hide();
-            if(catalogueHash_.isEmpty())saveCatalogueConfiguration();
-            catalogueText_->setToolTip(tr("Opened offline in %1 ms").arg(ms));
-            updateCatalogueText();changeRequest();
+            throw std::runtime_error(tr("The local catalogue snapshot is unavailable at %1. Use Reload catalogue to restore it.").arg(path).toStdString());
+        auto snapshot=Catalogue::open(path,paths,hash,[]{return QThread::currentThread()->isInterruptionRequested();});
+        return [this,snapshot=std::move(snapshot)]{
+            publishCatalogue(snapshot,tr("Opened offline from the local snapshot."));
         };
-    },catalogueMessage_);
+    },catalogueMessage_,true);
 }
 
 void SidelobeAnalysisWidget::reloadCatalogue()
 {
     if(worker_)return;
-    if(catalogueFiles_.isEmpty()){
+    const auto hash=catalogueConfiguration_.value("sha256").toString();
+    if(QFile::exists(cataloguePath_) || hash.isEmpty()){
         openCatalogue();
         return;
     }
-    readCatalogueFiles(catalogueFiles_,catalogueDate_,catalogueVersion_,catalogueHash_);
+    std::vector<CatalogueSource> sources;
+    const auto entries=catalogueConfiguration_.value("sources").toList();
+    for(const auto& entry:entries){
+        const auto fields=entry.toMap();
+        CatalogueSource source{};
+        source.name=fields.value("name").toString();
+        source.originalPath=fields.value("path").toString();
+        source.url=fields.value("url").toString();
+        source.retrievedDate=fields.value("retrievedDate").toString();
+        source.version=fields.value("version").toString();
+        source.sha256=fields.value("sha256").toString();
+        sources.push_back(std::move(source));
+    }
+    if(!catalogueConfiguration_.contains("sources")){
+        for(const auto& path:catalogueConfiguration_.value("files").toStringList()){
+            CatalogueSource source{};
+            source.name=QFileInfo(path).fileName();
+            source.originalPath=path;
+            source.retrievedDate=catalogueConfiguration_.value("retrievedDate").toString();
+            source.version=catalogueConfiguration_.value("version").toString();
+            sources.push_back(std::move(source));
+        }
+    }
+    catalogueMessage_->setText(tr("Restoring the local snapshot from its original CSVs…"));
+    catalogueMessage_->show();
+    run([this,path=cataloguePath_,hash,sources=std::move(sources)]{
+        auto snapshot=Catalogue::reload(sources,path,hash,[]{return QThread::currentThread()->isInterruptionRequested();});
+        return [this,snapshot=std::move(snapshot)]{
+            publishCatalogue(snapshot,tr("Restored the local snapshot."));
+        };
+    },catalogueMessage_,true);
 }
 
 void SidelobeAnalysisWidget::saveCatalogueConfiguration()
 {
-    catalogueHash_=catalogue_->hash();
+    QStringList paths;
+    QVariantList sources;
+    for(const auto& source:catalogue_->sources()){
+        paths.append(source.originalPath);
+        sources.append(QVariantMap{{"name",source.name},{"path",source.originalPath},{"sha256",source.sha256},
+            {"url",source.url},{"retrievedDate",source.retrievedDate},{"version",source.version}});
+    }
+    QVariantMap configuration{{"snapshot",cataloguePath_},{"sha256",catalogue_->hash()},{"files",paths},{"sources",sources}};
+    if(configuration==catalogueConfiguration_)return;
+    catalogueConfiguration_=std::move(configuration);
     QSettings settings("NCU","RT4SV++");
-    settings.setValue(catalogueSettingsKey,QVariantMap{
-        {"files",catalogueFiles_},{"snapshot",cataloguePath_},{"sha256",catalogueHash_},
-        {"retrievedDate",catalogueDate_},{"version",catalogueVersion_}});
+    settings.setValue(catalogueSettingsKey,catalogueConfiguration_);
     settings.sync();
     if(settings.status()!=QSettings::NoError){
-        catalogueMessage_->setText(tr("The catalogue is available for this session. Its configuration could not be saved."));
+        catalogueMessage_->setText(tr("The catalogue snapshot was saved. Its recovery settings could not be saved."));
         catalogueMessage_->show();
     }
 }
-void SidelobeAnalysisWidget::chooseCatalogue()
+
+void SidelobeAnalysisWidget::publishCatalogue(std::shared_ptr<const Catalogue> catalogue,const QString& message)
 {
-    QMessageBox intro(QMessageBox::Information,tr("Local MaserDB catalogue"),
-        tr("Download the MET2 and H2O observation CSVs from MaserDB’s Download page. Grouped object CSVs are optional. "
-           "Select the complete set of files for the replacement snapshot, including any supplementary CSVs."),QMessageBox::Ok|QMessageBox::Cancel,this);
-    intro.setInformativeText("https://maserdb.net/download.pl");
-    if(intro.exec()!=QMessageBox::Ok)return;
-    const auto start=catalogueFiles_.isEmpty()?directory_:QFileInfo(catalogueFiles_.front()).absolutePath();
-    const auto paths=QFileDialog::getOpenFileNames(this,tr("Import local catalogue CSVs"),start,tr("CSV files (*.csv);;All files (*)"));
-    if(paths.isEmpty())return;
-    QDialog details(this);details.setWindowTitle(tr("Catalogue provenance"));
-    auto* layout=new QFormLayout(&details);
-    auto* date=new QLineEdit(&details);date->setPlaceholderText(tr("YYYY-MM-DD if known"));
-    auto* version=new QLineEdit(&details);version->setPlaceholderText(tr("Published release if known"));
-    layout->addRow(tr("Retrieval date"),date);layout->addRow(tr("Source version"),version);
-    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&details);
-    layout->addRow(buttons);connect(buttons,&QDialogButtonBox::accepted,&details,&QDialog::accept);
-    connect(buttons,&QDialogButtonBox::rejected,&details,&QDialog::reject);
-    if(details.exec()==QDialog::Accepted)importFiles(paths,date->text().trimmed(),version->text().trimmed());
-}
-void SidelobeAnalysisWidget::importFiles(const QStringList& paths,const QString& retrievedDate,const QString& version)
-{
-    if(paths.isEmpty() || worker_)return;
-    QStringList absolutePaths;
-    for(const auto& path:paths)absolutePaths.append(QFileInfo(path).absoluteFilePath());
-    readCatalogueFiles(std::move(absolutePaths),retrievedDate,version,{});
+    catalogue_=std::move(catalogue);
+    catalogueMessage_->setText(message);
+    catalogueMessage_->hide();
+    saveCatalogueConfiguration();
+    updateCatalogueText();
+    changeRequest();
 }
 
-void SidelobeAnalysisWidget::readCatalogueFiles(QStringList paths,QString retrievedDate,QString version,QString expectedHash)
+void SidelobeAnalysisWidget::manageCatalogues()
 {
-    catalogueMessage_->setText(expectedHash.isEmpty()?tr("Importing local catalogue…"):tr("Reloading local catalogue…"));
-    catalogueMessage_->show();
-    run([this,paths=std::move(paths),retrievedDate,version,expectedHash,destination=cataloguePath_]{
-        QElapsedTimer clock;clock.start();
-        std::vector<CatalogueInput> files;
-        if(paths.size()>16)throw std::runtime_error("Select at most 16 files.");
-        qint64 remaining=32*1024*1024;
-        for(const auto& path:paths){
-            QFile file(path);
-            if(!file.open(QIODevice::ReadOnly))
-                throw std::runtime_error(tr("Catalogue file unavailable: %1. Use Change catalogue to locate it.").arg(path).toStdString());
-            if(file.size()>remaining)throw std::runtime_error("Catalogue inputs exceed 32 MiB.");
-            auto bytes=file.read(remaining+1);
-            remaining-=bytes.size();
-            if(file.error()!=QFile::NoError || remaining<0)throw std::runtime_error("Incomplete or oversized catalogue input.");
-            files.push_back({QFileInfo(path).fileName(),{},retrievedDate,version,std::move(bytes)});
+    QDialog dialog(this);
+    dialog.setObjectName("sidelobeCatalogueManager");
+    dialog.setWindowTitle(tr("Manage catalogues"));
+    dialog.resize(780,480);
+    auto* layout=new QVBoxLayout(&dialog);
+    auto* files=table({tr("Original file"),tr("Catalogue type"),tr("Supported transitions"),tr("Accepted"),tr("Retrieved")},&dialog);
+    files->setObjectName("sidelobeCatalogueFiles");
+    files->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
+    files->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
+    files->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
+    layout->addWidget(files,1);
+    auto* details=new QPlainTextEdit(&dialog);
+    details->setObjectName("sidelobeCatalogueDetails");
+    details->setReadOnly(true);
+    details->setMaximumHeight(details->fontMetrics().lineSpacing()*7+16);
+    layout->addWidget(details);
+    auto* status=label({},&dialog);
+    status->setObjectName("sidelobeCatalogueImportStatus");
+    layout->addWidget(status);
+
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
+    auto* add=buttons->addButton(tr("Add catalogue…"),QDialogButtonBox::ActionRole);
+    auto* remove=buttons->addButton(tr("Remove selected catalogue"),QDialogButtonBox::ActionRole);
+    auto* replace=buttons->addButton(tr("Replace selected catalogue…"),QDialogButtonBox::ActionRole);
+    auto* cancel=buttons->addButton(tr("Cancel operation"),QDialogButtonBox::ActionRole);
+    add->setObjectName("sidelobeCatalogueAdd");
+    remove->setObjectName("sidelobeCatalogueRemove");
+    replace->setObjectName("sidelobeCatalogueReplace");
+    cancel->setObjectName("sidelobeCatalogueCancel");
+    layout->addWidget(buttons);
+
+    const auto editable=[this]{
+        return !worker_ && (catalogue_ || (!QFile::exists(cataloguePath_) &&
+            catalogueConfiguration_.value("sha256").toString().isEmpty()));
+    };
+    const auto showSelection=[&,this]{
+        const int row=files->currentRow();
+        const auto* source=catalogue_ && row>=0 && std::size_t(row)<catalogue_->sources().size()
+            ? &catalogue_->sources()[std::size_t(row)] : nullptr;
+        add->setEnabled(editable());
+        remove->setEnabled(editable() && source);
+        replace->setEnabled(editable() && source);
+        cancel->setEnabled(catalogueWorking_ && !worker_->isInterruptionRequested());
+
+        QString text=tr("Local snapshot: %1").arg(cataloguePath_);
+        if(catalogue_)text+=tr("\nSnapshot SHA-256: %1").arg(catalogue_->hash());
+        if(source){
+            const auto unknown=tr("Unavailable");
+            const auto& counts=source->stats;
+            text+=tr("\nOriginal path: %1\nSource: %2\nPublisher version: %3\nFile SHA-256: %4\n"
+                     "Accepted: %5 · Rejected: %6 · Other transitions: %7 · Duplicate rows: %8")
+                .arg(source->originalPath.isEmpty()?unknown:source->originalPath,
+                     source->url.isEmpty()?unknown:source->url,
+                     source->version.isEmpty()?unknown:source->version,source->sha256)
+                .arg(counts.accepted).arg(counts.rejected).arg(counts.ignored).arg(counts.duplicates);
+            const auto imported=catalogue_->provenance().at(source->provenanceIndex).toObject();
+            text+=tr("\nSource rows: %1 · Repaired pairs: %2 · Unavailable positions: %3\n"
+                     "Unusable peak units: %4 · Ambiguous groups kept separate: %5")
+                .arg(imported["rows"].toInt()).arg(imported["repaired_trailing_pairs"].toInt())
+                .arg(imported["unavailable_or_unframed_positions"].toInt()).arg(imported["unusable_peak_units"].toInt())
+                .arg(imported["ambiguous_coarse_groups_kept_separate"].toInt());
+            for(const auto& rejection:imported["rejected_line_examples"].toArray()){
+                const auto row=rejection.toObject();
+                text+=tr("\nRow %1: %2").arg(row["line"].toInt()).arg(row["reason"].toString());
+            }
         }
-        if(!QDir().mkpath(QFileInfo(destination).absolutePath()))throw std::runtime_error("Could not create the local catalogue directory.");
-        auto snapshot=Catalogue::import(std::move(files),destination,expectedHash);
-        const double ms=clock.nsecsElapsed()/1.e6;
-        return [this,snapshot=std::move(snapshot),paths,retrievedDate,version,expectedHash,ms]{
-            catalogue_=snapshot;
-            catalogueFiles_=paths;
-            catalogueDate_=retrievedDate;
-            catalogueVersion_=version;
-            catalogueMessage_->hide();
-            saveCatalogueConfiguration();
-            if(expectedHash.isEmpty())references_.clear();
-            catalogueText_->setToolTip(tr("Imported and committed in %1 ms").arg(ms));
-            updateCatalogueText();changeRequest();
-        };
-    },catalogueMessage_);
+        details->setPlainText(text);
+    };
+    const auto refresh=[&,this]{
+        const auto previous=files->currentRow();
+        const QSignalBlocker blocker(files);
+        files->setRowCount(catalogue_?int(catalogue_->sources().size()):0);
+        for(int row=0;row<files->rowCount();++row){
+            const auto& source=catalogue_->sources()[std::size_t(row)];
+            QString type;
+            switch(source.type){
+            case CatalogueSource::Type::MaserDbObservations: type=tr("MaserDB observations");break;
+            case CatalogueSource::Type::SupplementaryObservations: type=tr("Supplementary observations");break;
+            case CatalogueSource::Type::GroupedObjects: type=tr("Grouped objects");break;
+            case CatalogueSource::Type::Bibliography: type=tr("Bibliography");break;
+            }
+            item(files,row,0,source.name)->setToolTip(source.originalPath);
+            item(files,row,1,type);
+            item(files,row,2,source.transitions.join(", "));
+            item(files,row,3,qulonglong(source.stats.accepted));
+            item(files,row,4,source.retrievedDate);
+        }
+        if(files->rowCount())files->selectRow(std::clamp(previous,0,files->rowCount()-1));
+        status->setText(catalogueMessage_->text().isEmpty()
+            ? tr("Add local MaserDB observation CSVs or supplementary catalogues.") : catalogueMessage_->text());
+        showSelection();
+    };
+    connect(files,&QTableWidget::currentCellChanged,&dialog,showSelection);
+    connect(this,&SidelobeAnalysisWidget::catalogueStateChanged,&dialog,refresh);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    const auto stop=[this]{
+        if(catalogueWorking_)worker_->requestInterruption();
+    };
+    connect(&dialog,&QDialog::finished,&dialog,stop);
+    connect(cancel,&QPushButton::clicked,&dialog,[&]{
+        stop();
+        catalogueMessage_->setText(tr("Cancelling catalogue operation…"));
+        refresh();
+    });
+    const auto choose=[&,this](std::optional<std::size_t> selected){
+        choosingCatalogueFiles_=true;
+        const auto resume=qScopeGuard([this]{
+            choosingCatalogueFiles_=false;
+            if(pending_ && !timer_->isActive())prepare();
+        });
+        QString start=directory_;
+        const int row=files->currentRow();
+        if(catalogue_ && row>=0){
+            const QFileInfo original(catalogue_->sources()[std::size_t(row)].originalPath);
+            if(!original.filePath().isEmpty() && original.dir().exists())start=original.absolutePath();
+        }
+        const auto filter=tr("CSV files (*.csv);;All files (*)");
+        QStringList paths;
+        if(selected){
+            const auto path=QFileDialog::getOpenFileName(&dialog,tr("Replace catalogue"),start,filter);
+            if(!path.isEmpty())paths.append(path);
+        }else{
+            paths=QFileDialog::getOpenFileNames(&dialog,tr("Add catalogues"),start,filter);
+        }
+        if(paths.isEmpty())return;
+        QDialog provenance(&dialog);
+        provenance.setWindowTitle(tr("Catalogue provenance"));
+        auto* form=new QFormLayout(&provenance);
+        auto* date=new QLineEdit(&provenance);
+        date->setPlaceholderText(tr("YYYY-MM-DD if known"));
+        auto* version=new QLineEdit(&provenance);
+        version->setPlaceholderText(tr("Published release if known"));
+        form->addRow(tr("Retrieval date"),date);
+        form->addRow(tr("Source version"),version);
+        auto* confirm=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&provenance);
+        form->addRow(confirm);
+        connect(confirm,&QDialogButtonBox::accepted,&provenance,&QDialog::accept);
+        connect(confirm,&QDialogButtonBox::rejected,&provenance,&QDialog::reject);
+        if(provenance.exec()==QDialog::Accepted)
+            editCatalogue({std::move(paths),date->text().trimmed(),version->text().trimmed(),selected});
+    };
+    connect(add,&QPushButton::clicked,&dialog,[&]{choose(std::nullopt);});
+    connect(replace,&QPushButton::clicked,&dialog,[&]{choose(std::size_t(files->currentRow()));});
+    connect(remove,&QPushButton::clicked,&dialog,[this,files]{
+        editCatalogue({{},{},{},std::size_t(files->currentRow())});
+    });
+    refresh();
+    dialog.exec();
 }
+
+void SidelobeAnalysisWidget::importFiles(const QStringList& paths,const QString& retrievedDate,const QString& version)
+{
+    if(!paths.isEmpty())editCatalogue({paths,retrievedDate,version,{}});
+}
+
+void SidelobeAnalysisWidget::editCatalogue(CatalogueEdit edit)
+{
+    if(worker_)return;
+    if(!catalogue_ && (QFile::exists(cataloguePath_) || !catalogueConfiguration_.value("sha256").toString().isEmpty())){
+        catalogueMessage_->setText(tr("Reload the existing local snapshot before editing the catalogue."));
+        catalogueMessage_->show();
+        emit catalogueStateChanged();
+        return;
+    }
+    catalogueMessage_->setText(tr("Updating the local catalogue snapshot…"));
+    catalogueMessage_->show();
+    run([this,edit=std::move(edit),current=catalogue_,path=cataloguePath_]{
+        auto result=Catalogue::update(current,path,edit,[]{return QThread::currentThread()->isInterruptionRequested();});
+        return [this,current,result=std::move(result)]{
+            const bool changed=result.catalogue!=current;
+            QString message=changed?tr("Catalogue updated."):QString{};
+            if(!result.duplicates.isEmpty()){
+                if(changed)message+=u' ';
+                message+=tr("Already imported: %1").arg(result.duplicates.join(", "));
+            }
+            if(changed)publishCatalogue(result.catalogue,message);
+            else{
+                catalogueMessage_->setText(message);
+                catalogueMessage_->hide();
+            }
+        };
+    },catalogueMessage_,true);
+}
+
 void SidelobeAnalysisWidget::updateCatalogueText()
 {
-    if(!catalogue_){catalogueText_->setText(tr("Local catalogue uninitialized · MaserDB CSV import"));return;}
-    const auto& s=catalogue_->stats();
-    QString details;
-    for(const auto& entry:catalogue_->provenance()){
-        const auto src=entry.toObject();
-        details+=src.value("file").toString()+" "+src.value("version").toString()+" "+src.value("retrieved_date").toString()+"\n";
+    if(!catalogue_){
+        catalogueText_->setText(tr("No local catalogue imported"));
+        return;
     }
-    catalogueText_->setText(tr("Catalogue %1 · %2 measurements · %3 rejected · %4 duplicate rows")
-        .arg(catalogue_->hash().left(16)).arg(catalogue_->size()).arg(s.rejected).arg(s.duplicates));
-    catalogueText_->setToolTip(catalogueText_->toolTip()+"\n"+catalogue_->hash()+"\n"+details);
+    const auto& s=catalogue_->stats();
+    QString details=catalogueMessage_->text()+"\n"+catalogue_->hash();
+    for(const auto& source:catalogue_->sources())
+        details+="\n"+source.name+" "+source.version+" "+source.retrievedDate;
+    catalogueText_->setText(tr("Catalogue %1 · %2 files · %3 measurements · %4 rejected · %5 duplicate rows")
+        .arg(catalogue_->hash().left(16)).arg(catalogue_->sources().size()).arg(catalogue_->size()).arg(s.rejected).arg(s.duplicates));
+    catalogueText_->setToolTip(details);
 }
 Request SidelobeAnalysisWidget::request() const
 {
@@ -603,7 +758,7 @@ void SidelobeAnalysisWidget::changeRequest()
 }
 void SidelobeAnalysisWidget::prepare()
 {
-    if(worker_ || !pending_ || !target())return;
+    if(worker_ || choosingCatalogueFiles_ || !pending_ || !target())return;
     pending_=false;
     const auto r=request();
     if(!std::isfinite(r.radiusArcmin)){

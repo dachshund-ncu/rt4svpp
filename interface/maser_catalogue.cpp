@@ -1,11 +1,15 @@
 #include "maser_catalogue.h"
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -13,12 +17,72 @@
 namespace sidelobe {
 namespace {
 constexpr int schema=1;
+constexpr std::size_t maxFiles=16;
 constexpr qsizetype maxInputBytes=32*1024*1024, maxSnapshotBytes=46*1024*1024;
 void fail(const QString& message) {throw std::runtime_error(message.toStdString());}
 
 QString digest(const QByteArray& bytes)
 {
     return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+}
+
+void checkpoint(const Catalogue::Cancel& cancel)
+{
+    if(cancel && cancel())fail("Catalogue operation cancelled.");
+}
+
+struct SnapshotInput {
+    std::vector<CatalogueInput> files;
+    QString hash, revision;
+};
+
+SnapshotInput readSnapshot(const QString& path,const Catalogue::Cancel& cancel)
+{
+    checkpoint(cancel);
+    QFile file(path);
+    if(!file.open(QIODevice::ReadOnly) || file.size()>maxSnapshotBytes)
+        fail("Could not open bounded local catalogue: "+path);
+    const auto payload=file.read(maxSnapshotBytes+1);
+    if(file.error()!=QFile::NoError || payload.size()>maxSnapshotBytes)
+        fail("Could not read bounded local catalogue: "+path);
+    const auto document=QJsonDocument::fromJson(payload).object();
+    const auto files=document.value("files").toArray();
+    if(document.value("schema").toInt()!=schema || !document.value("files").isArray() ||
+        files.size()>qsizetype(maxFiles))fail("Unsupported catalogue snapshot.");
+    SnapshotInput snapshot;
+    snapshot.hash=document.value("snapshot_sha256").toString();
+    snapshot.revision=digest(payload);
+    qsizetype remaining=maxInputBytes;
+    for(const auto& value:files){
+        checkpoint(cancel);
+        const auto data=value.toObject();
+        auto bytes=QByteArray::fromBase64(data.value("data").toString().toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+        if(bytes.isEmpty() || digest(bytes)!=data.value("sha256").toString())fail("Catalogue source digest mismatch.");
+        remaining-=bytes.size();
+        if(remaining<0)fail("Catalogue inputs exceed the 32 MiB snapshot limit.");
+        snapshot.files.push_back({data.value("name").toString(),data.value("url").toString(),
+            data.value("retrieved_date").toString(),data.value("version").toString(),std::move(bytes),
+            data.value("original_path").toString()});
+    }
+    return snapshot;
+}
+
+QByteArray readSource(const QString& path)
+{
+    QFile file(path);
+    if(path.isEmpty() || !file.open(QIODevice::ReadOnly))
+        fail("Catalogue source is unavailable: "+path);
+    if(file.size()>maxInputBytes)fail("Catalogue inputs exceed the 32 MiB snapshot limit.");
+    auto bytes=file.read(maxInputBytes+1);
+    if(file.error()!=QFile::NoError)fail("Could not read catalogue source: "+path);
+    if(bytes.size()>maxInputBytes)fail("Catalogue inputs exceed the 32 MiB snapshot limit.");
+    return bytes;
+}
+
+void lockSnapshot(QLockFile& lock,const QString& path)
+{
+    if(!QDir().mkpath(QFileInfo(path).absolutePath()))fail("Could not create the local catalogue directory.");
+    if(!lock.tryLock(0))fail("Could not lock the catalogue snapshot. Check the directory or try again.");
 }
 
 bool split(const QString& line,QStringList& fields)
@@ -136,19 +200,23 @@ QJsonObject measurementJson(const Measurement& m)
         {"file_sha256",m.fileHash},{"original_lines",rows}};
 }
 
-std::shared_ptr<Catalogue> Catalogue::parse(std::vector<CatalogueInput>& inputs)
+std::shared_ptr<Catalogue> Catalogue::parse(std::vector<CatalogueInput>& inputs,const Cancel& cancel)
 {
-    if(inputs.empty() || inputs.size()>16)fail("Choose between one and sixteen catalogue CSV files.");
+    if(inputs.size()>maxFiles)fail("The snapshot can contain at most 16 catalogue CSV files.");
     qsizetype bytes=0;
     for(const auto& input:inputs)bytes+=input.csv.size();
     if(bytes>maxInputBytes)fail("Catalogue inputs exceed the 32 MiB snapshot limit.");
     auto result=std::make_shared<Catalogue>();
+    result->sources_.resize(inputs.size());
     constexpr std::size_t maxRows=200000,maxMeasurements=120000;
     constexpr qsizetype maxLineBytes=64*1024;
     QHash<QString,std::size_t> unique;
     QStringList inputHashes;
     std::vector<std::pair<QString,std::size_t>> ordered;
-    for(std::size_t i=0;i<inputs.size();++i)ordered.emplace_back(digest(inputs[i].csv),i);
+    for(std::size_t i=0;i<inputs.size();++i){
+        checkpoint(cancel);
+        ordered.emplace_back(digest(inputs[i].csv),i);
+    }
     std::sort(ordered.begin(),ordered.end());
     for(const auto& [fileHash,i]:ordered) {
         auto& input=inputs[i];
@@ -162,11 +230,13 @@ std::shared_ptr<Catalogue> Catalogue::parse(std::vector<CatalogueInput>& inputs)
         std::size_t invalidUnits=0, repairedTuples=0, supported=0, unavailablePositions=0, coarseGroups=0;
         bool observations=false, objects=false, refs=false, maserdb=false, documentedJ2000=false;
         QJsonArray rejectedLines;
+        QSet<QString> supportedTransitions;
         const auto reject=[&](const char* reason){
             ++counts.rejected;
             if(rejectedLines.size()<30)rejectedLines.append(QJsonObject{{"line",lineNumber},{"reason",reason}});
         };
         while(start<input.csv.size()) {
+            if(lineNumber%256==0)checkpoint(cancel);
             auto end=input.csv.indexOf('\n',start);
             if(end<0)end=input.csv.size();
             if(end-start>maxLineBytes)fail(input.name+" contains a CSV line larger than 64 KiB.");
@@ -257,7 +327,9 @@ std::shared_ptr<Catalogue> Catalogue::parse(std::vector<CatalogueInput>& inputs)
             const QString identity=fileHash+':'+fieldHash;
             const auto prior=unique.constFind(identity);
             if(prior!=unique.cend()){
-                result->measurements_[prior.value()].sourceRows.push_back(std::size_t(lineNumber));
+                auto& measurement=result->measurements_[prior.value()];
+                measurement.sourceRows.push_back(std::size_t(lineNumber));
+                supportedTransitions.insert(measurement.transition);
                 ++counts.duplicates;
                 ++supported;
                 continue;
@@ -318,11 +390,22 @@ std::shared_ptr<Catalogue> Catalogue::parse(std::vector<CatalogueInput>& inputs)
                 result->index_[m.transition].push_back(result->measurements_.size());
             if(result->measurements_.size()>=maxMeasurements)fail("Catalogue inputs exceed 120,000 distinct measurements.");
             result->measurements_.push_back(std::move(m));
+            supportedTransitions.insert(result->measurements_.back().transition);
             ++supported;
             ++counts.accepted;
         }
         if(header.isEmpty() || (observations && !supported))
             fail(input.name+" contains no usable supported observations.");
+        QStringList transitionIds;
+        for(const auto& transition:transitions()){
+            const auto id=QString::fromLatin1(transition.id.data(),qsizetype(transition.id.size()));
+            if(supportedTransitions.contains(id))transitionIds.append(id);
+        }
+        using Type=CatalogueSource::Type;
+        const auto type=refs?Type::Bibliography:objects?Type::GroupedObjects:
+            maserdb?Type::MaserDbObservations:Type::SupplementaryObservations;
+        result->sources_[i]={input.name,input.originalPath,input.url,input.retrievedDate,input.version,
+                             fileHash,type,std::move(transitionIds),counts,result->provenance_.size()};
         result->stats_.rows+=counts.rows;result->stats_.accepted+=counts.accepted;
         result->stats_.rejected+=counts.rejected;result->stats_.ignored+=counts.ignored;result->stats_.duplicates+=counts.duplicates;
         result->provenance_.append(QJsonObject{{"file",input.name},{"url",input.url},{"retrieved_date",input.retrievedDate},
@@ -331,7 +414,6 @@ std::shared_ptr<Catalogue> Catalogue::parse(std::vector<CatalogueInput>& inputs)
             {"rejected_line_examples",rejectedLines},{"unusable_peak_units",qint64(invalidUnits)},{"repaired_trailing_pairs",qint64(repairedTuples)},{"unavailable_or_unframed_positions",qint64(unavailablePositions)},
             {"ambiguous_coarse_groups_kept_separate",qint64(coarseGroups)}});
     }
-    if(result->measurements_.empty())fail("The snapshot has no supported measurements.");
     for(auto& indices:result->index_)
         std::stable_sort(indices.begin(),indices.end(),[&](auto a,auto b){
             return result->measurements_[a].direction->decDeg<result->measurements_[b].direction->decDeg;
@@ -340,42 +422,143 @@ std::shared_ptr<Catalogue> Catalogue::parse(std::vector<CatalogueInput>& inputs)
     return result;
 }
 
-std::shared_ptr<const Catalogue> Catalogue::import(std::vector<CatalogueInput> inputs,const QString& destination,
-                                                  const QString& expectedHash)
+void Catalogue::save(const std::vector<CatalogueInput>& inputs,const QString& path,const Cancel& cancel)
 {
-    auto parsed=parse(inputs);
-    if(!expectedHash.isEmpty() && parsed->hash()!=expectedHash)
-        fail("The original catalogue files have changed. Use Change catalogue to import the new contents.");
-    if(destination.isEmpty())return parsed;
     QJsonArray files;
-    for(const auto& input:inputs)
+    for(std::size_t i=0;i<inputs.size();++i){
+        checkpoint(cancel);
+        const auto& input=inputs[i];
         files.append(QJsonObject{{"name",input.name},{"url",input.url},{"retrieved_date",input.retrievedDate},
-            {"version",input.version},{"sha256",digest(input.csv)},{"data",QString::fromLatin1(input.csv.toBase64())}});
-    const auto payload=QJsonDocument(QJsonObject{{"schema",schema},{"snapshot_sha256",parsed->hash()},{"files",files}})
+            {"version",input.version},{"sha256",sources_[i].sha256},{"original_path",input.originalPath},
+            {"data",QString::fromLatin1(input.csv.toBase64())}});
+    }
+    const auto payload=QJsonDocument(QJsonObject{{"schema",schema},{"snapshot_sha256",hash_},{"files",files}})
         .toJson(QJsonDocument::Compact);
-    QSaveFile out(destination);
-    if(!out.open(QIODevice::WriteOnly) || out.write(payload)!=payload.size() || !out.commit())
+    if(payload.size()>maxSnapshotBytes)fail("Catalogue inputs exceed the serialized snapshot limit.");
+    snapshotRevision_=digest(payload);
+
+    checkpoint(cancel);
+    QSaveFile out(path);
+    if(!out.open(QIODevice::WriteOnly) || out.write(payload)!=payload.size())
         fail("Could not save catalogue snapshot. "+out.errorString());
+    checkpoint(cancel);
+    if(!out.commit())fail("Could not save catalogue snapshot. "+out.errorString());
+}
+
+std::shared_ptr<const Catalogue> Catalogue::import(std::vector<CatalogueInput> inputs,const QString& destination,
+                                                  const QString& expectedHash,const Cancel& cancel)
+{
+    auto parsed=parse(inputs,cancel);
+    if(!expectedHash.isEmpty() && parsed->hash()!=expectedHash)
+        fail("The original catalogue files have changed.");
+    if(!destination.isEmpty()){
+        QLockFile lock(destination+".lock");
+        lockSnapshot(lock,destination);
+        parsed->save(inputs,destination,cancel);
+    }
     return parsed;
 }
 
-std::shared_ptr<const Catalogue> Catalogue::open(const QString& path)
+std::shared_ptr<const Catalogue> Catalogue::open(const QString& path,const QStringList& legacyPaths,
+                                                const QString& legacyHash,const Cancel& cancel)
 {
-    QFile file(path);
-    if(!file.open(QIODevice::ReadOnly) || file.size()>maxSnapshotBytes)fail("Could not open bounded local catalogue.");
-    const auto document=QJsonDocument::fromJson(file.read(maxSnapshotBytes+1)).object();
-    const auto files=document.value("files").toArray();
-    if(document.value("schema").toInt()!=schema || files.isEmpty() || files.size()>16)fail("Unsupported catalogue snapshot.");
-    std::vector<CatalogueInput> inputs;
-    for(const auto& value:files){
-        const auto data=value.toObject();
-        auto bytes=QByteArray::fromBase64(data.value("data").toString().toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
-        if(bytes.isEmpty() || digest(bytes)!=data.value("sha256").toString())fail("Catalogue source digest mismatch.");
-        inputs.push_back({data.value("name").toString(),data.value("url").toString(),data.value("retrieved_date").toString(),
-                          data.value("version").toString(),std::move(bytes)});
+    auto snapshot=readSnapshot(path,cancel);
+    if(!legacyHash.isEmpty() && snapshot.hash==legacyHash && legacyPaths.size()==qsizetype(snapshot.files.size())){
+        for(std::size_t i=0;i<snapshot.files.size();++i){
+            auto& input=snapshot.files[i];
+            const auto& legacyPath=legacyPaths[qsizetype(i)];
+            if(input.originalPath.isEmpty() && QFileInfo(legacyPath).fileName()==input.name)
+                input.originalPath=legacyPath;
+        }
     }
-    auto parsed=parse(inputs);
-    if(parsed->hash()!=document.value("snapshot_sha256").toString())fail("Catalogue snapshot digest mismatch.");
+    auto parsed=parse(snapshot.files,cancel);
+    if(parsed->hash()!=snapshot.hash)fail("Catalogue snapshot digest mismatch.");
+    parsed->snapshotRevision_=std::move(snapshot.revision);
+    checkpoint(cancel);
+    return parsed;
+}
+
+CatalogueUpdate Catalogue::update(std::shared_ptr<const Catalogue> current,const QString& destination,
+                                  const CatalogueEdit& edit,const Cancel& cancel)
+{
+    if(edit.paths.size()>qsizetype(maxFiles))fail("Select at most 16 catalogue CSV files at a time.");
+    if(edit.selected && (!current || *edit.selected>=current->sources().size() || edit.paths.size()>1))
+        fail("Select a single imported catalogue to remove or replace.");
+
+    QLockFile lock(destination+".lock");
+    lockSnapshot(lock,destination);
+    std::vector<CatalogueInput> inputs;
+    if(current){
+        auto saved=readSnapshot(destination,cancel);
+        if(saved.revision!=current->snapshotRevision_)
+            fail("The local catalogue changed. Reload the snapshot before making another edit.");
+        inputs=std::move(saved.files);
+        for(std::size_t i=0;i<inputs.size();++i)
+            inputs[i].originalPath=current->sources_[i].originalPath;
+    }else if(QFile::exists(destination)){
+        fail("Open the existing catalogue snapshot before making changes.");
+    }
+
+    QSet<QString> hashes;
+    qsizetype inputBytes=0;
+    for(std::size_t i=0;i<inputs.size();++i){
+        if(edit.selected==i)continue;
+        hashes.insert(current->sources_[i].sha256);
+        inputBytes+=inputs[i].csv.size();
+    }
+    if(edit.selected)inputs.erase(inputs.begin()+*edit.selected);
+    CatalogueUpdate result{current,{}};
+    bool changed=edit.selected.has_value();
+    for(const auto& path:edit.paths){
+        checkpoint(cancel);
+        const QFileInfo original(path);
+        auto bytes=readSource(original.absoluteFilePath());
+        const auto hash=digest(bytes);
+        if(hashes.contains(hash)){
+            if(edit.selected)fail("The replacement is identical to another imported catalogue.");
+            result.duplicates.append(original.fileName());
+            continue;
+        }
+        if(inputs.size()>=maxFiles)fail("The snapshot can contain at most 16 catalogue CSV files.");
+        inputBytes+=bytes.size();
+        if(inputBytes>maxInputBytes)fail("Catalogue inputs exceed the 32 MiB snapshot limit.");
+        hashes.insert(hash);
+        auto position=edit.selected?inputs.begin()+*edit.selected:inputs.end();
+        inputs.insert(position,{original.fileName(),{},edit.retrievedDate,edit.version,std::move(bytes),original.absoluteFilePath()});
+        changed=true;
+    }
+    checkpoint(cancel);
+    if(changed){
+        auto parsed=parse(inputs,cancel);
+        parsed->save(inputs,destination,cancel);
+        result.catalogue=std::move(parsed);
+    }
+    return result;
+}
+
+std::shared_ptr<const Catalogue> Catalogue::reload(const std::vector<CatalogueSource>& sources,
+    const QString& destination,const QString& expectedHash,const Cancel& cancel)
+{
+    if(sources.size()>maxFiles)fail("The snapshot can contain at most 16 catalogue CSV files.");
+    QLockFile lock(destination+".lock");
+    lockSnapshot(lock,destination);
+    if(QFile::exists(destination))return open(destination,{}, {},cancel);
+    std::vector<CatalogueInput> inputs;
+    qsizetype remaining=maxInputBytes;
+    for(const auto& source:sources){
+        checkpoint(cancel);
+        if(source.originalPath.isEmpty())fail("The original path was not recorded for "+source.name+".");
+        auto bytes=readSource(source.originalPath);
+        remaining-=bytes.size();
+        if(remaining<0)fail("Catalogue inputs exceed the 32 MiB snapshot limit.");
+        if(!source.sha256.isEmpty() && digest(bytes)!=source.sha256)
+            fail("The original catalogue files have changed. Use Manage catalogues to replace the affected file.");
+        inputs.push_back({source.name,source.url,source.retrievedDate,source.version,std::move(bytes),source.originalPath});
+    }
+    auto parsed=parse(inputs,cancel);
+    if(parsed->hash()!=expectedHash)
+        fail("The original catalogue files have changed. Use Manage catalogues to replace the affected file.");
+    parsed->save(inputs,destination,cancel);
     return parsed;
 }
 

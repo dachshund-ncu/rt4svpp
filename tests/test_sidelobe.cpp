@@ -151,6 +151,107 @@ void catalogue()
     request.target.conflictingRest=false;request.scenario.switchThrowMHz=2.;request.scenario.mode=Scenario::SalsaFold;
     check(!evaluate(request,c).candidates.front().offPower,"frequency-switch scenario stays separate");
 }
+void catalogueManagement()
+{
+    QTemporaryDir directory;
+    check(directory.isValid(),"temporary catalogue directory");
+    const auto write=[&](const QString& name,const QByteArray& bytes){
+        const auto path=directory.filePath(name);
+        QFile file(path);
+        check(file.open(QIODevice::WriteOnly) && file.write(bytes)==bytes.size(),"write catalogue fixture");
+        return path;
+    };
+    const auto read=[](const QString& path){
+        QFile file(path);
+        check(file.open(QIODevice::ReadOnly),"read snapshot fixture");
+        return file.readAll();
+    };
+    const auto rejects=[](const auto& operation){
+        try{operation();}
+        catch(const std::runtime_error&){return true;}
+        return false;
+    };
+    const auto snapshot=directory.filePath("local.json");
+    const auto methanolBytes=headings+rows.left(rows.indexOf("1,other,"));
+    const auto methanol=write("methanol.csv",methanolBytes);
+    const auto legacy=Catalogue::import({{"methanol.csv","file:met","2026-01-03","met-v1",methanolBytes}},snapshot);
+    auto legacyDocument=QJsonDocument::fromJson(read(snapshot)).object();
+    auto legacyFiles=legacyDocument["files"].toArray();
+    auto oldFile=legacyFiles[0].toObject();
+    oldFile.remove("original_path");
+    legacyFiles[0]=oldFile;
+    legacyDocument["files"]=legacyFiles;
+    write("local.json",QJsonDocument(legacyDocument).toJson(QJsonDocument::Compact));
+    check(QFile::remove(methanol),"external original can disappear");
+    auto current=Catalogue::open(snapshot,{methanol},legacy->hash());
+    check(current->size()==legacy->size() && current->hash()==legacy->hash() &&
+          current->sources().front().originalPath==methanol &&
+          current->sources().front().retrievedDate=="2026-01-03","E.7 snapshot and settings load offline");
+
+    const QByteArray header="detected,source_name,object_id,transition_id,ra,dec,frame,units,ref\n";
+    const auto waterBytes=header+"1,water,W,h2o-22235,0,0,J2000,Jy,WATER\n";
+    const auto water=write("water.csv",waterBytes);
+    current=Catalogue::update(current,snapshot,{{water},"2026-02-05","water-v2",{}}).catalogue;
+    const auto waterHash=current->sources()[1].sha256;
+    check(QFile::remove(water),"second external original can disappear");
+    current=Catalogue::open(snapshot);
+    check(current->sources().size()==2 && current->sources()[0].originalPath==methanol &&
+          current->sources()[1].originalPath==water && current->sources()[1].version=="water-v2",
+          "managed snapshot retains per-file provenance");
+    check(current->nearby("h2o-22235",{0,0,frame},.01).size()==1 &&
+          current->measurement(current->history("h2o-22235","W").front()).fileHash==waterHash,"water query and source identity");
+
+    const auto copy=write("renamed-water.csv",waterBytes);
+    const auto prior=read(snapshot);
+    const auto duplicate=Catalogue::update(current,snapshot,{{copy},{},{},{}});
+    check(duplicate.catalogue==current && duplicate.duplicates==QStringList{"renamed-water.csv"} &&
+          read(snapshot)==prior,"duplicate file is skipped without rewriting");
+    const auto other=write("supplement.csv",header+"1,near,N,ch3oh-6668,0,0,J2000,Jy,OTHER\n");
+    const auto bad=write("bad.csv","bad heading\n");
+    check(rejects([&]{Catalogue::update(current,snapshot,{{other,bad},{},{},{}});}) &&
+          read(snapshot)==prior,"invalid member aborts a multi-file add");
+    const auto trial=write("trial.json",prior);
+    int totalCheckpoints=0, checkpoints=0;
+    Catalogue::update(current,trial,{{other},{},{},{}},[&]{++totalCheckpoints; return false;});
+    check(totalCheckpoints>0 &&
+          rejects([&]{Catalogue::update(current,snapshot,{{other},{},{},{}},
+              [&]{return ++checkpoints==totalCheckpoints;});}) &&
+          read(snapshot)==prior,"cancelled reconstruction preserves snapshot bytes");
+
+    const auto beforeChange=current;
+    current=Catalogue::update(current,snapshot,{{copy,other},{},{},{}}).catalogue;
+    check(current->sources().size()==3 && current->history(id,"N").size()==3,"coincident same-transition measurements kept");
+    check(rejects([&]{Catalogue::update(beforeChange,snapshot,{{},{},{},0});}),"stale snapshot edit rejected");
+    check(rejects([&]{Catalogue::update(current,snapshot,{{copy},{},{},0});}),"replacement matching a different source rejected");
+
+    const auto newWater=write("updated-water.csv",header+"1,new water,Z,h2o-22235,0,0,J2000,Jy,NEW\n");
+    current=Catalogue::update(current,snapshot,{{newWater},"2026-03-07","updated",1}).catalogue;
+    check(current->history("h2o-22235","W").empty() &&
+          current->history("h2o-22235","Z").size()==1 && current->sources()[1].version=="updated",
+          "only selected water source replaced");
+    check(current->history(id,"N").size()==3 && current->sources()[0].sha256==legacy->sources()[0].sha256,
+          "replacement preserves both methanol sources");
+    current=Catalogue::update(current,snapshot,{{},{},{},0}).catalogue;
+    check(current->sources().size()==2 && current->history(id,"N").size()==1 &&
+          current->sources()[0].originalPath==newWater,"only selected methanol file removed");
+
+    QStringList extras;
+    for(int i=0;i<14;++i)
+        extras.append(write(QString("references-%1.csv").arg(i),QByteArray("ref,bibcode,title\nR")+
+            QByteArray::number(i)+",Bib,Title\n"));
+    current=Catalogue::update(current,snapshot,{extras,{},{},{}}).catalogue;
+    const auto limit=read(snapshot);
+    check(current->sources().size()==16 &&
+          rejects([&]{Catalogue::update(current,snapshot,{{other,bad},{},{},{}});}) &&
+          read(snapshot)==limit,"file limit keeps the full accepted snapshot");
+
+    current=Catalogue::update(current,snapshot,{{},{},{},1}).catalogue;
+    current=Catalogue::update(current,snapshot,{{},{},{},0}).catalogue;
+    check(current->size()==0 && Catalogue::open(snapshot)->sources().size()==14,"bibliography remains without observations");
+    while(!current->sources().empty())current=Catalogue::update(current,snapshot,{{},{},{},0}).catalogue;
+    check(Catalogue::open(snapshot)->sources().empty(),"removing the last catalogue persists an empty snapshot");
+}
+
 void real(QStringList paths)
 {
     std::vector<CatalogueInput> inputs;
@@ -207,7 +308,7 @@ int main(int argc,char** argv)
 {
     QCoreApplication app(argc,argv);
     try{
-        model();astrometry();catalogue();
+        model();astrometry();catalogue();catalogueManagement();
         if(argc>1)real(app.arguments().mid(1));
         std::cout << checks << " sidelobe checks passed\n";
     }catch(const std::exception& e){std::cerr << e.what() << "\n";return 1;}
