@@ -53,7 +53,7 @@ jobs:
           test "$("$qt/bin/qmake" -query QT_VERSION)" = "$QT_SDK_VERSION"
           test -x "$qt/bin/macdeployqt"
           for framework in QtCore QtSvg; do
-            lipo -verify_arch "$TARGET_ARCH" "$qt/lib/$framework.framework/$framework"
+            lipo "$qt/lib/$framework.framework/$framework" -verify_arch "$TARGET_ARCH"
           done
           printf 'RT4SVPP_QT_PREFIX=%s\n' "$qt" >> "$GITHUB_ENV"
       - name: Build, test and verify the mounted DMG
