@@ -198,7 +198,7 @@ Hosted runs were triggered by pushes to the CI branch. Manual dispatch becomes a
 
 The **Release assets** workflow runs for two- or three-part numeric tags such as `v1.51` or `1.51.1`. Before calling the three package workflows, it reads `VERSION.txt` from the selected ref and checks that any tag matches it after stripping the optional `v`. Each target checks the packaged executable's reported version. The Linux checks also compare the DEB or RPM version metadata, including the package revision.
 
-To start a run manually once the workflow is on the default branch, open **Actions**, select **Release assets**, and choose **Run workflow**. The build uses the application version and commit from the selected ref.
+To validate a branch before tagging, open **Actions → Release assets → Run workflow** and select that branch. For example, select `es-ist-gut` for the 2.20 candidate after the reviewed changes are on that ref. GitHub builds the selected commit and puts the assembled files in a workflow artifact. The workflow has read-only repository permissions. Publishing on GitHub Releases is a separate maintainer action.
 
 Assembly starts after all eight targets pass their package checks. It requires one package and one source archive per target from the same workflow run and checks that each source archive identifies the built commit and contains the matching `VERSION.txt` file. The workflow succeeds once all 16 files and their `SHA256SUMS` manifest are available in the single `release-assets-<version>` artifact.
 

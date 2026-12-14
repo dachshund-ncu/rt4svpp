@@ -141,8 +141,9 @@ PKGCONFIG += cfitsio
 
 win32 {
     CONFIG += console
-    CONFIG -= windows
-    RC_FILE = packaging/windows.rc
+    CONFIG -= windows embed_manifest_exe
+    QMAKE_MANIFEST = $$PWD/packaging/windows.manifest
+    QMAKE_TARGET_PRODUCT = RT4SV++
     LIBS += -lshell32
 }
 

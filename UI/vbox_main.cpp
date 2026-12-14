@@ -71,7 +71,7 @@ protected:
             return;
         }
         const int first = vbox_mainw::DynamicSpectrum;
-        const int last = vbox_mainw::Spectrum3D;
+        const int last = vbox_mainw::NoView - 1;
         const int current = currentIndex();
         const int next = current == vbox_mainw::NoView
             ? (key == Qt::Key_Down ? first : last)
@@ -94,7 +94,8 @@ vbox_mainw::vbox_mainw(QWidget* parent)
     tabs->setIconSize(QSize(25, 25));
     tabs->setFocusPolicy(Qt::TabFocus);
 
-    const QString names[] = {tr("Dynamic spectrum"), tr("Single spectrum"), tr("RMS section"), tr("Light curve"), tr("3D Spectrum")};
+    const QString names[] = {tr("Dynamic spectrum"), tr("Single spectrum"), tr("Light curve"),
+                             tr("3D Spectrum"), tr("RMS section")};
     for (const auto& name : names) {
         const int index = tabs->addTab(QString());
         tabs->setAccessibleTabName(index, name);

@@ -6926,6 +6926,14 @@ private slots:
             QVERIFY(window.dynspecWidget->isVisible());
             auto* tabs = window.left_hand_list->findChild<QTabBar*>("viewTabs");
             QVERIFY(tabs);
+            const QStringList expectedOrder = {"Dynamic spectrum", "Single spectrum", "Light curve",
+                                               "3D Spectrum", "RMS section"};
+            QStringList visibleOrder;
+            for (int index = 0; index < tabs->count(); ++index) {
+                if (tabs->isTabVisible(index))
+                    visibleOrder.append(tabs->accessibleTabName(index));
+            }
+            QCOMPARE(visibleOrder, expectedOrder);
             const auto tabContainsColor = [tabs](int index, const QColor& color) {
                 QRect iconRect(QPoint(), tabs->iconSize());
                 iconRect.moveCenter(tabs->tabRect(index).center());
@@ -6938,7 +6946,7 @@ private slots:
                 }
                 return false;
             };
-            for (int index = vbox_mainw::DynamicSpectrum; index <= vbox_mainw::Spectrum3D; ++index) {
+            for (int index = vbox_mainw::DynamicSpectrum; index < vbox_mainw::NoView; ++index) {
                 verifyIcon(tabs->tabIcon(index), neutral);
                 verifyIcon(tabs->tabIcon(index), accent, QIcon::Selected, QIcon::On);
                 window.left_hand_list->setActiveView(static_cast<vbox_mainw::View>(index));

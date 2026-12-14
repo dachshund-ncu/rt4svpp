@@ -22,6 +22,21 @@ mkdir -p "$work" dist
 RT4SVPP_QMAKE="$qt/bin/qmake" bash packaging/test-build.sh
 
 app="$work/rt4sv++.app"
+bundle_version="$RT4SVPP_VERSION"
+if [[ "$bundle_version" != *.*.* ]]; then
+  bundle_version="$bundle_version.0"
+fi
+python3 - "$app/Contents/Info.plist" "$bundle_version" <<'PY'
+import plistlib
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+metadata = plistlib.loads(path.read_bytes())
+metadata["CFBundleShortVersionString"] = sys.argv[2]
+metadata["CFBundleVersion"] = sys.argv[2]
+path.write_bytes(plistlib.dumps(metadata))
+PY
 "$qt/bin/macdeployqt" "$app" -verbose=2 -no-codesign
 test -f "$app/Contents/PlugIns/tls/libqsecuretransportbackend.dylib"
 python3 packaging/macos-runtime.py "$app" "$(brew --prefix)" "$architecture"
@@ -78,5 +93,9 @@ trap 'rmdir "$mountpoint"' EXIT
 hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$image"
 trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
 codesign --verify --deep --strict "$mountpoint/RT4SV++.app"
+plist="$mountpoint/RT4SV++.app/Contents/Info.plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+  test "$(plutil -extract "$key" raw -o - "$plist")" = "$bundle_version"
+done
 python3 packaging/smoke-test.py "$mountpoint/RT4SV++.app/Contents/MacOS/rt4sv++" \
   --expected-version "$RT4SVPP_VERSION" --clean-runtime --gui-platform cocoa
