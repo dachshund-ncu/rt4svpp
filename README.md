@@ -190,7 +190,7 @@ Open **Help → Shortcuts** for keyboard shortcuts or **Help → About** for the
 ### Spectral feature diagnostics
 
 **Advanced → Integrate** takes the current Dynamic Spectrum velocity bounds
-when you open it. It always includes all loaded epochs. Choose **Use current
+when you open it. Standalone export includes all loaded epochs. Choose **Use current
 viewport** to refresh the bounds, or use the full native range or reference
 channels. The latter take their physical endpoints from the chosen epoch.
 **Include spectral feature diagnostics** starts unchecked. The adjacent
@@ -220,6 +220,36 @@ error estimates. A single finite channel has a peak and peak velocity, zero
 integral and uncertainty, and undefined width and centroid. With no centers,
 all diagnostics, the integral and its uncertainty are undefined. A truncated
 profile can still have a peak and centroid over the available samples.
+
+### Collecting and analyzing spectral profiles
+
+In **Advanced → Integrate**, choose velocity bounds or the full native
+range. In the **Light Curve** panel, select any combination of integrated
+flux density, velocity centroid, FWHM and peak velocity. Choose I, V, LHC
+or RHC and an inclusive observation range. **Add to Light Curve** creates
+one curve per selected quantity and leaves the form open for another
+interval. It writes no files. The diagnostics checkbox in **Standalone
+export** is independent. Reference channels remain available for export only.
+
+The **RMS/Tsys** integral panel also offers **Add to Light Curve…** for
+the displayed result. Apply any changed bounds before collecting.
+
+In **Light Curve**, choose the plot group above the list. Centroid and
+peak velocity share a position axis. FWHM, integrated flux density and
+ordinary amplitudes each have separate axes. Each group remembers its zoom.
+**Reset zoom** fits visible measurements and their applicable error bars.
+The selected row and the number on **Periodogram** identify the analysis
+source even when viewing another group. The three velocity diagnostics
+have no measured uncertainties and use unweighted analysis. Integrals
+support weighting with propagated errors and optional relative calibration.
+
+Use **Export selected curve…** from the list context menu or export the
+whole collection, including hidden curves. New tables include the original
+observation identity, requested interval, actual native sampling, coverage,
+method, units and uncertainty availability. An unavailable width or
+centroid leaves the other measurements intact. Blends can move an apparent
+peak or centroid without any physical acceleration. See the
+[measurement rules and validation report](docs/rt4-046-profile-light-curves.md).
 
 ### Native dynamic spectrum tables
 

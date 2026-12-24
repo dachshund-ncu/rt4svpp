@@ -43,6 +43,9 @@ public:
     bool integrationBusy()const{return integrationTimer_.isActive();}
     std::shared_ptr<const spectral_container::IntegrationResult> displayedIntegration()const{return displayedIntegration_;}
 
+    std::shared_ptr<const spectral_container::IntegrationResult> collectionResult() const;
+    QPushButton* collectIntegration = new QPushButton(this);
+
     // -- buttony --
     QPushButton * recalculateIntegration = new QPushButton(this);
     QPushButton * exportRmsVsTme = new QPushButton(this);

@@ -14,18 +14,6 @@ namespace {
 using Clock=std::chrono::steady_clock;
 double ms(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
 std::uint64_t revisionId(){static std::atomic<std::uint64_t> next{1};return next.fetch_add(1,std::memory_order_relaxed);}
-const char* coverageLabel(spectral_container::IntegrationSelection::Coverage coverage)
-{
-    using Coverage = spectral_container::IntegrationSelection::Coverage;
-    switch (coverage) {
-    case Coverage::FullNative: return "full_native";
-    case Coverage::Covered: return "covered";
-    case Coverage::Partial: return "partial";
-    case Coverage::Unavailable: return "unavailable";
-    }
-    throw std::invalid_argument("Invalid spectral coverage.");
-}
-
 void featureHeadings(ExportTable& table, std::ostream& out, const std::string& unit, bool mixed)
 {
     const std::string amplitude = mixed ? "row unit without km/s" : unit.empty() ? "undeclared" : unit;
@@ -231,12 +219,15 @@ void spectral_container::integrate4Pols(int min_channel,int max_channel,bool iso
 }
 void spectral_container::exportIntegration(const IntegrationResult& result,bool iso,const std::string& path,bool diagnostics,
                                            const ProgressCallback& progress)const{
+    validateIntegrationResult(result);
+    saveIntegrationToFile(result.selection,*result.flux,*result.errors,iso,path,diagnostics,progress);
+}
+void spectral_container::validateIntegrationResult(const IntegrationResult& result) const {
     if(result.revision!=dataRevision()||!result.flux||!result.errors)
         throw std::invalid_argument("Integrated result no longer matches the dataset.");
     validateIntegrationSelection(result.selection);
     for(std::size_t p=0;p<polarizationCount;++p)if((*result.flux)[p].size()!=size()||(*result.errors)[p].size()!=size())
         throw std::invalid_argument("Integrated result length no longer matches the dataset.");
-    saveIntegrationToFile(result.selection,*result.flux,*result.errors,iso,path,diagnostics,progress);
 }
 spectral_container::PolarizationSeries spectral_container::getIntegrate(int min_channel,int max_channel)const{
     return *integrationResult(min_channel,max_channel)->flux;
@@ -323,7 +314,7 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
                 table.number(actualLow, 24);
                 table.number(actualHigh, 24);
                 table.number(first ? last-first+1 : 0, 10);
-                table.text(coverageLabel(selection.coverage(epoch, first)));
+                table.text(IntegrationSelection::coverageName(selection.coverage(epoch, first)));
             }
             if (diagnostics) {
                 for (std::size_t pol = 0; pol < polarizationCount; ++pol) {

@@ -79,7 +79,7 @@ int main(int argc,char** argv)
             spectral_container::VelocityAverageEpoch e{};e.mjd=start+i*1.7+.2*std::sin(i*.2);finish=e.mjd;
             e.observationNumber=i+1;e.flux.fill(3.+2*std::sin((e.mjd-start)*.2));e.rms.fill(.1+.01*(i%9));e.native={1,1,1,1.2,1.2,1.2};snapshot.epochs.push_back(e);
         }
-        collection.addCurve(std::move(snapshot),StokesI,false);
+        collection.addCurve(std::move(snapshot),StokesI);
         auto* tab=collection.openAnalysis();
         tab->periodMax->setText("1000");tab->samplesPerPeak->setText("1");
         const double period=1/(.001+(count-1.25)/(finish-start));

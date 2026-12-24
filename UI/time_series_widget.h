@@ -21,7 +21,7 @@ class TimeSeriesWidget : public QWidget
 {
     Q_OBJECT
 public:
-    TimeSeriesWidget(std::shared_ptr<const time_series::Snapshot> source, Polarization pol,
+    TimeSeriesWidget(std::shared_ptr<const time_series::Snapshot> source,
                      QString label, spectral_container* dataset, QThreadPool* pool,
                      unsigned number, QWidget* parent = nullptr,rt4plot::ResourceManager* resources=nullptr);
     ~TimeSeriesWidget() override;
@@ -29,7 +29,7 @@ public:
     void cancelWork();
     const std::optional<time_series::Result>& result() const { return result_; }
     const std::shared_ptr<const time_series::Snapshot>& source() const { return source_; }
-    Polarization polarization() const { return pol_; }
+    Polarization polarization() const { return source_->polarization; }
     bool busy() const { return bool(job_); }
     bool currentResult() const { return result_ && !stale_; }
     rt4plot::Chart* periodogram;
@@ -64,7 +64,6 @@ private:
         bool superseded=false; // GUI only
     };
     std::shared_ptr<const time_series::Snapshot> source_;
-    Polarization pol_;
     QString label_;
     spectral_container* dataset_;
     QThreadPool* pool_;

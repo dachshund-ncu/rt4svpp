@@ -4,6 +4,8 @@
 #include "data/spectral_container.h"
 #include "UI/plot/chart.h"
 #include <QWidget>
+#include <QComboBox>
+#include <QMap>
 #include <QCheckBox>
 #include <QListWidget>
 #include <QTabWidget>
@@ -20,8 +22,8 @@ public:
     TimeSeriesWidget* openAnalysis();
     QTabWidget* tabs;
     QListWidget* curveList;
-    void addCurve(spectral_container::VelocityAverage result, Polarization polarization, bool aov,
-                  std::optional<double> nativeVelocity = {});
+    void addCurve(spectral_container::VelocityAverage result, Polarization polarization);
+    void addSnapshot(light_curve::Snapshot result);
     void reset();
     void darthMode(bool enabled);
 
@@ -44,11 +46,13 @@ private:
     bool panning = false;
     QPointF lastPan;
     struct Curve {
-        std::shared_ptr<const spectral_container::VelocityAverage> result;
-        Polarization polarization;
-        unsigned id;
+        std::shared_ptr<const light_curve::Snapshot> result;
+        QString group;
         rt4plot::Series* graph;
         rt4plot::ErrorSeries* errors;
+        AmplitudeUnitSummary units;
+        bool hasPoints;
+        std::shared_ptr<const std::vector<std::size_t>> order;
     };
     spectral_container* dataset;
     std::vector<Curve> curves;
@@ -57,11 +61,18 @@ private:
     unsigned nextAnalysis_=1, nextCurve_=1;
     QWidget* collectionPage_;
     QWidget* curveViewport_;
+    struct Camera { rt4plot::Range x, y; int precision; };
+    QMap<QString,Camera> cameras_;
+    QComboBox* groups_;
+    QString group_;
+    void displayGroup(const QString& name);
     void style();
     void removeSelected();
     void removeCurve(int index);
     void closeAnalyses();
     void showCurveMenu(const QPoint& global);
+    void exportOne(std::shared_ptr<const light_curve::Snapshot> source);
+    QString measurementTip(const QPoint& position) const;
 };
 
 #endif

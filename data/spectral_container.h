@@ -63,6 +63,15 @@ public:
         std::pair<int,int> channelsFor(const Observation&) const;
         enum class Coverage { FullNative, Covered, Partial, Unavailable };
         Coverage coverage(const Observation&, int firstChannel) const;
+        static const char* coverageName(Coverage coverage) {
+            switch (coverage) {
+            case Coverage::FullNative: return "full_native";
+            case Coverage::Covered: return "covered";
+            case Coverage::Partial: return "partial";
+            case Coverage::Unavailable: return "unavailable";
+            }
+            throw std::invalid_argument("Invalid spectral coverage.");
+        }
         bool operator==(const IntegrationSelection& b) const {
             return mode==b.mode&&(mode==Mode::FullNative ||
                 (mode==Mode::LegacyChannels ? first==b.first&&last==b.last : lower==b.lower&&upper==b.upper));
@@ -94,6 +103,7 @@ public:
     void cancelIntegration() const;
     bool integrationPending(IntegrationSelection selection) const;
     bool integrationPending(int first,int last) const { return integrationPending(IntegrationSelection::channels(first,last)); }
+    void validateIntegrationResult(const IntegrationResult&) const;
     void exportIntegration(const IntegrationResult&, bool includeIsoTime, const std::string& path = {},
                            bool diagnostics = false, const ProgressCallback& progress = {}) const;
 

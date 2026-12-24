@@ -73,14 +73,14 @@ public:
     }
 };
 
-TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Polarization pol,
+TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,
         QString label,spectral_container* dataset,QThreadPool* pool,unsigned number,QWidget* parent,rt4plot::ResourceManager* resources)
-    : QWidget(parent), source_(std::move(source)),pol_(pol),label_(std::move(label)),dataset_(dataset),pool_(pool),number_(number)
+    : QWidget(parent), source_(std::move(source)),label_(std::move(label)),dataset_(dataset),pool_(pool),number_(number)
 {
     setObjectName("timeSeriesAnalysis");
     auto* outer=new QVBoxLayout(this);outer->setContentsMargins(4,4,4,4);outer->setSpacing(4);
-    analysisTitle=new QLabel(label_+tr(" · Unit: ")+QString::fromStdString(source_->polarizationUnit(pol_)),this);
-    if (source_->unitDiagnostic(pol_).mixed()) analysisTitle->setText(analysisTitle->text()+QStringLiteral(" — ")+QString::fromStdString(source_->unitDiagnostic(pol_).warning()));
+    analysisTitle=new QLabel(label_+tr(" · Unit: ")+QString::fromStdString(source_->unit()),this);
+    if (source_->amplitudeUnits().mixed()) analysisTitle->setText(analysisTitle->text()+QStringLiteral(" — ")+QString::fromStdString(source_->amplitudeUnits().warning()));
     analysisTitle->setProperty("textRole","title");analysisTitle->setWordWrap(true);outer->addWidget(analysisTitle);
     auto* split=new QSplitter(Qt::Horizontal,this);split->setObjectName("analysisSplitter");outer->addWidget(split,1);
     auto* controlTabs=new QTabWidget(split);controlTabs->setObjectName("analysisControlTabs");
@@ -93,7 +93,10 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     heading(left,tr("Search parameters"));
     auto* form=new QFormLayout;form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);form->setSpacing(4);left->addLayout(form);
     double lo=std::numeric_limits<double>::infinity(),hi=-lo;
-    for(const auto& epoch:source_->epochs)if(std::isfinite(epoch.mjd)){lo=std::min(lo,epoch.mjd);hi=std::max(hi,epoch.mjd);}
+    for (std::size_t i=0; i<source_->size(); ++i) {
+        const double mjd=source_->sample(i).mjd;
+        if (std::isfinite(mjd)) {lo=std::min(lo,mjd);hi=std::max(hi,mjd);}
+    }
     if(!std::isfinite(lo))lo=hi=0;
     epochMin=numberEdit(controls,lo,"epochMin");epochMax=numberEdit(controls,hi,"epochMax");
     periodMin=numberEdit(controls,1,"minimumPeriod");periodMax=numberEdit(controls,100,"maximumPeriod");samplesPerPeak=numberEdit(controls,5,"samplesPerPeak");
@@ -104,7 +107,18 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
             {tr("Min period (d)"),periodMin},{tr("Max period (d)"),periodMax},{tr("Samples / peak"),samplesPerPeak}})
         form->addRow(pair.first,pair.second);
     form->addRow(weighted);form->addRow(calibration);form->addRow(tr("Calibration (%)"),calibrationPercent);
-    try{auto bounds=ts::suggestedPeriods(ts::prepare(source_,pol_,selection()));periodMin->setText(num(bounds.first,17));periodMax->setText(num(bounds.second,17));}catch(const std::exception&){}
+    if (!source_->hasUncertainty()) {
+        auto* reason = new QLabel(tr("Measurement uncertainties are unavailable for this observable. Unweighted analysis is used."),controls);
+        reason->setWordWrap(true);
+        reason->setProperty("textRole","secondary");
+        form->addRow(reason);
+        weighted->setChecked(false);
+        for (QWidget* field : {static_cast<QWidget*>(weighted),static_cast<QWidget*>(calibration),static_cast<QWidget*>(calibrationPercent)}) {
+            field->setEnabled(false);
+            field->setToolTip(reason->text());
+        }
+    }
+    try{auto bounds=ts::suggestedPeriods(ts::prepare(source_,selection()));periodMin->setText(num(bounds.first,17));periodMax->setText(num(bounds.second,17));}catch(const std::exception&){}
     heading(left,tr("Sampling and grid"));
     sampleStatistics=new QLabel(controls);sampleStatistics->setObjectName("sampleStatistics");sampleStatistics->setWordWrap(true);left->addWidget(sampleStatistics);
     gridInfo=new QLabel(controls);gridInfo->setWordWrap(true);left->addWidget(gridInfo);
@@ -144,7 +158,7 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     weightedWindow=new QCheckBox(tr("Weighted spectral window"),details);
     twoCycles=new QCheckBox(tr("Two phase cycles"),details);
     markers=new QCheckBox(tr("Markers"),details);markers->setChecked(true);
-    errorBars=new QCheckBox(tr("Error bars"),details);errorBars->setChecked(true);
+    errorBars=new QCheckBox(tr("Error bars"),details);errorBars->setChecked(source_->hasUncertainty());errorBars->setEnabled(source_->hasUncertainty());
     modelOverlay=new QCheckBox(tr("Fitted GLS model"),details);modelOverlay->setChecked(true);
     detailLayout->addWidget(weightedWindow);detailLayout->addWidget(twoCycles);
     auto* checkRow=new QHBoxLayout;checkRow->addWidget(markers);checkRow->addWidget(errorBars);detailLayout->addLayout(checkRow);detailLayout->addWidget(modelOverlay);
@@ -181,8 +195,8 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,Po
     periodogram->setAccessibleName(tr("Periodogram — standard GLS power"));
     setupPlot(spectralWindow,tr("Period (days)"),tr("Window"));
     spectralWindow->setAccessibleName(tr("Spectral sampling window"));
-    setupPlot(phasePlot,tr("Phase"),tr("Amplitude (%1)").arg(QString::fromStdString(source_->polarizationUnit(pol_))));
-    phasePlot->setAccessibleName(tr("Phase-folded light curve — %1").arg(QString::fromStdString(source_->polarizationUnit(pol_))));
+    setupPlot(phasePlot,tr("Phase"),tr("%1 (%2)").arg(QString::fromUtf8(source_->observable().title)).arg(QString::fromStdString(source_->unit())));
+    phasePlot->setAccessibleName(tr("Phase-folded light curve — %1").arg(QString::fromStdString(source_->unit())));
     for(auto* p:{periodogram,spectralWindow,phasePlot}){p->installEventFilter(this);p->setMouseTracking(true);}
     plots->setContentsMargins(4,2,4,2);
     plots->setHandleWidth(6);
@@ -226,7 +240,7 @@ void TimeSeriesWidget::parametersChanged()
     stale_=true;foldValid_=false;if(job_){job_->superseded=true;job_->cancel=true;}
     bool valid=false;
     try {
-        auto input=ts::prepare(source_,pol_,selection());const auto& s=input.statistics;
+        auto input=ts::prepare(source_,selection());const auto& s=input.statistics;
         sampleStatistics->setText(tr("Source: %1 · In interval: %2\nInvalid/missing: %3 (%4 invalid time)\nDuplicate MJD excluded: %5\nUnique valid: %6 · Baseline: %7 d")
             .arg(s.source).arg(s.interval).arg(s.invalid).arg(s.invalidTime).arg(s.duplicates).arg(s.unique).arg(num(s.baseline)));
         auto grid=ts::makeGrid(input,read(periodMin),read(periodMax),read(samplesPerPeak));
@@ -249,7 +263,7 @@ void TimeSeriesWidget::compute()
 {
     if(job_)return;
     try {
-        auto input=ts::prepare(source_,pol_,selection());auto grid=ts::makeGrid(input,read(periodMin),read(periodMax),read(samplesPerPeak));
+        auto input=ts::prepare(source_,selection());auto grid=ts::makeGrid(input,read(periodMin),read(periodMax),read(samplesPerPeak));
         job_=std::make_shared<Job>();job_->count=grid.count;auto state=job_;
         stale_=true;foldValid_=false;computeButton->setEnabled(false);status->setText(result_?tr("Computing — previous result shown"):tr("Queued / computing…"));progressBar->setValue(0);updateButtons();
         setProperty("glsScanRequests", property("glsScanRequests").toULongLong()+1);
@@ -287,7 +301,7 @@ void TimeSeriesWidget::publish()
     for(std::size_t i=0;i<levels_.size();++i){auto* level=levels_[i];level->setVisible(std::isfinite(r.thresholds[i]));if(level->visible()){level->point1->setCoords(1/r.grid.maximum,r.thresholds[i]);level->point2->setCoords(1/r.grid.minimum,r.thresholds[i]);}}
     peakModel_->publish(&r);
     const auto resultUnit=QString::fromStdString(r.input.unit.empty()?"undeclared":r.input.unit);
-    phasePlot->yAxis->setLabel(tr("Amplitude (%1)").arg(resultUnit));
+    phasePlot->yAxis->setLabel(tr("%1 (%2)").arg(QString::fromUtf8(source_->observable().title)).arg(resultUnit));
     analysisTitle->setText(label_+tr(" · Unit: %1").arg(resultUnit));
     analysisTitle->setToolTip(QString::fromStdString(r.input.unitDiagnostic.warning()));
     if (r.input.unitDiagnostic.mixed())
@@ -495,7 +509,7 @@ const ts::Trial* TimeSeriesWidget::nearestPeriodTrial(double period) const
 }
 QString TimeSeriesWidget::exportPath(const QString& suffix) const
 {
-    QFileInfo base(QString::fromStdString(dataset_->getVelocityAverageFileName(*source_)));
+    QFileInfo base(QString::fromStdString(source_->fileName(*dataset_)));
     return base.absolutePath()+"/"+base.completeBaseName()+QString("_analysis_%1_").arg(number_)+suffix;
 }
 void TimeSeriesWidget::exportData(ts::ExportKind kind)
@@ -600,7 +614,23 @@ bool TimeSeriesWidget::eventFilter(QObject* watched,QEvent* event)
     if(plot==phasePlot&&event->type()==QEvent::ToolTip&&currentResult()&&foldValid_&&!plotted_.empty()){
         auto* help=static_cast<QHelpEvent*>(event);const auto pos=help->pos();double best=64;int index=-1;
         for(int i=0;i<phasePlot->graph(0)->data()->size();++i){auto p=phasePlot->graph(0)->data()->at(i);double dx=plot->xAxis->coordToPixel(p.key)-pos.x(),dy=plot->yAxis->coordToPixel(p.value)-pos.y();if(dx*dx+dy*dy<best){best=dx*dx+dy*dy;index=i;}}
-        if(index>=0){const auto& point=plotted_[index%plotted_.size()];const auto& s=result_->input.samples[point.sampleIndex];const auto& e=source_->epochs[s.sourceIndex];QToolTip::showText(help->globalPos(),tr("Observation %1 · MJD %2\nPhase %3 · Flux %4\nChannel noise %5 · Effective %6\nRequested %7–%8 km/s · Sampled %9 km/s").arg(e.observationNumber).arg(num(s.mjd,17),num(point.phase),num(s.amplitude),num(s.rms),num(s.effective),num(source_->lowerVelocity),num(source_->upperVelocity),num(e.native.mean)),plot);}
+        if (index>=0) {
+            const auto& point=plotted_[index%plotted_.size()];
+            const auto& s=result_->input.samples[point.sampleIndex];
+            const auto e=source_->sample(s.sourceIndex);
+            auto text=tr("Observation %1 · MJD %2\nPhase %3 · %4 %5 %6")
+                .arg(e.observationNumber).arg(num(s.mjd,17),num(point.phase),QString::fromUtf8(source_->observable().title),
+                    num(s.amplitude),QString::fromStdString(source_->unit(source_->amplitudeUnits(s.sourceIndex))));
+            if (source_->hasUncertainty()) text+=tr("\nUncertainty %1 · Effective %2").arg(num(s.rms),num(s.effective));
+            else text+=tr("\nMeasurement uncertainty unavailable");
+            if (source_->profile) {
+                const auto& sel=source_->profile->selection;
+                text+=sel.mode==light_curve::Selection::Mode::FullNative ? tr("\nFull native range") :
+                    tr("\nRequested %1–%2 km/s").arg(num(sel.lower),num(sel.upper));
+            } else text+=tr("\nRequested %1–%2 km/s").arg(num(source_->amplitude->lowerVelocity),num(source_->amplitude->upperVelocity));
+            text+=tr(" · Sampled %1–%2 km/s").arg(num(e.native.minimum),num(e.native.maximum));
+            QToolTip::showText(help->globalPos(),text,plot);
+        }
         else QToolTip::hideText();return true;
     }
     return QWidget::eventFilter(watched,event);

@@ -110,22 +110,34 @@ struct Significance {
 };
 }
 
-Prepared prepare(std::shared_ptr<const Snapshot> source,Polarization pol,const Selection& selection)
+Prepared prepare(std::shared_ptr<const spectral_container::VelocityAverage> source, Polarization pol, const Selection& selection)
 {
-    if(!source || pol>=polarizationCount || !std::isfinite(selection.lower)||!std::isfinite(selection.upper)||
+    return prepare(std::make_shared<const Snapshot>(Snapshot::fromAmplitude(std::move(source),pol)),selection);
+}
+
+Prepared prepare(std::shared_ptr<const Snapshot> source,const Selection& requested)
+{
+    if (!source) throw std::invalid_argument("Missing analysis source.");
+    const auto pol = source->polarization;
+    auto selection = requested;
+    if (!source->hasUncertainty()) {
+        selection.weighted = selection.calibration = false;
+        selection.fraction = 0;
+    }
+    if(pol>=polarizationCount || !std::isfinite(selection.lower)||!std::isfinite(selection.upper)||
        selection.lower>selection.upper || !std::isfinite(selection.fraction)||selection.fraction<0)
         throw std::invalid_argument("Invalid epoch bounds or calibration uncertainty.");
     Prepared p; p.source=std::move(source);p.polarization=pol;p.selection=selection;
-    p.statistics.source=p.source->epochs.size();
+    p.statistics.source=p.source->size();
     std::set<double> seen;
     double minError=std::numeric_limits<double>::infinity();
     double low=std::numeric_limits<double>::infinity(),high=-low;
-    for(std::size_t i=0;i<p.source->epochs.size();++i) {
-        const auto& e=p.source->epochs[i];
+    for(std::size_t i=0;i<p.source->size();++i) {
+        const auto e=p.source->sample(i);
         if(!std::isfinite(e.mjd)) {++p.statistics.invalidTime;++p.statistics.invalid;continue;}
         if(e.mjd<selection.lower || e.mjd>selection.upper) continue;
         ++p.statistics.interval;
-        const double y=e.flux[pol],r=e.rms[pol];
+        const double y=e.value,r=e.uncertainty;
         const double effective=std::isfinite(r)&&r>=0&&std::isfinite(y) ?
             std::hypot(r,selection.calibration?selection.fraction*y:0.) : missing;
         if(!std::isfinite(y)||(selection.weighted&&(!std::isfinite(effective)||effective<=0))) {
@@ -134,11 +146,11 @@ Prepared prepare(std::shared_ptr<const Snapshot> source,Polarization pol,const S
         // Validity first: a missing first occurrence must not hide a later valid record.
         if(!seen.insert(e.mjd).second) {++p.statistics.duplicates;continue;}
         p.samples.push_back({i,e.mjd,y,r,effective,1});
-        p.unitDiagnostic.merge(e.unitDiagnostic(pol,p.source->intensityUnit));
+        p.unitDiagnostic.merge(p.source->amplitudeUnits(i));
         minError=std::min(minError,effective);
         low=std::min(low,e.mjd);high=std::max(high,e.mjd);
     }
-    p.unit=p.unitDiagnostic.label();
+    p.unit=p.source->profile ? p.source->unit(p.unitDiagnostic) : p.unitDiagnostic.label();
     p.statistics.unique=p.samples.size();
     if(p.samples.empty()) return p;
     p.origin=p.samples.front().mjd;p.statistics.baseline=high-low;
@@ -307,23 +319,51 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
     file.imbue(std::locale::classic());file<<std::setprecision(std::numeric_limits<double>::max_digits10);
     const char* pols[]={"I","V","LHC","RHC"};
     auto meta=[&](const char* key,const auto& value){file<<"# "<<key<<" = "<<value<<'\n';};
-    table.noiseProvenance(source.noiseEstimator, source.noiseWindows, true);
+    const auto* profile = source.profile.get();
+    const auto* amplitude = source.amplitude.get();
+    if (profile) {
+        velocityInfo = true;
+        meta("source_type",source.observable().id);
+        meta("method",source.observable().method);
+        meta("curve_id",source.id);
+        meta("dataset_revision",source.revision.dataset);
+        meta("flux_revision",source.revision.flux);
+        meta("rms_revision",source.revision.rms);
+        meta("first_epoch",profile->epochs.front().observationNumber);
+        meta("last_epoch",profile->epochs.back().observationNumber);
+        meta("uncertainty_method",source.hasUncertainty() ? "independent trapezoid weights" : "unavailable");
+        if (source.hasUncertainty()) table.noiseProvenance(profile->estimator,profile->windows,true);
+        const bool full = profile->selection.mode == light_curve::Selection::Mode::FullNative;
+        meta("integration_mode",full ? "full_native" : "velocity_interval");
+        if (!full) {
+            meta("requested_lower_km_s",profile->selection.lower);
+            meta("requested_upper_km_s",profile->selection.upper);
+        }
+    } else table.noiseProvenance(amplitude->noiseEstimator, amplitude->noiseWindows, true);
     meta("source_curve",label);meta("polarization",pols[p.polarization]);
     meta("unit",p.unit.empty()?"undeclared":p.unit);
     if (p.unitDiagnostic.mixed()) {
         meta("amplitude_unit_warning",p.unitDiagnostic.warning());
         file << "# Input units: snapshot_index observation_path LHC_unit RHC_unit\n";
         for (const auto& sample:p.samples) {
-            const auto& e=source.epochs.at(sample.sourceIndex);
-            const auto units=e.displayUnits(source.intensityUnit);
-            file << "# " << sample.sourceIndex+1 << ' ' << std::quoted(e.observationPath) << ' '
-                 << std::quoted(units[Lhc]) << ' ' << std::quoted(units[Rhc]) << '\n';
+            const auto i = sample.sourceIndex;
+            file << "# " << i+1 << ' ' << std::quoted(source.sample(i).observationPath) << ' ';
+            if (profile) {
+                const auto& e = profile->epochs[i];
+                file << std::quoted(e.leftUnit) << ' ' << std::quoted(e.rightUnit) << '\n';
+            } else {
+                const auto units=amplitude->epochs[i].displayUnits(amplitude->intensityUnit);
+                file << std::quoted(units[Lhc]) << ' ' << std::quoted(units[Rhc]) << '\n';
+            }
         }
     }
-    meta("source_type",source.mode==Snapshot::Mode::NearestVelocity?"nearest velocity":source.mode==Snapshot::Mode::VelocityInterval?"velocity AOV":"legacy channels");
-    meta("requested_lower_km_s",source.lowerVelocity);meta("requested_upper_km_s",source.upperVelocity);
-    meta("reference_path",source.referencePath);meta("reference_epoch",source.referenceEpoch);
-    meta("reference_first_channel",source.first);meta("reference_last_channel",source.last);
+    if (amplitude) {
+        using Mode = spectral_container::VelocityAverage::Mode;
+        meta("source_type",amplitude->mode==Mode::NearestVelocity?"nearest velocity":amplitude->mode==Mode::VelocityInterval?"velocity AOV":"legacy channels");
+        meta("requested_lower_km_s",amplitude->lowerVelocity);meta("requested_upper_km_s",amplitude->upperVelocity);
+        meta("reference_path",amplitude->referencePath);meta("reference_epoch",amplitude->referenceEpoch);
+        meta("reference_first_channel",amplitude->first);meta("reference_last_channel",amplitude->last);
+    }
     meta("epoch_min_MJD",p.selection.lower);meta("epoch_max_MJD",p.selection.upper);
     meta("source_samples",s.source);meta("interval_samples",s.interval);meta("invalid_or_missing",s.invalid);
     meta("invalid_timestamp",s.invalidTime);meta("duplicate_MJD_excluded",s.duplicates);meta("unique_valid_samples",s.unique);
@@ -337,23 +377,32 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
     meta("selected_period_days",period);meta("reference_MJD",reference);
     if(kind==ExportKind::Folded) {
         meta("model_origin_MJD",model.origin);meta("model_offset",model.offset);meta("model_cos",model.cosine);meta("model_sin",model.sine);
-        table.columns({"observation_number","source_snapshot_index","observation_path","MJD","phase","amplitude","original_RMS","effective_uncertainty","fit_weight","model_amplitude","sampled_mean_km/s"});
+        if (profile) table.columns({"observation_number","source_snapshot_index","observation_path","MJD","phase",
+            source.observable().id,"measurement_uncertainty","effective_uncertainty","fit_weight","model_value","coverage","unit","uncertainty_available"});
+        else table.columns({"observation_number","source_snapshot_index","observation_path","MJD","phase","amplitude","original_RMS","effective_uncertainty","fit_weight","model_amplitude","sampled_mean_km/s"});
         if(velocityInfo)table.columns({"native_first_channel","native_last_channel","native_channel_count","sampled_min_km/s","sampled_max_km/s"});
-        if(p.unitDiagnostic.mixed()) table.columns({"I_unit","V_unit","LHC_unit","RHC_unit"});
+        if(amplitude && p.unitDiagnostic.mixed()) table.columns({"I_unit","V_unit","LHC_unit","RHC_unit"});
         table.endRow();
         for(const auto& point:points) {
             const auto& sample=p.samples.at(point.sampleIndex);
-            const auto& e=source.epochs.at(sample.sourceIndex);
+            const auto e=source.sample(sample.sourceIndex);
             table.number(e.observationNumber,0);table.number(sample.sourceIndex+1,0);
             if(separator)table.text(e.observationPath);else file<<std::quoted(e.observationPath)<<' ';
             for(double value:{sample.mjd,point.phase,sample.amplitude,sample.rms,sample.effective,sample.weight,
-                model.evaluatePhase(point.phase,reference),e.native.mean})
+                model.evaluatePhase(point.phase,reference)})
                 table.number(value,24);
+            if (profile) {
+                const auto& row = profile->epochs[sample.sourceIndex];
+                table.text(light_curve::Selection::coverageName(row.coverage));
+                const auto unit = source.unit(row.amplitudeUnit);
+                if (separator) table.text(unit); else file << std::quoted(unit) << ' ';
+                table.text(std::isfinite(sample.rms) ? "yes" : "no");
+            } else table.number(e.native.mean,24);
             if(velocityInfo) {
                 table.number(e.native.first,0);table.number(e.native.last,0);table.number(e.native.count,0);
                 table.number(e.native.minimum,24);table.number(e.native.maximum,24);
             }
-            if(p.unitDiagnostic.mixed()) table.rowUnits(e.displayUnits(source.intensityUnit));
+            if(amplitude && p.unitDiagnostic.mixed()) table.rowUnits(amplitude->epochs[sample.sourceIndex].displayUnits(amplitude->intensityUnit));
             table.endRow();
         }
     } else {

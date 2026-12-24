@@ -56,6 +56,7 @@ setUpPopupWindow();
 Rms_sec_widget::~Rms_sec_widget(){stopIntegration();delete RmsVsTime;delete tsysVsTime;delete intVsTime;delete spectrumOnPopupWindow;}
 void Rms_sec_widget::clearData(){
     capturedViewport_.reset();
+    collectIntegration->setEnabled(false);
     stopIntegration();preparedRevision_.reset();requestedRevision_.reset();displayedIntegration_.reset();integrationFailed_=false;
     selected_.reset();
     observationRows_.clear();
@@ -324,6 +325,10 @@ void Rms_sec_widget::placeOnGrid()
     intVsTime_layout->addWidget(intVsTime,1);
     auto* integrationStatus = new QHBoxLayout;
     integrationStatus->addWidget(activeIntegration,1);
+    collectIntegration->setText(tr("Add to Light Curve…"));
+    collectIntegration->setObjectName("collectDisplayedIntegration");
+    collectIntegration->setEnabled(false);
+    integrationStatus->addWidget(collectIntegration);
     integrationStatus->addWidget(exportTintVsTme);
     intVsTime_layout->addLayout(integrationStatus);
     // -- grid ma szerokość 16x16 --
@@ -597,6 +602,16 @@ void Rms_sec_widget::updateIntegrationMetrics()
     setProperty("integrationGridMs",m.gridMs);
     setProperty("integrationBusy",integrationBusy());
 }
+std::shared_ptr<const spectral_container::IntegrationResult> Rms_sec_widget::collectionResult() const
+{
+    if (!isVisible() || integrationBusy() || integrationSuspended_ || !collectIntegration->isEnabled() ||
+        !displayedIntegration_ || displayedIntegration_->revision!=dataTable->dataRevision()) return {};
+    try {
+        if (displayedIntegration_->selection==selectedIntegration()) return displayedIntegration_;
+    } catch (const std::invalid_argument&) {}
+    return {};
+}
+
 void Rms_sec_widget::suspendIntegrationForExport(bool suspended)
 {
     integrationSuspended_=suspended;
@@ -614,7 +629,7 @@ void Rms_sec_widget::stopIntegration()
         dataTable->cancelIntegration();
     }
     setProperty("integrationBusy",false);
-    exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
+    collectIntegration->setEnabled(false);exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
 }
 void Rms_sec_widget::integrationError(const QString& reason)
 {
@@ -624,7 +639,7 @@ void Rms_sec_widget::integrationError(const QString& reason)
     activeIntegration->setText(tr("Invalid integration selection"));
     activeIntegration->setToolTip(reason);
     intVsTime->setToolTip(reason);intVsTime->replot();
-    exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
+    collectIntegration->setEnabled(false);exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
     updateIntegrationMetrics();qWarning()<<reason;
 }
 void Rms_sec_widget::startIntegration(bool retry)
@@ -639,7 +654,7 @@ void Rms_sec_widget::startIntegration(bool retry)
         const auto description=selection.mode==Selection::Mode::FullNative?tr("Full native velocity range"):
             tr("%1 to %2 km/s (native centers)").arg(selection.lower,0,'g',12).arg(selection.upper,0,'g',12);
         if(activeIntegration->text()!=description){activeIntegration->setText(description);activeIntegration->setToolTip(description);}
-        exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);return;
+        collectIntegration->setEnabled(true);exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);return;
     }
     if(requestedRevision_&&*requestedRevision_==revision&&requestedSelection_==selection&&(integrationBusy()||(integrationFailed_&&!retry)))return;
     stopIntegration();requestedRevision_=revision;requestedSelection_=selection;integrationFailed_=false;
@@ -656,7 +671,7 @@ void Rms_sec_widget::startIntegration(bool retry)
             tr("%1 to %2 km/s").arg(selection.lower,0,'g',12).arg(selection.upper,0,'g',12);
         activeIntegration->setText(tr("Computing: %1").arg(description));
         activeIntegration->setToolTip(description);
-        exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
+        collectIntegration->setEnabled(false);exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
         integrationTimer_.start();updateIntegrationMetrics();
     }catch(const std::exception& e){integrationError(QString::fromUtf8(e.what()));}
 }
@@ -693,7 +708,7 @@ void Rms_sec_widget::publishIntegration(std::shared_ptr<const IntegrationResult>
         updateObservationHighlights();
         fitY(intVsTime);intVsTime->replot();
     }
-    exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
+    collectIntegration->setEnabled(true);exportTintVsTme->setEnabled(true);exportAllVSTme->setEnabled(true);
     updateIntegrationMetrics();
 }
 
@@ -771,7 +786,7 @@ void Rms_sec_widget::integrationControlsChanged()
         activeIntegration->setToolTip(description+tr("\nApply changed bounds to update."));
     }
     else activeIntegration->setText(tr("Full native velocity range"));
-    exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
+    collectIntegration->setEnabled(false);exportTintVsTme->setEnabled(false);exportAllVSTme->setEnabled(false);
 }
 
 void Rms_sec_widget::setDarkMode()

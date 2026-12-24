@@ -18,7 +18,7 @@ std::vector<std::vector<double>> rows(const fs::path& path){std::ifstream in(pat
 void near(double a,double b,double tol,const std::string& message){require(std::abs(a-b)<=tol,message+" "+std::to_string(a)+" != "+std::to_string(b));}
 auto fixture(const std::vector<std::vector<double>>& rows)
 {
-    auto v=std::make_shared<ts::Snapshot>();v->mode=ts::Snapshot::Mode::NearestVelocity;v->intensityUnit="K";v->lowerVelocity=v->upperVelocity=v->centralVelocity=1.2;
+    auto v=std::make_shared<spectral_container::VelocityAverage>();v->mode=spectral_container::VelocityAverage::Mode::NearestVelocity;v->intensityUnit="K";v->lowerVelocity=v->upperVelocity=v->centralVelocity=1.2;
     for(const auto& row:rows){
         spectral_container::VelocityAverageEpoch e{};e.mjd=row[0];e.flux.fill(row[1]);e.rms.fill(row[2]);e.observationNumber=v->epochs.size()+1;e.observationPath="epoch-"+std::to_string(e.observationNumber);e.native={2,2,1,1.2,1.2,1.2};v->epochs.push_back(e);
     }return v;
@@ -83,7 +83,7 @@ void verify(const fs::path& root)
     const auto uniform=fixture({{1,1,1},{2,2,1},{3,3,1},{4,4,1},{5,7,1},{6,2,1},{7,1,1},{8,3,1}});
     const auto normal=ts::scan(ts::prepare(uniform,StokesI,{1,8}),{.07,.43,.12,4},1);
     for (const auto& pair:std::vector<std::pair<std::string,std::string>>{{"Jy","Jy"},{"K","K"},{"",""},{"Jy",""},{"K",""},{"Jy","K"}}) {
-        auto mixed=std::make_shared<ts::Snapshot>(*uniform);
+        auto mixed=std::make_shared<spectral_container::VelocityAverage>(*uniform);
         for (std::size_t i=0;i<mixed->epochs.size();++i) {
             std::array<std::string,4> units; units.fill(i%2?pair.first:pair.second);
             if(i==0) {units[Lhc]=pair.first;units[Rhc]=pair.second;}
@@ -108,7 +108,7 @@ void verify(const fs::path& root)
         }
     }
     // Metadata differences must not affect numerical validity or deduplication.
-    auto mixedDuplicates=std::make_shared<ts::Snapshot>(*d);
+    auto mixedDuplicates=std::make_shared<spectral_container::VelocityAverage>(*d);
     for(std::size_t i=0;i<mixedDuplicates->epochs.size();++i) {
         std::array<std::string,4> units;units.fill(i%2?"Jy":"");mixedDuplicates->epochs[i].units=units;
     }

@@ -1,13 +1,13 @@
 #ifndef RT4SV_TIME_SERIES_ANALYSIS_H
 #define RT4SV_TIME_SERIES_ANALYSIS_H
 
-#include "spectral_container.h"
+#include "light_curve.h"
 #include <memory>
 #include <limits>
 #include <functional>
 
 namespace time_series {
-using Snapshot = spectral_container::VelocityAverage;
+using Snapshot = light_curve::Snapshot;
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 
 struct Selection {
@@ -56,7 +56,9 @@ struct Folded { std::size_t sampleIndex; double phase; };
 using Cancel = std::function<bool()>;
 using Progress = std::function<void(std::size_t,std::size_t)>;
 
-Prepared prepare(std::shared_ptr<const Snapshot> source, Polarization pol, const Selection& selection);
+Prepared prepare(std::shared_ptr<const Snapshot> source, const Selection& selection);
+Prepared prepare(std::shared_ptr<const spectral_container::VelocityAverage> source, Polarization pol,
+                 const Selection& selection);
 std::pair<double,double> suggestedPeriods(const Prepared& input);
 Grid makeGrid(const Prepared& input, double minimumPeriod, double maximumPeriod, double samplesPerPeak);
 Model fit(const Prepared& input, double frequency);

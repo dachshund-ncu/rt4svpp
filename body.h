@@ -199,7 +199,11 @@ private:
     AovInterval currentAovInterval() const;
     std::vector<spectral_container::VelocityAverage> aovResults() const;
     void setupAovForm();
+    ProfileControls* profileControls = nullptr;
     void setupIntegrationForm();
+    std::shared_ptr<const spectral_container::IntegrationResult> obtainIntegration(spectral_container::IntegrationSelection);
+    bool collectProfiles(ProfileControls*, std::shared_ptr<const spectral_container::IntegrationResult> displayed = {});
+    void collectDisplayedIntegration();
     void updateIntegrationForm();
     void useIntegrationViewport();
     spectral_container::IntegrationSelection integrationExportSelection() const;
@@ -303,7 +307,7 @@ private:
         const std::function<void(
             const spectral_container::ProgressCallback&,
             const spectral_container::CancelCallback&
-        )>& operation, const std::atomic<bool>* warnFull = nullptr, bool* retryLazy = nullptr
+        )>& operation, const std::atomic<bool>* warnFull = nullptr, bool* retryLazy = nullptr, const QString& task = {}
     );
     
 public slots:

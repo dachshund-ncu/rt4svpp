@@ -235,7 +235,7 @@ body::body(
     connect(dynspecWidget, &heat_map_widget::addLightCurveRequested, this,
         [this](double, Polarization polarization) {
             runDataAction(this, tr("Light curve error"), [&] {
-                lightCurveWidget->addCurve(dynspecWidget->selectedLightCurve(), polarization, false);
+                lightCurveWidget->addCurve(dynspecWidget->selectedLightCurve(), polarization);
             });
         });
     setupAovForm();
@@ -1313,6 +1313,94 @@ void body::load_time_series_FITS()
 
 
 // -- liczy calke z wszystkich widm --
+std::shared_ptr<const spectral_container::IntegrationResult> body::obtainIntegration(
+    spectral_container::IntegrationSelection selection)
+{
+    auto result=rms_sec_w->displayedIntegration();
+    if(!result||result->revision!=dataTable.dataRevision()||result->selection!=selection){
+        rms_sec_w->suspendIntegrationForExport(true);
+        const auto resume=qScopeGuard([&]{rms_sec_w->suspendIntegrationForExport(false);});
+        dataTable.requestIntegration(selection);
+        result=dataTable.pollIntegration(selection);
+        if(!result){
+            QProgressDialog progress(tr("Computing native integrated flux…"),tr("Cancel"),0,0,this);
+            progress.setWindowTitle(tr("Integrated flux"));progress.setWindowModality(Qt::ApplicationModal);
+            progress.setMinimumDuration(0);progress.setAutoClose(false);
+            std::exception_ptr error;
+            QTimer poll;poll.setInterval(5);
+            connect(&poll,&QTimer::timeout,&progress,[&]{
+                try{
+                    result=dataTable.pollIntegration(selection);
+                    if(result)progress.accept();
+                    else if(!dataTable.integrationPending(selection))progress.reject();
+                }catch(...){error=std::current_exception();progress.reject();}
+            });
+            connect(&progress,&QProgressDialog::canceled,&progress,&QDialog::reject);
+            poll.start();progress.exec();poll.stop();
+            if(!result){dataTable.cancelIntegration();if(error)std::rethrow_exception(error);return {};}
+        }
+    }
+    return result;
+}
+
+bool body::collectProfiles(ProfileControls* controls,
+                           std::shared_ptr<const spectral_container::IntegrationResult> displayed)
+{
+    if (loading || dataTable.empty() || !controls->add->isEnabled()) return false;
+    const QScopedValueRollback guard(loading,true);
+    try {
+        const auto kinds=controls->selected();
+        const auto pol=static_cast<Polarization>(controls->polarization->currentIndex());
+        const int first=controls->first->value(), last=controls->last->value();
+        dataTable.validateEpochRange(first,last);
+        const auto revision=dataTable.dataRevision();
+        if (displayed && displayed!=rms_sec_w->collectionResult()) return false;
+        const auto selection=displayed ? displayed->selection : integrationExportSelection();
+        const auto result=displayed ? displayed : obtainIntegration(selection);
+        if (!result || revision!=dataTable.dataRevision() || result->selection!=selection) return false;
+        std::vector<light_curve::Snapshot> curves;
+        if (!runWithProgress([&](const auto& progress,const auto&) {
+                curves=light_curve::collect(dataTable,*result,first,last,pol,kinds,progress);
+            },nullptr,nullptr,tr("Collecting light curves…"))) return false;
+        if (revision!=dataTable.dataRevision() ||
+            (displayed ? displayed!=rms_sec_w->collectionResult() : selection!=integrationExportSelection())) return false;
+        for (auto& curve : curves) lightCurveWidget->addSnapshot(std::move(curve));
+        const auto message=tr("Added %1 to Light Curve (%2 total).").arg(curves.size()).arg(lightCurveWidget->curveCount());
+        controls->status->setText(message);
+        if (statusBar()->currentMessage().isEmpty() ||
+            statusBar()->currentMessage()==statusBar()->property("collectionMessage").toString()) {
+            statusBar()->setProperty("collectionMessage",message);
+            statusBar()->showMessage(message,5000);
+        }
+        return true;
+    } catch (const std::exception& e) {
+        controls->status->setText(QString::fromUtf8(e.what()));
+        return false;
+    }
+}
+
+void body::collectDisplayedIntegration()
+{
+    const auto displayed=rms_sec_w->collectionResult();
+    if (!displayed || loading) return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Add to Light Curve"));
+    dialog.setProperty("appSurface","dialog");
+    auto* layout=new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(rms_sec_w->activeIntegration->text(),&dialog));
+    auto* controls=new ProfileControls(&dialog);
+    controls->reset(int(dataTable.size()),dynspecWidget->selectedPolarization());
+    layout->addWidget(controls);
+    auto* cancel=new QPushButton(tr("Cancel"),&dialog);
+    layout->addWidget(cancel);
+    connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
+    connect(controls->add,&QPushButton::clicked,&dialog,[&]{
+        if (collectProfiles(controls,displayed)) dialog.accept();
+        else if (!rms_sec_w->collectionResult()) dialog.reject();
+    });
+    dialog.exec();
+}
+
 void body::integrate_time_series()
 {
     try {
@@ -1320,30 +1408,8 @@ void body::integrate_time_series()
         dataTable.validateIntegrationSelection(selection);
         const auto destination=chooseExportPath(this,dataTable.getIntegrationFileName(selection));
         if(!destination)return;
-        auto result=rms_sec_w->displayedIntegration();
-        if(!result||result->revision!=dataTable.dataRevision()||result->selection!=selection){
-            rms_sec_w->suspendIntegrationForExport(true);
-            const auto resume=qScopeGuard([&]{rms_sec_w->suspendIntegrationForExport(false);});
-            dataTable.requestIntegration(selection);
-            result=dataTable.pollIntegration(selection);
-            if(!result){
-                QProgressDialog progress(tr("Computing native integrated flux…"),tr("Cancel"),0,0,this);
-                progress.setWindowTitle(tr("Integrated flux"));progress.setWindowModality(Qt::ApplicationModal);
-                progress.setMinimumDuration(0);progress.setAutoClose(false);
-                std::exception_ptr error;
-                QTimer poll;poll.setInterval(5);
-                connect(&poll,&QTimer::timeout,&progress,[&]{
-                    try{
-                        result=dataTable.pollIntegration(selection);
-                        if(result)progress.accept();
-                        else if(!dataTable.integrationPending(selection))progress.reject();
-                    }catch(...){error=std::current_exception();progress.reject();}
-                });
-                connect(&progress,&QProgressDialog::canceled,&progress,&QDialog::reject);
-                poll.start();progress.exec();poll.stop();
-                if(!result){dataTable.cancelIntegration();if(error)std::rethrow_exception(error);return;}
-            }
-        }
+        auto result=obtainIntegration(selection);
+        if (!result) return;
         if (integrationDiagnostics->isChecked()) {
             if (!runStagedExport(*destination, [&](const auto& path, const auto& progress) {
                     dataTable.exportIntegration(*result, dataTable.includesIsoTime(), path, true, progress);
@@ -1521,7 +1587,7 @@ void body::setupIntegrationForm()
     auto* useViewport=new QPushButton(tr("Use current viewport"),w);
     useViewport->setObjectName("integrationUseViewport");
     useViewport->setProperty("buttonRole","secondary");
-    useViewport->setToolTip(tr("Copy the current Dynamic Spectrum velocity bounds; all observation times are included."));
+    useViewport->setToolTip(tr("Copy the current Dynamic Spectrum velocity bounds."));
     form->insertRow(5,useViewport);
     connect(useViewport,&QPushButton::clicked,this,&body::useIntegrationViewport);
     layout->insertWidget(2,integrationExportInfo);
@@ -1534,9 +1600,26 @@ void body::setupIntegrationForm()
                         "and centroid ambiguous.");
     integrationDiagnostics->setToolTip(tip);
     warning->setToolTip(tip);
-    layout->insertWidget(3, integrationDiagnostics);
-    layout->insertWidget(4, warning);
     w->make->setText(tr("Export"));
+    layout->setSpacing(8);
+    auto* actions=new QHBoxLayout;
+    auto* standalone=new QGroupBox(tr("Standalone export · all observations"),w);
+    auto* exportLayout=new QVBoxLayout(standalone);
+    exportLayout->addWidget(integrationDiagnostics);
+    exportLayout->addWidget(warning);
+    exportLayout->addStretch();
+    auto* buttons=layout->takeAt(3)->layout();
+    buttons->setParent(nullptr);
+    exportLayout->addLayout(buttons);
+    actions->addWidget(standalone);
+    auto* collection=new QGroupBox(tr("Light Curve"),w);
+    auto* content=new QVBoxLayout(collection);
+    profileControls=new ProfileControls(collection);
+    content->addWidget(profileControls);
+    actions->addWidget(collection,1);
+    layout->addLayout(actions);
+    connect(profileControls->add,&QPushButton::clicked,this,[this]{collectProfiles(profileControls);});
+    connect(rms_sec_w->collectIntegration,&QPushButton::clicked,this,&body::collectDisplayedIntegration);
     connect(integrationExportMode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{updateIntegrationForm();});
     connect(integrationReference,qOverload<int>(&QSpinBox::valueChanged),this,[this]{updateIntegrationForm();});
     for(auto* spin:{w->startingChannelInt,w->endingChannelInt})
@@ -1589,6 +1672,7 @@ void body::updateIntegrationForm()
         field->setVisible(mode==1);
         if(auto* label=form->labelForField(field))label->setVisible(mode==1);
     }
+    profileControls->setEnabled(false);
     if(dataTable.empty()) {w->make->setEnabled(false);return;}
     if(mode==2){
         const auto& epoch=dataTable.observation(integrationReference->value()-1);
@@ -1602,7 +1686,9 @@ void body::updateIntegrationForm()
         dataTable.validateIntegrationSelection(selection);
         const auto range=mode==0?tr("Full native channel-center extent of every observation."):
             tr("Requested: %1 to %2 km/s (inclusive native centers).").arg(selection.lower,0,'g',17).arg(selection.upper,0,'g',17);
-        integrationExportInfo->setText(range+"\n"+tr("All observation times are included. Trapezoidal integral with native spacing. Partial coverage uses available centers; no coverage yields NaN."));
+        integrationExportInfo->setText(range+"\n"+tr("Export includes all observations. Native trapezoids use available centers. Empty coverage yields NaN.")+
+            (mode==2 ? tr("\nReference channels are export only. Choose velocity bounds or full native range to collect.") : QString()));
+        profileControls->setEnabled(mode!=2);
         w->make->setEnabled(true);
     }catch(const std::exception& e){integrationExportInfo->setText(QString::fromUtf8(e.what()));w->make->setEnabled(false);}
 }
@@ -1667,7 +1753,7 @@ void body::setupAovForm()
         if(runDataAction(this,tr("Velocity average error"),[&] {
             auto results=aovResults();
             for(auto& result:results)
-                lightCurveWidget->addCurve(std::move(result),dynspecWidget->selectedPolarization(),true);
+                lightCurveWidget->addCurve(std::move(result),dynspecWidget->selectedPolarization());
         })) {closeAOVSection();showView(lightCurveWidget);}
     });
 }
@@ -1971,6 +2057,7 @@ void body::openIntegrateSection()
     }
     // zamykamy inne otwarte sekcje
     closeOtherSections();
+    profileControls->reset(int(dataTable.size()),dynspecWidget->selectedPolarization());
     integrationDiagnostics->setChecked(false);
     useIntegrationViewport();
     integrationReference->setRange(1,static_cast<int>(dataTable.size()));
@@ -1987,6 +2074,7 @@ void body::openIntegrateSection()
 
     // - przypinamy do vboxa -
     //left_hand_list->appendWidget(intWidget);
+    intWidget->adjustSize();
     intWidget->setVisible(true);
 }
 
@@ -2431,7 +2519,7 @@ bool body::runStagedExport(const std::string& destination,
 bool body::runWithProgress(
     const std::function<void(const spectral_container::ProgressCallback&,
                              const spectral_container::CancelCallback&)>& operation,
-    const std::atomic<bool>* warnFull, bool* retryLazy)
+    const std::atomic<bool>* warnFull, bool* retryLazy, const QString& task)
 {
     const bool exporting = !warnFull;
     // The main window remains alive throughout the nested GUI event loop.
@@ -2451,6 +2539,7 @@ bool body::runWithProgress(
     LoadingDialog dialog(this);
     dialog.setObjectName(exporting ? "scientificExport" : "observationLoading");
     dialog.setWindowTitle(exporting ? tr("Exporting spectra") : tr("Loading spectra"));
+    if (!task.isEmpty()) { dialog.setObjectName("profileCollection"); dialog.setWindowTitle(task); }
     dialog.setWindowModality(Qt::ApplicationModal);
     auto* layout = new QVBoxLayout(&dialog);
     auto* label = new QLabel(exporting ? tr("Preparing export…") : tr("Preparing observation paths…"), &dialog);
@@ -2458,6 +2547,7 @@ bool body::runWithProgress(
     bar->setRange(0, 0);
     auto* button = new QPushButton(tr("Cancel"), &dialog);
     button->setObjectName(exporting ? "cancelScientificExport" : "cancelObservationLoading");
+    if (!task.isEmpty()) { label->setText(task); button->setObjectName("cancelProfileCollection"); }
     auto* storageWarning = new QLabel(tr("The estimated Exact Full load exceeds the available memory budget. You can cancel and choose Memory efficient storage."), &dialog);
     storageWarning->setWordWrap(true);
     storageWarning->setObjectName("storageLoadWarning");
@@ -2527,7 +2617,7 @@ bool body::runWithProgress(
         if (!maximum) return;
         bar->setRange(0, static_cast<int>(maximum));
         bar->setValue(static_cast<int>(count));
-        if (exporting) label->setText(tr("Exporting spectra…"));
+        if (exporting) label->setText(task.isEmpty() ? tr("Exporting spectra…") : task);
         else label->setText(count >= maximum ? tr("Preparing dataset and saved operations…") :
             tr("Decoding observations: %1 / %2").arg(count).arg(maximum));
     });

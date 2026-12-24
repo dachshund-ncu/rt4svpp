@@ -30,6 +30,7 @@ QTPLUGIN += svg
 
 SOURCES += \
     UI/time_series_widget.cpp \
+    data/light_curve.cpp \
     data/time_series_analysis.cpp \
     UI/varcoefscalcwidget.cpp \
     body.cpp \
@@ -82,6 +83,7 @@ HEADERS += \
     UI/decimal_year_axis.h \
     UI/light_curve_plot.h \
     UI/time_series_widget.h \
+    data/light_curve.h \
     data/time_series_analysis.h \
     data/velocity_grid.h \
     data/temporal_coverage.h \
