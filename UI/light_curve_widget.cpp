@@ -116,6 +116,7 @@ light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::Reso
     plot->setCursor(Qt::CrossCursor);
     plot->installEventFilter(this);
 
+    panels=new LightCurvePanels(plot,plotLayout,groups_);
     decimal_year_axis::install(plot);
     darthMode(true);
 }
@@ -238,10 +239,10 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     case Group::Width: group=tr("FWHM (km/s)"); break;
     }
     if (groups_->findText(group)<0) groups_->addItem(group);
-    groups_->setVisible(groups_->count()>1);
+    groups_->setVisible(!panels->multi() && groups_->count()>1);
     groups_->setCurrentText(group);
     const bool expand=std::any_of(curves.begin(),curves.end(),[](const auto& curve) {
-        return curve.graph->visible() && curve.hasPoints;
+        return curve.graph->visible() && !curve.bounds.x.empty();
     });
     auto order=std::make_shared<std::vector<std::size_t>>();
     bool direct=true;
@@ -296,7 +297,7 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     errors->setWhiskerWidth(3);
     light_curve_plot::Bounds added;
     added.add(graph, errors);
-    curves.push_back({snapshot,group,graph,errors,units,!added.x.empty(),direct ? nullptr : order});
+    curves.push_back({snapshot,group,graph,errors,units,added,direct ? nullptr : order});
     QString description=tr("[%1] %2\n%3 · %4 available, %5 unavailable")
         .arg(snapshot->id).arg(name,unit).arg(available).arg(snapshot->size()-available);
     if (snapshot->profile) description+=tr("\nObservations %1–%2")
@@ -375,7 +376,7 @@ void light_curve_widget::removeCurve(int index)
     if (std::none_of(curves.begin(),curves.end(),[&](const Curve& c){return c.group==group;})) {
         groups_->removeItem(groups_->findText(group));
         cameras_.remove(group);
-        groups_->setVisible(groups_->count()>1);
+        groups_->setVisible(!panels->multi() && groups_->count()>1);
     }
     curveList->setCurrentRow(curves.empty()?-1:std::min(index,int(curves.size())-1));
     block.unblock();emit curveList->currentRowChanged(curveList->currentRow());style();
@@ -395,6 +396,7 @@ void light_curve_widget::reset()
 {
     closeAnalyses();
     clear();
+    panels->resetCollection();
     const auto unit = QString::fromStdString(dataset->intensityUnit());
     plot->yAxis->setLabel(unit.isEmpty() ? tr("Amplitude (undeclared)") : tr("Amplitude (%1)").arg(unit));
     plot->xAxis->setLabel(tr("MJD"));
@@ -404,6 +406,7 @@ void light_curve_widget::reset()
 
 void light_curve_widget::resetZoom()
 {
+    if(panels->multi()) return panels->resetFigure();
     light_curve_plot::Bounds bounds;
     for (const auto& curve : curves) bounds.add(curve.graph, curve.errors);
     light_curve_plot::apply(plot->xAxis, bounds.x, false, light_curve_plot::Domain::Unbounded, 0.5);
@@ -418,13 +421,26 @@ void light_curve_widget::style()
         if (curve.group==group_) diagnostic.merge(curve.units);
     plot->yAxis->setLabel(group_.isEmpty() ? tr("Amplitude (%1)").arg(QString::fromStdString(diagnostic.display())) : group_);
     plot->setToolTip(QString::fromStdString(diagnostic.warning()));
+    QList<LightCurvePanels::Trace> traces;
     static constexpr QRgb light[] = {0xFF1764B7,0xFFBC4B00,0xFF137B65,0xFF9B378B,0xFF967000,0xFF306D86,0xFFB23548,0xFF5849AC};
     static constexpr QRgb night[] = {0xFF68AFFF,0xFFFFAD65,0xFF55D4AE,0xFFE292CF,0xFFE4C453,0xFF72C7E6,0xFFFF8294,0xFFAA9AF8};
     for (std::size_t i = 0; i < curves.size(); ++i) {
         auto& curve = curves[i];
         QColor color = QColor::fromRgb((dark ? night : light)[(curve.result->id-1) % 8]);
         curve.graph->setPen(scientific_stroke::trace(color, curveList->currentRow()==int(i)?scientific_stroke::emphasized:scientific_stroke::ordinary));
-        const bool visible=curve.group==group_ && curveList->item(int(i))&&curveList->item(int(i))->checkState()==Qt::Checked;
+        const bool checked=curveList->item(int(i)) && curveList->item(int(i))->checkState()==Qt::Checked;
+        const bool visible=curve.group==group_ && checked;
+        using Group=light_curve::Group;
+        const auto group=curve.result->observable().group;
+        const auto title=group==Group::Amplitude ? tr("Flux density") : group==Group::Integral ?
+            tr("Integrated flux") : group==Group::Position ? tr("Line position") : tr("Line width");
+        const auto unit=QString::fromStdString(curve.result->unit(curve.units));
+        QString key=QString::number(int(group))+"|"+unit;
+        if(group==Group::Amplitude || group==Group::Integral) {
+            if(curve.units.mixed()) key+="|"+QString::number(curve.result->id);
+            else if(curve.units.declared.empty()) key+="|unknown";
+        }
+        traces.append({curve.result->id,key,title,curve.group,unit,int(group),curve.graph,curve.errors,curve.bounds,checked});
         curve.graph->setVisible(visible);curve.errors->setVisible(visible && curve.result->hasUncertainty());
         QPixmap swatch(28,28);swatch.setDevicePixelRatio(2);swatch.fill(Qt::transparent);
         QPainter painter(&swatch);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawRoundedRect(QRectF(1,3,12,8),2,2);painter.end();
@@ -435,6 +451,7 @@ void light_curve_widget::style()
         curve.errors->setPen(QPen(color, scientific_stroke::errorBar));
     }
     plot->legend->setVisible(legend->isChecked() && !curves.empty());
+    panels->sync(std::move(traces),dark);
     plot->replot(rt4plot::Chart::Queued);
 }
 
@@ -443,20 +460,7 @@ void light_curve_widget::darthMode(bool enabled)
     dark = enabled;
     for(auto* button:collectionPage_->findChildren<QAbstractButton*>())if(button->property("curveIcon").isValid())button->setIcon(actionIcon(button->property("curveIcon").toString().toLatin1().constData(),dark || button->property("buttonRole")=="primary"));
     for(int i=1;i<tabs->count();++i)if(auto* a=qobject_cast<TimeSeriesWidget*>(tabs->widget(i)))a->darthMode(dark);
-    const QColor foreground = dark ? Qt::white : QColor("#514349");
-    plot->setBackground(dark?QColor("#252525"):QColor("#fbf0f3"));
-
-    for (auto* axis : {plot->xAxis, plot->xAxis2, plot->yAxis}) {
-        axis->setBasePen(QPen(foreground));
-        axis->setTickPen(QPen(foreground));
-        axis->setSubTickPen(QPen(foreground));
-        axis->setLabelColor(foreground);
-        axis->setTickLabelColor(foreground);
-        axis->grid()->setPen(QPen(dark ? QColor("#454545") : QColor("#DDDDDD")));
-    }
-    plot->legend->setTextColor(foreground);
-    plot->legend->setBorderPen(QPen(dark ? QColor("#505050") : QColor("#D6C4CC")));
-    plot->legend->setBrush(dark ? QColor("#E6222222") : QColor("#FBF0F3"));
+    LightCurvePanels::theme(plot,dark);
     style();
 }
 

@@ -251,6 +251,46 @@ centroid leaves the other measurements intact. Blends can move an apparent
 peak or centroid without any physical acceleration. See the
 [measurement rules and validation report](docs/rt4-046-profile-light-curves.md).
 
+### Comparing light curves on a shared MJD axis
+
+In **Light Curve → Collected curves**, choose **Stacked** from **Layout**
+to compare the scientific groups. **Side by side** puts the panels in a
+row. **Grid** uses two columns and adds rows as needed. Scroll to reach
+larger figures. **Single** is the default and keeps its own plot group
+and zoom. Switching layouts preserves the selected periodogram source
+and any open analysis tabs.
+
+The automatic panels show flux density (single velocity and AOV),
+integrated flux, line position (centroid and peak velocity) and line
+width (FWHM), where available. Different declared units have separate
+axes. Fully undeclared series share an explicitly undeclared scale in
+their group. Conflicting or partial declarations get individual scales.
+No units are assumed or converted.
+
+To compare two integrals, collect both intervals and open **Manage panels…**.
+Select the second **Curve**, choose **Split into new panel**, then
+choose **Side by side**. Use **Up** and **Down** to order panels and
+**Show panel** to hide other groups. You can edit a title, create a
+blank panel or move a curve to an empty or compatible panel. Removing a
+panel returns its curves to a compatible or newly created group.
+**Automatic groups** rebuilds the grouping and refits the figure.
+Curve checkboxes and source selection stay independent of these actions.
+
+Use the wheel over an axis, box zoom or middle-drag. All panels follow
+the same time range. Only the originating panel changes its vertical
+scale. **Reset time** fits visible measurements across enabled panels,
+**Reset Y** fits one panel including finite errors, and **Reset zoom**
+fits the whole figure. Hover to inspect actual samples within eight
+logical pixels of the cursor time. Check each reported MJD before
+comparing measurements. Gaps can have no nearby sample.
+
+**Export figure…** saves the entire enabled layout with current scales
+and styles as a double-resolution PNG or one-page vector PDF. Choose
+**White background** for print. Pale strokes are darkened for contrast.
+Existing data exports remain separate. Figure arrangements are temporary
+and apply only to collected light curves. See the
+[implementation and validation report](docs/rt4-047-048-light-curve-panels.md).
+
 ### Comparing folded cycles
 
 Open a collected curve’s **Periodogram**, compute a search, then go to

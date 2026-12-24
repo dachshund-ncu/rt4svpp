@@ -11,6 +11,7 @@
 #include <QTabWidget>
 #include <QThreadPool>
 #include "time_series_widget.h"
+#include "light_curve_panels.h"
 
 class light_curve_widget : public QWidget
 {
@@ -28,6 +29,7 @@ public:
     void darthMode(bool enabled);
 
     rt4plot::Chart* plot;
+    LightCurvePanels* panels;
     QCheckBox* legend;
     QCheckBox* connected;
     QCheckBox* markers;
@@ -51,7 +53,7 @@ private:
         rt4plot::Series* graph;
         rt4plot::ErrorSeries* errors;
         AmplitudeUnitSummary units;
-        bool hasPoints;
+        light_curve_plot::Bounds bounds;
         std::shared_ptr<const std::vector<std::size_t>> order;
     };
     spectral_container* dataset;

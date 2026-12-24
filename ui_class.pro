@@ -64,6 +64,7 @@ SOURCES += \
     UI/sidelobe_analysis_widget.cpp \
     UI/spectrum_3d_widget.cpp \
     UI/spectrum_workspace_models.cpp \
+    UI/light_curve_panels.cpp \
     UI/light_curve_widget.cpp \
     UI/export_destination.cpp \
     UI/rms_sec_widget.cpp \
@@ -115,6 +116,7 @@ HEADERS += \
     UI/spectrum_3d_widget.h \
     UI/spectrum_workspace_models.h \
     data/spectrum_comparison.h \
+    UI/light_curve_panels.h \
     UI/light_curve_widget.h \
     UI/export_destination.h \
     UI/rms_sec_widget.h \

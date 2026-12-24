@@ -5498,6 +5498,293 @@ private slots:
         }
     }
 
+    // Same physical fixture as the Online light_panels.test.cjs reference.
+    void multiPanelRanges()
+    {
+        using namespace light_curve;
+        using Chart=rt4plot::Chart;
+        body window;
+        window.resize(1300,950);
+        window.show();
+        auto& data=*window.dynspecWidget->dataTable;
+        data=gpu_test::synthetic(100,256,false,124,1);
+        window.display_dynamic_spectrum();
+        window.openLightCurveA->trigger();
+        auto* lc=window.lightCurveWidget;
+        spectral_container::VelocityAverage a{};
+        a.mode=spectral_container::VelocityAverage::Mode::NearestVelocity;
+        a.intensityUnit="Jy";
+        auto point=[&](double mjd,double value,double error){
+            spectral_container::VelocityAverageEpoch e{};
+            e.mjd=mjd;
+            e.observationNumber=a.epochs.size()+1;
+            e.flux.fill(value);
+            e.rms.fill(error);
+            a.epochs.push_back(e);
+        };
+        point(59000,-2,1);
+        point(59002,NAN,200);
+        point(59012,4,.5);
+        lc->addCurve(a,StokesI);
+        a.epochs.clear();
+        a.mode=spectral_container::VelocityAverage::Mode::VelocityInterval;
+        point(59004,3,NAN);
+        lc->addCurve(a,StokesI);
+        auto profile=std::make_shared<Profile>();
+        for(double mjd:{58996.,59002.,59016.}) {
+            ProfileEpoch e{};
+            e.mjd=mjd;
+            e.observationNumber=profile->epochs.size()+1;
+            e.amplitudeUnit.add("Jy");
+            e.integral=6;
+            e.uncertainty=NAN;
+            profile->epochs.push_back(e);
+        }
+        lc->addSnapshot({Kind::VelocityIntegral,StokesI,data.dataRevision(),nullptr,profile});
+        auto* mode=lc->findChild<QComboBox*>("curveLayout");
+        mode->setCurrentIndex(1);
+        auto charts=[&]{return lc->panels->findChildren<Chart*>("curvePanelPlot");};
+        QCOMPARE(charts().size(),2);
+        auto* flux=charts().first();
+        auto* integral=charts().last();
+        QTest::qWait(100);
+        QCOMPARE(flux->graphCount(),2);
+        QCOMPARE(flux->xAxis->range(),rt4plot::Range(58995,59017));
+        QCOMPARE(flux->yAxis->range(),rt4plot::Range(-3.375,4.875));
+        QCOMPARE(integral->yAxis->range(),rt4plot::Range(5.7,6.3));
+        QPointF pos(flux->xAxis->coordToPixel(59002),flux->axisRect()->rect().center().y());
+        QMouseEvent move(QEvent::MouseMove,pos,flux->mapToGlobal(pos),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(flux,&move);
+        QVERIFY(flux->parentWidget()->findChild<QLabel*>("panelReadout")->text().contains("No nearby"));
+        auto text=integral->parentWidget()->findChild<QLabel*>("panelReadout")->text();
+        QVERIFY(text.contains("59002") && !text.contains("±"));
+        for(int i:{2,0,1}) {
+            lc->curveList->item(i)->setCheckState(Qt::Unchecked);
+            lc->panels->resetFigure();
+            QCOMPARE(flux->xAxis->range(),i==2 ? rt4plot::Range(58999.4,59012.6) : rt4plot::Range(59003.5,59004.5));
+        }
+        a.intensityUnit="K";
+        lc->addCurve(a,StokesI);
+        a.intensityUnit.clear();
+        lc->addCurve(a,StokesI);
+        a.epochs.front().units.emplace();
+        (*a.epochs.front().units)[Lhc]="K";
+        lc->addCurve(a,StokesI);
+        lc->addCurve(a,StokesI);
+        QCOMPARE(charts().size(),6);
+        a.epochs.clear();
+        a.intensityUnit="Jy";
+        for(int i=0;i<65000;++i) point(50000+i*.013,i,.1);
+        lc->addCurve(a,StokesI);
+        const auto revision=flux->graph(2)->data()->revision();
+        QElapsedTimer timer;
+        timer.start();
+        for(int i=0;i<20;++i) mode->setCurrentIndex((i+2)%4);
+        qInfo()<<"65000 samples, 20 layout changes ms before paint"<<timer.elapsed();
+        QCOMPARE(flux->graph(2)->data()->revision(),revision);
+        QCOMPARE(flux->graph(2)->data()->size(),65000);
+        lc->reset();
+        QVERIFY(charts().isEmpty());
+        QCOMPARE(mode->currentIndex(),0);
+    }
+
+    void multiPanelLightCurve()
+    {
+        using namespace light_curve;
+        using Chart=rt4plot::Chart;
+        body window;
+        window.resize(1520,1000);
+        window.show();
+        auto& data=*window.dynspecWidget->dataTable;
+        const auto archive=qEnvironmentVariable("RT4SVPP_PANEL_ARCHIVE");
+        if(archive.isEmpty()) data=gpu_test::synthetic(100,256,false,124,1);
+        else {
+            const QDir root(archive);
+            std::vector<std::string> paths;
+            for(const auto& file:root.entryList({"*.fits"},QDir::Files))
+                paths.push_back(root.absoluteFilePath(file).toStdString());
+            data.load(paths);
+            qInfo()<<"Monitoring archive"<<paths.size()<<"inputs"<<data.size()<<"admitted";
+        }
+        window.display_dynamic_spectrum();
+        window.openLightCurveA->trigger();
+        auto* lc=window.lightCurveWidget;
+        auto* mode=lc->findChild<QComboBox*>("curveLayout");
+        auto* manage=lc->findChild<QPushButton*>("managePanels");
+        QVERIFY(mode && manage);
+        QCOMPARE(mode->currentText(),"Single");
+        mode->setCurrentIndex(1);
+        QVERIFY(!manage->isEnabled());
+        mode->setCurrentIndex(0);
+        lc->addCurve(data.lightCurveAtVelocity(-4.1),StokesI);
+        lc->addCurve(data.averageVelocityInterval(-4.25,-3.9),StokesI);
+        auto add=[&](Selection sel,std::vector<Kind> kinds){
+            for(auto& c:collect(data,*data.integrationResult(sel),1,data.size(),StokesI,kinds)) lc->addSnapshot(c);
+        };
+        add(Selection::velocity(-4.25,-3.9),{Kind::VelocityIntegral});
+        add(Selection::velocity(-2.70,-2.25),{Kind::VelocityIntegral});
+        add(archive.isEmpty()?Selection::full():Selection::velocity(-8,3),
+            {Kind::VelocityCentroid,Kind::PeakVelocity,Kind::Fwhm});
+        const auto integrations=data.integrationMetrics().started;
+        lc->curveList->setCurrentRow(1);
+        auto* tab=lc->openAnalysis();
+        QVERIFY(tab);
+        tab->computeButton->click();
+        QTRY_VERIFY(tab->currentResult());
+        tab->normalizeEachCycle->click();
+        auto* trials=tab->result()->trials.data();
+        lc->tabs->setCurrentIndex(0);
+        const auto singleX=lc->plot->xAxis->range();
+        auto* view=lc->panels;
+        auto plots=[&]{
+            auto charts=view->findChildren<Chart*>("curvePanelPlot");
+            charts.removeIf([](Chart* c){return !c->isVisible();});
+            std::sort(charts.begin(),charts.end(),[](auto* a,auto* b){
+                auto p=a->parentWidget()->pos(), q=b->parentWidget()->pos();
+                return p.y()!=q.y()?p.y()<q.y():p.x()<q.x();
+            });
+            return charts;
+        };
+        mode->setCurrentIndex(1);
+        QTRY_COMPARE(plots().size(),4);
+        QTest::qWait(150);
+        auto stacked=plots();
+        auto* amp=stacked[0];
+        auto* integral=stacked[1];
+        QCOMPARE(amp->graphCount(),2);
+        QCOMPARE(integral->graphCount(),2);
+        QCOMPARE(stacked[2]->graphCount(),2);
+        QVERIFY(stacked[2]->yAxis->label().contains("velocity"));
+        QVERIFY(stacked[3]->yAxis->label().contains("FWHM"));
+        QCOMPARE(amp->graph(1)->data()->revision(),lc->plot->graph(1)->data()->revision());
+        QVERIFY(!static_cast<rt4plot::ErrorSeries*>(stacked[2]->plottable(2))->visible());
+        if(qEnvironmentVariableIsSet("RT4SVPP_PROFILE_GPU")) QTRY_VERIFY(amp->host()->lastFrame().gpu);
+        auto* reset=lc->findChild<QToolButton*>("resetCollectedZoom");
+        reset->click();
+        QTest::qWait(80);
+        const auto initial=amp->xAxis->range(),before=amp->yAxis->range();
+        for(auto* c:stacked) {
+            QCOMPARE(c->xAxis->range(),initial);
+            QCOMPARE(c->axisRect()->rect().left(),amp->axisRect()->rect().left());
+            QCOMPARE(c->axisRect()->rect().right(),amp->axisRect()->rect().right());
+        }
+        auto center=integral->axisRect()->rect().center();
+        QWheelEvent wheel(center,integral->mapToGlobal(center),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(integral,&wheel);
+        QVERIFY(amp->xAxis->range().size()<initial.size());
+        QCOMPARE(amp->yAxis->range(),before);
+        auto zoom=amp->xAxis->range();
+        QTest::mousePress(integral,Qt::MiddleButton,{},center);
+        QTest::mouseMove(integral,center+QPoint(15,9));
+        QTest::mouseRelease(integral,Qt::MiddleButton,{},center+QPoint(15,9));
+        QVERIFY(amp->xAxis->range()!=zoom);
+        for(auto* c:stacked) QCOMPARE(c->xAxis->range(),amp->xAxis->range());
+        auto x=amp->xAxis->range(),y=integral->yAxis->range();
+        QElapsedTimer timer;
+        timer.start();
+        for(int i=0;i<20;++i) mode->setCurrentIndex((i+2)%4);
+        qInfo()<<"20 layout changes ms (before paint)"<<timer.elapsed();
+        QCOMPARE(plots().size(),4);
+        QCOMPARE(amp->xAxis->range(),x);
+        QCOMPARE(integral->yAxis->range(),y);
+        QCOMPARE(lc->plot->xAxis->range(),singleX);
+        lc->findChild<QPushButton*>("resetPanelTime")->click();
+        QCOMPARE(amp->xAxis->range(),initial);
+        QCOMPARE(integral->yAxis->range(),y);
+        integral->parentWidget()->findChild<QPushButton*>("resetPanelY")->click();
+        QVERIFY(integral->yAxis->range()!=y);
+        QTest::qWait(80);
+        const auto point=QPoint(qRound(amp->xAxis->coordToPixel(amp->graph(0)->data()->at(0)->key)),amp->axisRect()->rect().center().y());
+        QMouseEvent move(QEvent::MouseMove,point,amp->mapToGlobal(point),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(amp,&move);
+        for(auto* c:stacked) QVERIFY(c->findChild<QWidget*>("mjdCursor")->isVisible());
+        QVERIFY(amp->parentWidget()->findChild<QLabel*>("panelReadout")->text().contains("MJD"));
+        const auto captures=qEnvironmentVariable("RT4SVPP_PANEL_OUTPUT");
+        QTemporaryDir tmp;
+        QDir dir(captures.isEmpty()?tmp.path():captures);
+        QVERIFY(dir.mkpath("."));
+        auto capture=[&](QString name){
+            QTest::qWait(130);
+            QVERIFY(window.grab().save(dir.filePath(name+"-screen.png")));
+            QVERIFY(view->saveFigure(dir.filePath(name+".png"),true));
+            QVERIFY(view->saveFigure(dir.filePath(name+".pdf"),true));
+            const auto image=QImage(dir.filePath(name+".png"));
+            QVERIFY(!image.isNull() && image.width()>=2000);
+            QVERIFY(contents(dir.filePath(name+".pdf")).startsWith("%PDF-"));
+        };
+        capture("stacked");
+        // Zoom to the longest observed gap and inspect its midpoint.
+        const auto* samples=amp->graph(0)->data();
+        rt4plot::Range gap(0,0);
+        for(int i=1;i<samples->size();++i) {
+            const rt4plot::Range interval(samples->at(i-1)->key,samples->at(i)->key);
+            if(interval.size()>gap.size()) gap=interval;
+        }
+        QVERIFY(gap.size()>0);
+        amp->xAxis->setRange(gap);
+        QTest::qWait(70);
+        const QPointF midpoint=amp->axisRect()->rect().center();
+        QMouseEvent gapMove(QEvent::MouseMove,midpoint,amp->mapToGlobal(midpoint),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(amp,&gapMove);
+        for(auto* c:stacked) QVERIFY(c->parentWidget()->findChild<QLabel*>("panelReadout")->text().contains("No nearby"));
+        reset->click();
+        mode->setCurrentIndex(3);
+        capture("grid");
+        auto edit=[&](auto fn) {
+            QTimer::singleShot(0,lc,[&]{
+                auto* d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if(d) {fn(d); d->accept();}
+            });
+            manage->click();
+        };
+        edit([](QDialog* d){
+            auto* p=d->findChild<QComboBox*>("panelChoice");
+            auto* c=d->findChild<QComboBox*>("panelCurve");
+            auto* dest=d->findChild<QComboBox*>("panelDestination");
+            c->setCurrentIndex(3);
+            QCOMPARE(dest->count(),0);
+            d->findChild<QPushButton*>("splitPanel")->click();
+            QCOMPARE(p->count(),5);
+            QCOMPARE(dest->count(),1);
+            for(int i=0;i<3;i++) d->findChild<QPushButton*>("movePanelUp")->click();
+            QCOMPARE(p->currentIndex(),1);
+            auto* title=d->findChild<QLineEdit*>("panelTitle");
+            title->setText("Second window");
+            emit title->editingFinished();
+            for(int i:{0,3,4}) {
+                p->setCurrentIndex(i);
+                d->findChild<QCheckBox*>("showPanel")->click();
+            }
+        });
+        mode->setCurrentIndex(2);
+        QTRY_COMPARE(plots().size(),2);
+        reset->click();
+        capture("side");
+        QCOMPARE(lc->curveList->currentRow(),1);
+        QCOMPARE(lc->curveList->item(0)->checkState(),Qt::Checked);
+        QVERIFY(tab->normalizeEachCycle->isChecked() && tab->result()->trials.data()==trials);
+        QCOMPARE(data.integrationMetrics().started,integrations);
+        edit([](QDialog* d){
+            d->findChild<QComboBox*>("panelChoice")->setCurrentIndex(1);
+            d->findChild<QPushButton*>("removePanel")->click();
+            QCOMPARE(d->findChild<QComboBox*>("panelChoice")->count(),4);
+            d->findChild<QPushButton*>("newPanel")->click();
+            d->findChild<QPushButton*>("movePanelCurve")->click();
+            d->findChild<QPushButton*>("automaticPanels")->click();
+        });
+        QCOMPARE(lc->curveCount(),std::size_t(7));
+        mode->setCurrentIndex(1);
+        QTRY_COMPARE(plots().size(),4);
+        for(int i=0;i<7;++i) lc->curveList->item(i)->setCheckState(Qt::Unchecked);
+        reset->click();
+        for(auto* c:plots()) QVERIFY(!c->graph(0)->visible());
+        lc->clear();
+        QVERIFY(plots().isEmpty());
+        QVERIFY(tab->currentResult());
+        lc->reset();
+        QCOMPARE(lc->tabs->count(),1);
+    }
+
     void normalizeFoldedCycles()
     {
         using namespace light_curve;
