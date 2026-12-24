@@ -1344,7 +1344,14 @@ void body::integrate_time_series()
                 if(!result){dataTable.cancelIntegration();if(error)std::rethrow_exception(error);return;}
             }
         }
-        dataTable.exportIntegration(*result,dataTable.includesIsoTime(),*destination);
+        if (integrationDiagnostics->isChecked()) {
+            if (!runStagedExport(*destination, [&](const auto& path, const auto& progress) {
+                    dataTable.exportIntegration(*result, dataTable.includesIsoTime(), path, true, progress);
+                    return true;
+                })) return;
+        } else {
+            dataTable.exportIntegration(*result, dataTable.includesIsoTime(), *destination);
+        }
         closeIntegrateSection();
         if(automaticExportDestination())popupMessage("Message to you","Saved integrated flux to "+*destination);
     }catch(const std::exception& error){popupMessage("Integration error",error.what());}
@@ -1492,6 +1499,7 @@ bool body::read_chan4int()
 void body::setupIntegrationForm()
 {
     auto* w=intWidget;
+    w->setParent(this, Qt::Window);
     auto* layout=qobject_cast<QVBoxLayout*>(w->layout());
     auto* form=qobject_cast<QFormLayout*>(layout->itemAt(1)->layout());
     integrationExportMode=new QComboBox(w);
@@ -1517,6 +1525,17 @@ void body::setupIntegrationForm()
     form->insertRow(5,useViewport);
     connect(useViewport,&QPushButton::clicked,this,&body::useIntegrationViewport);
     layout->insertWidget(2,integrationExportInfo);
+    integrationDiagnostics = new QCheckBox(tr("Include spectral feature diagnostics"), w);
+    auto* warning = new QLabel(tr("(useless if multiple features integrated)"), w);
+    warning->setObjectName("integrationFeatureWarning");
+    warning->setProperty("textRole", "secondary");
+    const auto tip = tr("For an isolated spectral feature, include the signed peak, peak velocity, FWHM "
+                        "and flux-weighted centroid. Blended or multiple components can make linewidth "
+                        "and centroid ambiguous.");
+    integrationDiagnostics->setToolTip(tip);
+    warning->setToolTip(tip);
+    layout->insertWidget(3, integrationDiagnostics);
+    layout->insertWidget(4, warning);
     w->make->setText(tr("Export"));
     connect(integrationExportMode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{updateIntegrationForm();});
     connect(integrationReference,qOverload<int>(&QSpinBox::valueChanged),this,[this]{updateIntegrationForm();});
@@ -1535,8 +1554,8 @@ void body::useIntegrationViewport()
     // The copied interval stays independent of all subsequent navigation.
     const QSignalBlocker mode(integrationExportMode),lower(integrationExportLower),upper(integrationExportUpper);
     integrationExportMode->setCurrentIndex(1);
-    integrationExportLower->setText(QString::number(velocity.lower,'g',17));
-    integrationExportUpper->setText(QString::number(velocity.upper,'g',17));
+    integrationExportLower->setText(QString::number(std::min(velocity.lower, velocity.upper),'g',17));
+    integrationExportUpper->setText(QString::number(std::max(velocity.lower, velocity.upper),'g',17));
     updateIntegrationForm();
 }
 
@@ -1825,31 +1844,57 @@ void body::reload_slot()
 
 void body::export_file_for_dynamic_spectrum()
 {
-    // -- inty z przechowywanymi granicami --
-    std::vector<int> minmaxchannels{exDynspWidget->startChannelSpinBox->value(), exDynspWidget->endChannelSpinBox->value()};
-    std::vector < int > minmaxepochs = readMinMaxValuesFromEpochs(*exDynspWidget->startEpochSpinBox, *exDynspWidget->endEpochSpinBox);
+    if (loading || dataTable.empty()) return;
+    using Selection = spectral_container::IntegrationSelection;
+    try {
+        const auto selection = exDynspWidget->selection();
+        const int first = exDynspWidget->startEpochSpinBox->value();
+        const int last = exDynspWidget->endEpochSpinBox->value();
+        dataTable.validateEpochRange(first, last);
+        const auto destination = chooseExportPath(this, dataTable.getDynSpecFileName(first, last));
+        if (!destination) return;
+        if (selection.mode == Selection::Mode::LegacyChannels) {
+            dataTable.saveDynamicSpectrumToFile(first, last, selection.first, selection.last,
+                                                dataTable.includesIsoTime(), *destination);
+            closeWDSection();
+            if (automaticExportDestination())
+                popupMessage("Dynamic spectrum", "Saved channels " + std::to_string(selection.first) +
+                             " to " + std::to_string(selection.last) + " in " + *destination);
+            return;
+        }
 
-    int min, max, min_epoch, max_epoch;
-    min = minmaxchannels[0];
-    max = minmaxchannels[1];
-    min_epoch = minmaxepochs[0];
-    max_epoch = minmaxepochs[1];
-    if(min == -1 || max == -1 || min_epoch == -1 || max_epoch == -1)
-        return;
-    const auto destination = chooseExportPath(this, dataTable.getDynSpecFileName(min_epoch, max_epoch));
-    if (!destination) return;
-    if (!runDataAction(this, "Dynamic spectrum export error", [&] {
-            dataTable.saveDynamicSpectrumToFile(min_epoch, max_epoch, min, max, dataTable.includesIsoTime(), *destination);
-        }))
-        return;
-
-    // wiadomość końcowa
-    string message = "";
-    message = "Dynamic spectrum over channels " + to_string(min) + " -> " + to_string(max) + "\n" + "Saved to " + *destination;
-    if (automaticExportDestination()) popupMessage("Message to you", message);
-
-    // -- zamykamy sekcje dynspec --
-    closeWDSection();
+        spectral_container::DynamicExportSummary summary;
+        if (!runStagedExport(*destination, [&](const auto& path, const auto& progress) {
+                summary = dataTable.saveNativeDynamicSpectrum(first, last, selection,
+                                                            dataTable.includesIsoTime(), path, progress);
+                return summary.rows != 0;
+            })) return;
+        summary.destination = *destination;
+        if (summary.rows) closeWDSection();
+        auto* report = new QMessageBox(summary.rows ? QMessageBox::Information : QMessageBox::Warning,
+            tr("Dynamic spectrum export"), summary.rows ? tr("Exported %1 native samples.").arg(summary.rows)
+                : tr("No native channel centers in this interval. No file was written."), QMessageBox::Ok, this);
+        report->setObjectName("dynamicExportSummary");
+        report->setAttribute(Qt::WA_DeleteOnClose);
+        report->setTextFormat(Qt::PlainText);
+        const auto interval = selection.mode == Selection::Mode::FullNative ? tr("Full native velocity range")
+            : tr("%1 to %2 km/s").arg(selection.lower, 0, 'g', 17).arg(selection.upper, 0, 'g', 17);
+        report->setInformativeText(tr("%1\nSelected epochs: %2 · Contributing: %3\n"
+                                      "Fully covered: %4 · Partial: %5 · Empty: %6\nDestination: %7")
+            .arg(interval).arg(summary.selected).arg(summary.contributing).arg(summary.fullyCovered)
+            .arg(summary.partial.size()).arg(summary.empty.size()).arg(QString::fromStdString(summary.destination)));
+        QStringList details;
+        auto append = [&](const auto& epochs, const QString& status) {
+            for (const auto& epoch : epochs)
+                details << tr("%1 — epoch %2, MJD %3").arg(status).arg(epoch.number).arg(epoch.mjd, 0, 'g', 17);
+        };
+        append(summary.partial, tr("Partial"));
+        append(summary.empty, tr("Empty"));
+        if (!details.isEmpty()) report->setDetailedText(details.join('\n'));
+        report->open();
+    } catch (const std::exception& error) {
+        popupMessage("Dynamic spectrum export error", error.what());
+    }
 }
 
 void body::open_rms_section_slot()
@@ -1926,6 +1971,7 @@ void body::openIntegrateSection()
     }
     // zamykamy inne otwarte sekcje
     closeOtherSections();
+    integrationDiagnostics->setChecked(false);
     useIntegrationViewport();
     integrationReference->setRange(1,static_cast<int>(dataTable.size()));
     integrationReference->setValue(1);
@@ -2100,19 +2146,30 @@ void body::openWDSection()
     // zamykamy inne otwarte sekcje
     closeOtherSections();
 
-    // dla otwarteg owidma dynczmicznego - zapełniamy text edity
-    if (displayedView == dynspecWidget)
-    {
-        exDynspWidget->startChannelSpinBox->setValue(dynspecWidget->minRangeVelIndex+1);
-        exDynspWidget->endChannelSpinBox->setValue(dynspecWidget->homogeneous() ? dynspecWidget->maxRangeVelIndex+1 : dataTable.observation(dynspecWidget->minObsNumber).channels.size());
-        exDynspWidget->startEpochSpinBox->setValue(dynspecWidget->minObsNumber+1);
-        exDynspWidget->endEpochSpinBox->setValue(dynspecWidget->maxObsNumber+1);
-    }
+    auto* form = exDynspWidget;
+    const auto velocity = dynspecWidget->heatMapPlot->yAxis->range();
+    form->mode->setCurrentIndex(0);
+    form->lower->setText(QString::number(std::min(velocity.lower, velocity.upper), 'g', 17));
+    form->upper->setText(QString::number(std::max(velocity.lower, velocity.upper), 'g', 17));
 
-    // przypinamy do vboxa
-    //left_hand_list->appendWidget(exDynspWidget);
-    // ustalamy visibility
-    exDynspWidget->setVisible(true);
+    // The camera covers distinct time cells. Include all observations at
+    // both endpoints, even when several share a single rendered cell.
+    const auto time = dynspecWidget->heatMapPlot->xAxis->range();
+    const auto& coverage = dynspecWidget->nativeView().temporalCoverage();
+    const auto [begin,end] = coverage.overlapping({std::min(time.lower,time.upper), std::max(time.lower,time.upper)});
+    const auto& indices = coverage.representatives();
+    const int count = static_cast<int>(dataTable.size());
+    const int first = begin < end ? static_cast<int>(indices[begin]) + 1 : 1;
+    const int last = begin < end && end < indices.size() ? static_cast<int>(indices[end]) : count;
+    for (auto* spin : {form->startEpochSpinBox, form->endEpochSpinBox}) spin->setRange(1, count);
+    form->startEpochSpinBox->setValue(first);
+    form->endEpochSpinBox->setValue(last);
+    form->startChannelSpinBox->setValue(dynspecWidget->minRangeVelIndex + 1);
+    form->endChannelSpinBox->setValue(dynspecWidget->homogeneous() ? dynspecWidget->maxRangeVelIndex + 1
+                                                                  : dataTable.observation(first-1).channels.size());
+    form->setVisible(true);
+    if (begin == end)
+        form->explanation->setText(tr("No observation is visible. The epoch range defaults to all observations."));
 
     // ustalamy boola
     wd_section_opened = 1;
@@ -2347,14 +2404,39 @@ void body::popupMessage(std::string message_type, std::string message_text)
 }
 
 
-bool body::runLoading(
-    const std::function<void(const spectral_container::ProgressCallback&,
-                             const spectral_container::CancelCallback&)>& loader,
-    const std::atomic<bool>& warnFull, bool* retryLazy)
+bool body::runStagedExport(const std::string& destination,
+    const std::function<bool(const std::string&, const spectral_container::ProgressCallback&)>& write)
 {
+    const QScopedValueRollback guard(loading, true);
+    const QFileInfo target(QString::fromStdString(destination));
+    if (target.isSymLink() || (target.exists() && (!target.isFile() || !target.isWritable())))
+        throw std::runtime_error("Choose a writable regular file: " + destination);
+    // Keep an existing destination intact on cancellation, empty coverage or
+    // a failed flush. Rename only after the worker has closed the stream.
+    QTemporaryDir staging(target.absolutePath() + "/.rt4svpp-XXXXXX");
+    if (!staging.isValid()) throw std::runtime_error("Cannot stage export for " + destination);
+    const auto path = staging.filePath("export").toStdString();
+    bool written = false;
+    if (!runWithProgress([&](const auto& progress, const auto&) {
+            written = write(path, progress);
+        })) return false;
+    if (written) {
+        std::error_code error;
+        std::filesystem::rename(std::filesystem::u8path(path), std::filesystem::u8path(destination), error);
+        if (error) throw std::runtime_error("Cannot save " + destination + ": " + error.message());
+    }
+    return true;
+}
+
+bool body::runWithProgress(
+    const std::function<void(const spectral_container::ProgressCallback&,
+                             const spectral_container::CancelCallback&)>& operation,
+    const std::atomic<bool>* warnFull, bool* retryLazy)
+{
+    const bool exporting = !warnFull;
     // The main window remains alive throughout the nested GUI event loop.
-    // An application-modal dialog prevents conflicting user mutations. Only
-    // the worker accesses its staged dataset and Session while it is running.
+    // An application-modal dialog prevents conflicting user mutations. Exports
+    // borrow read-only data, loads operate on a separate staged dataset.
     std::atomic<bool> cancelled{false};
     std::atomic<std::size_t> current{0}, total{0};
     std::exception_ptr failure;
@@ -2367,15 +2449,15 @@ bool body::runLoading(
         void closeEvent(QCloseEvent* event) override { reject(); event->ignore(); }
     };
     LoadingDialog dialog(this);
-    dialog.setObjectName("observationLoading");
-    dialog.setWindowTitle(tr("Loading spectra"));
+    dialog.setObjectName(exporting ? "scientificExport" : "observationLoading");
+    dialog.setWindowTitle(exporting ? tr("Exporting spectra") : tr("Loading spectra"));
     dialog.setWindowModality(Qt::ApplicationModal);
     auto* layout = new QVBoxLayout(&dialog);
-    auto* label = new QLabel(tr("Preparing observation paths…"), &dialog);
+    auto* label = new QLabel(exporting ? tr("Preparing export…") : tr("Preparing observation paths…"), &dialog);
     auto* bar = new QProgressBar(&dialog);
     bar->setRange(0, 0);
     auto* button = new QPushButton(tr("Cancel"), &dialog);
-    button->setObjectName("cancelObservationLoading");
+    button->setObjectName(exporting ? "cancelScientificExport" : "cancelObservationLoading");
     auto* storageWarning = new QLabel(tr("The estimated Exact Full load exceeds the available memory budget. You can cancel and choose Memory efficient storage."), &dialog);
     storageWarning->setWordWrap(true);
     storageWarning->setObjectName("storageLoadWarning");
@@ -2392,13 +2474,13 @@ bool body::runLoading(
     };
     connect(button, &QPushButton::clicked, &dialog, [&] { dialog.reject(); });
 
-    // A cancellation request is checked between decoded files. No GUI object
+    // Progress callbacks check cancellation between files or export chunks. No GUI object
     // is touched from the worker, including from the progress callback.
     std::unique_ptr<QThread> worker(QThread::create([&] {
         try {
-            loader([&](std::size_t count, std::size_t maximum) {
+            operation([&](std::size_t count, std::size_t maximum) {
                 if (cancelled.load())
-                    throw std::runtime_error("Observation loading cancelled");
+                    throw std::runtime_error("Operation cancelled");
                 current.store(count);
                 total.store(maximum);
             }, [&] { return cancelled.load(); });
@@ -2439,13 +2521,14 @@ bool body::runLoading(
     QTimer progressTimer;
     connect(&progressTimer, &QTimer::timeout, &dialog, [&] {
         if (cancelled.load()) return;
-        storageWarning->setVisible(warnFull.load());
+        storageWarning->setVisible(warnFull && warnFull->load());
         const auto maximum = total.load();
         const auto count = current.load();
         if (!maximum) return;
         bar->setRange(0, static_cast<int>(maximum));
         bar->setValue(static_cast<int>(count));
-        label->setText(count >= maximum ? tr("Preparing dataset and saved operations…") :
+        if (exporting) label->setText(tr("Exporting spectra…"));
+        else label->setText(count >= maximum ? tr("Preparing dataset and saved operations…") :
             tr("Decoding observations: %1 / %2").arg(count).arg(maximum));
     });
     progressTimer.start(25);
@@ -2462,6 +2545,7 @@ bool body::runLoading(
     if (quitRequested)
         QTimer::singleShot(0, qApp, &QCoreApplication::quit);
     if (cancelled.load()) return false;
+    if (failure && exporting) std::rethrow_exception(failure);
     if (failure) {
         QString message = tr("Unknown observation loading error");
         bool canRetryLazy = false;
@@ -2516,11 +2600,11 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
         progress(staged.resolvedInputs().size(), staged.resolvedInputs().size());
     };
     bool retryLazy = false;
-    if (!runLoading(load, warnFull, &retryLazy)) {
+    if (!runWithProgress(load, &warnFull, &retryLazy)) {
         if (!retryLazy) return;
         warnFull.store(false);
         session.options.storageMode = StoragePreference::ExactLazy;
-        if (!runLoading(load, warnFull)) return;
+        if (!runWithProgress(load, &warnFull)) return;
     }
     // A command-line override or a one-time retry applies to this load.
     session.options.storageMode.reset();

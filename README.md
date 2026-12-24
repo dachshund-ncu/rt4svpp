@@ -187,6 +187,68 @@ uses the complete loaded dataset.
 
 Open **Help → Shortcuts** for keyboard shortcuts or **Help → About** for the application version.
 
+### Spectral feature diagnostics
+
+**Advanced → Integrate** takes the current Dynamic Spectrum velocity bounds
+when you open it. It always includes all loaded epochs. Choose **Use current
+viewport** to refresh the bounds, or use the full native range or reference
+channels. The latter take their physical endpoints from the chosen epoch.
+**Include spectral feature diagnostics** starts unchecked. The adjacent
+warning **(useless if multiple features integrated)** applies especially to
+blends, whose linewidth and centroid can describe different components.
+
+For an isolated feature, enabling the checkbox appends four values each for
+I, V, LHC and RHC, after any unit and velocity metadata. Existing integrated
+fluxes and uncertainties are unchanged. Each polarization uses its own samples.
+
+* **Peak flux** is the largest finite signed sample, in its declared amplitude
+  unit (such as K or Jy). **Peak velocity** is that channel center. Equal
+  maxima select the lowest physical velocity. No smoothing, fitting, baseline
+  correction, significance cut or unit conversion is applied.
+* **FWHM** uses the nearest half-peak crossing on each side of a positive
+  maximum. A crossing between centers uses linear interpolation. An exact
+  half-height plateau uses its edge nearest the peak. A missing sample ends
+  the search on that side. A nonpositive peak or missing crossing gives
+  `NaN`, including for a feature cut off above half height.
+* **Centroid** divides the trapezoidal integral of velocity times signed
+  flux by the existing signed integral, using absolute adjacent velocity
+  differences. It may fall outside the interval. A missing input, zero
+  denominator or nonfinite result gives `NaN`. Signed Stokes V can cancel.
+
+Velocities and widths are in km/s. The four diagnostics have no associated
+error estimates. A single finite channel has a peak and peak velocity, zero
+integral and uncertainty, and undefined width and centroid. With no centers,
+all diagnostics, the integral and its uncertainty are undefined. A truncated
+profile can still have a peak and centroid over the available samples.
+
+### Native dynamic spectrum tables
+
+**Advanced → Export dynamic spectrum** starts with editable velocity bounds
+and the visible epoch range. To compare with Integrate, include all epochs
+and use the same physical bounds. Both tools select native channel **centers**
+in the inclusive interval independently per observation, even for irregular,
+descending or differently sized grids.
+
+* **Velocity bounds (km/s)** writes only centers inside the requested limits.
+  Coverage is partial when at least one center is selected and a limit lies
+  outside that observation's center extent. Empty epochs contribute no rows.
+* **Full native velocity range** writes every channel in each selected epoch.
+* **Legacy channels (matching grids)** requires identical velocity grids
+  across the selected epochs. It retains relative epoch numbering and
+  seven-decimal formatting.
+
+The two physical modes stream one row per actual sample in native order.
+The first field (`nr`) is the original one-based dataset epoch, followed by
+optional ISO time, MJD, decimal year, original channel, V_LSR (km/s), and
+each polarization with its RMS. Mixed declarations retain unit fields and a
+warning. Values use up to 17 significant digits in both fixed-width TXT and
+comma or semicolon CSV. Display normalization, resampling and padding never
+alter the exported samples. The completion dialog gives row and coverage
+counts and the destination. Expand **Show Details** for partial and empty
+epoch numbers and MJDs. An entirely empty interval leaves the destination
+untouched. See the [verification report](docs/rt4-010-043-native-export-diagnostics.md)
+for schemas, examples and reconstruction tests.
+
 ### Command-line mode
 
 General syntax:

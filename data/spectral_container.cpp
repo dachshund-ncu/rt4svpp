@@ -1,6 +1,7 @@
 #include "spectral_container.h"
 #include "observation_flags.h"
 #include "observation_io.h"
+#include "velocity_grid.h"
 
 #include <algorithm>
 #include <cmath>
@@ -542,6 +543,28 @@ AmplitudeUnitSummary spectral_container::unitDiagnostic(int first, int last, Pol
 std::string spectral_container::intensityUnit() const { return unitDiagnostic().label(); }
 bool spectral_container::mixedUnits() const { return unitDiagnostic().mixed(); }
 std::string spectral_container::polarizationUnit(Polarization pol) const { return unitDiagnostic(pol).display(); }
+
+std::pair<int,int> spectral_container::IntegrationSelection::channelsFor(const Observation& epoch) const
+{
+    switch (mode) {
+    case Mode::LegacyChannels: return {first, last};
+    case Mode::FullNative: return {1, static_cast<int>(epoch.velocityKmPerSecond.size())};
+    case Mode::VelocityInterval: return VelocityGrid(epoch.velocityKmPerSecond).centers(lower, upper);
+    }
+    throw std::invalid_argument("Invalid native spectral selection.");
+}
+
+spectral_container::IntegrationSelection::Coverage
+spectral_container::IntegrationSelection::coverage(const Observation& epoch, int firstChannel) const
+{
+    if (!firstChannel) return Coverage::Unavailable;
+    if (mode == Mode::FullNative) return Coverage::FullNative;
+    const auto& axis = epoch.velocityKmPerSecond;
+    if (mode == Mode::VelocityInterval &&
+        (lower < std::min(axis.front(), axis.back()) || upper > std::max(axis.front(), axis.back())))
+        return Coverage::Partial;
+    return Coverage::Covered;
+}
 
 void spectral_container::validateChannelRange(int first, int last) const
 {

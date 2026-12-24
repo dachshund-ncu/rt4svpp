@@ -59,6 +59,10 @@ public:
         static IntegrationSelection channels(int first,int last) { return {Mode::LegacyChannels,first,last,0,0}; }
         static IntegrationSelection full() { return {}; }
         static IntegrationSelection velocity(double lower,double upper) { return {Mode::VelocityInterval,0,0,lower,upper}; }
+        // On a validated observation, preserve native order and use {0,0} for no centers.
+        std::pair<int,int> channelsFor(const Observation&) const;
+        enum class Coverage { FullNative, Covered, Partial, Unavailable };
+        Coverage coverage(const Observation&, int firstChannel) const;
         bool operator==(const IntegrationSelection& b) const {
             return mode==b.mode&&(mode==Mode::FullNative ||
                 (mode==Mode::LegacyChannels ? first==b.first&&last==b.last : lower==b.lower&&upper==b.upper));
@@ -90,7 +94,8 @@ public:
     void cancelIntegration() const;
     bool integrationPending(IntegrationSelection selection) const;
     bool integrationPending(int first,int last) const { return integrationPending(IntegrationSelection::channels(first,last)); }
-    void exportIntegration(const IntegrationResult&,bool includeIsoTime,const std::string& path={}) const;
+    void exportIntegration(const IntegrationResult&, bool includeIsoTime, const std::string& path = {},
+                           bool diagnostics = false, const ProgressCallback& progress = {}) const;
 
     // In-memory ingestion for already decoded observations, including non-file sources.
     explicit spectral_container(std::vector<Observation> observations,
@@ -207,6 +212,18 @@ public:
     std::string getAverOverTimeFileName(int first, int last) const;
     void saveDynamicSpectrumToFile(int firstEpoch, int lastEpoch, int firstChannel, int lastChannel,
                                    bool includeIsoTime, const std::string& path = {}) const;
+    struct DynamicExportSummary {
+        struct Epoch { int number; double mjd; };
+        std::size_t selected = 0, contributing = 0, fullyCovered = 0;
+        std::uint64_t rows = 0;
+        std::vector<Epoch> partial, empty;
+        IntegrationSelection selection;
+        std::string destination;
+    };
+    // Empty coverage returns a zero-row summary without opening the destination.
+    DynamicExportSummary saveNativeDynamicSpectrum(int firstEpoch, int lastEpoch,
+        IntegrationSelection selection, bool includeIsoTime, const std::string& path = {},
+        const ProgressCallback& progress = {}) const;
     std::string getDynSpecFileName(int first, int last) const;
     void spectralIndex4Pol(int first, int last, double relativeError = 0.0) const;
     enum class VariabilityProduct { VI, FI, ReducedChiSquared };
@@ -259,8 +276,11 @@ private:
         return legacy;
     }
 
+    void writeDynamicSpectrum(int firstEpoch, int lastEpoch, IntegrationSelection selection,
+                              bool includeIsoTime, const std::string& path, const ProgressCallback& progress) const;
     void saveIntegrationToFile(IntegrationSelection selection, const PolarizationSeries& results,
-                               const PolarizationSeries& errors, bool includeIsoTime, const std::string& path) const;
+                               const PolarizationSeries& errors, bool includeIsoTime, const std::string& path,
+                               bool diagnostics, const ProgressCallback& progress) const;
     void saveAverOverTime(int first, int last, const PolarizationSeries& results,
                           const std::array<double, polarizationCount>& errors, const std::string& path) const;
     void saveVariabilitySpectrum(const std::string& path, const char* label, int first, int last,

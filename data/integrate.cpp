@@ -1,6 +1,5 @@
 #include "spectral_container.h"
 #include "export_table.h"
-#include "velocity_grid.h"
 #include <limits>
 #include <sstream>
 #include <cmath>
@@ -15,15 +14,42 @@ namespace {
 using Clock=std::chrono::steady_clock;
 double ms(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
 std::uint64_t revisionId(){static std::atomic<std::uint64_t> next{1};return next.fetch_add(1,std::memory_order_relaxed);}
-using Selection=spectral_container::IntegrationSelection;
-std::pair<int,int> integrationChannels(const Observation& epoch,Selection s){
-    switch(s.mode){
-    case Selection::Mode::LegacyChannels:return {s.first,s.last};
-    case Selection::Mode::FullNative:return {1,static_cast<int>(epoch.velocityKmPerSecond.size())};
-    case Selection::Mode::VelocityInterval:return VelocityGrid(epoch.velocityKmPerSecond).centers(s.lower,s.upper);
+const char* coverageLabel(spectral_container::IntegrationSelection::Coverage coverage)
+{
+    using Coverage = spectral_container::IntegrationSelection::Coverage;
+    switch (coverage) {
+    case Coverage::FullNative: return "full_native";
+    case Coverage::Covered: return "covered";
+    case Coverage::Partial: return "partial";
+    case Coverage::Unavailable: return "unavailable";
     }
-    throw std::invalid_argument("Invalid integration mode");
+    throw std::invalid_argument("Invalid spectral coverage.");
 }
+
+void featureHeadings(ExportTable& table, std::ostream& out, const std::string& unit, bool mixed)
+{
+    const std::string amplitude = mixed ? "row unit without km/s" : unit.empty() ? "undeclared" : unit;
+    if (!table.isCsv()) {
+        out << "# Isolated features only. Peak is the signed native maximum (lowest velocity on ties).\n"
+            << "# FWHM uses nearest linearly interpolated half-maximum crossings. Centroid is trapezoidal M1/M0.\n"
+            << "# Peak unit: " << amplitude << ". Velocities and widths in km/s. Undefined values are NaN.\n"
+            << "# Appended diagnostics:";
+    }
+    for (const std::string pol : {"I", "V", "LHC", "RHC"}) {
+        const auto prefix = pol + "_";
+        if (table.isCsv()) {
+            table.text(prefix + "peak_flux (" + amplitude + ")");
+            table.text(prefix + "peak_velocity_km_s");
+            table.text(prefix + "fwhm_km_s");
+            table.text(prefix + "centroid_km_s");
+        } else {
+            for (const auto* field : {"peak_flux", "peak_velocity_km_s", "fwhm_km_s", "centroid_km_s"})
+                out << ' ' << prefix << field;
+        }
+    }
+    if (!table.isCsv()) out << '\n';
+}
+
 struct IntegrationCancelled:std::exception {const char* what()const noexcept override{return "Integration cancelled";}};
 void checkCancel(const std::atomic<bool>& stop){if(stop.load(std::memory_order_relaxed))throw IntegrationCancelled{};}
 template<class Function> void parallelEpochs(std::size_t count,std::size_t workers,const std::atomic<bool>& stop,Function fn){
@@ -156,7 +182,7 @@ void spectral_container::requestIntegration(IntegrationSelection selection)const
                 const auto work=partial?fluxDirty.size():n;
                 parallelEpochs(work,partial?1:workers,s.stop,[&](auto lo,auto hi,auto checkpoint){
                     for(auto j=lo;j<hi;++j){checkpoint();const auto i=partial?fluxDirty[j]:j;const auto& epoch=observation(i);
-                        const auto [first,last]=integrationChannels(epoch,result.selection);
+                        const auto [first,last]=result.selection.channelsFor(epoch);
                         for(std::size_t pol=0;pol<polarizationCount;++pol)
                             (*values)[pol][i]=first?spectral_analysis::integrate(epoch.velocityKmPerSecond,epoch.flux[pol],first,last):NAN;}
                 });
@@ -173,7 +199,7 @@ void spectral_container::requestIntegration(IntegrationSelection selection)const
                     std::unordered_map<const std::vector<double>*,double> factors;
                     for(auto j=lo;j<hi;++j){checkpoint();const auto i=partial?noiseDirty[j]:j;const auto& epoch=observation(i);const auto* axis=&epoch.velocityKmPerSecond.values();
                         auto it=factors.find(axis);if(it==factors.end()){
-                            const auto [first,last]=integrationChannels(epoch,result.selection);
+                            const auto [first,last]=result.selection.channelsFor(epoch);
                             it=factors.emplace(axis,first?spectral_analysis::integrationNoise(*axis,1.,first,last):NAN).first;
                         }
                         for(std::size_t pol=0;pol<polarizationCount;++pol)(*errors)[pol][i]=epoch.rms[pol]*it->second;}
@@ -203,20 +229,22 @@ void spectral_container::integrate4Pols(int min_channel,int max_channel,bool iso
     const auto result=integrationResult(min_channel,max_channel);
     exportIntegration(*result,isotimeInclude,path);
 }
-void spectral_container::exportIntegration(const IntegrationResult& result,bool iso,const std::string& path)const{
+void spectral_container::exportIntegration(const IntegrationResult& result,bool iso,const std::string& path,bool diagnostics,
+                                           const ProgressCallback& progress)const{
     if(result.revision!=dataRevision()||!result.flux||!result.errors)
         throw std::invalid_argument("Integrated result no longer matches the dataset.");
     validateIntegrationSelection(result.selection);
     for(std::size_t p=0;p<polarizationCount;++p)if((*result.flux)[p].size()!=size()||(*result.errors)[p].size()!=size())
         throw std::invalid_argument("Integrated result length no longer matches the dataset.");
-    saveIntegrationToFile(result.selection,*result.flux,*result.errors,iso,path);
+    saveIntegrationToFile(result.selection,*result.flux,*result.errors,iso,path,diagnostics,progress);
 }
 spectral_container::PolarizationSeries spectral_container::getIntegrate(int min_channel,int max_channel)const{
     return *integrationResult(min_channel,max_channel)->flux;
 }
 
 void spectral_container::saveIntegrationToFile(IntegrationSelection selection, const PolarizationSeries& integrationResults,
-                                               const PolarizationSeries& integrationErrors, bool isotimeInclude, const std::string& path) const
+                                               const PolarizationSeries& integrationErrors, bool isotimeInclude, const std::string& path,
+                                               bool diagnostics, const ProgressCallback& progress) const
 {
     // otwieramy plik do zapistwania
     ExportFile integ(path.empty() ? getIntegrationFileName(selection) : path);
@@ -229,7 +257,10 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
     const bool mixed = mixedUnits();
     table.intensityComment(unit.empty() ? std::string{} : unit + " km/s");
     table.unitWarning(unitDiagnostic());
-    if (mixed && !table.isCsv()) table.unitColumns(true);
+    if (mixed && !table.isCsv()) {
+        if (diagnostics) integ << "# After flux and errors: I_unit V_unit LHC_unit RHC_unit (integrated amplitudes)\n";
+        else table.unitColumns(true);
+    }
     if (table.isCsv()) {
         if (isotimeInclude)
             table.text("time_in_isoformat");
@@ -237,6 +268,7 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
         table.fluxColumns(mixed || unit.empty() ? std::string{} : unit + " km/s");
         if (mixed) table.unitColumns(true);
         if(includesVelocityInfo())table.columns({"integration_mode","requested_lower_km_s","requested_upper_km_s","actual_lower_km_s","actual_upper_km_s","native_channel_count","coverage"});
+        if (diagnostics) featureHeadings(table, integ, unit, mixed);
         table.endRow();
     } else {
         integ << "# ----------------------------------------------" << std::endl;
@@ -247,6 +279,7 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
             integ << "# integrated over full native channel-center extent of each observation\n";
         else integ << "# requested velocity interval (km/s): " << std::setprecision(17) << selection.lower << " to " << selection.upper << '\n';
         if(includesVelocityInfo()) integ << "# Appended fields: integration_mode requested_lower_km_s requested_upper_km_s actual_lower_km_s actual_upper_km_s native_channel_count coverage\n";
+        if (diagnostics) featureHeadings(table, integ, unit, mixed);
         integ << "# columns:" << std::endl;
         integ << "# " << std::left;
         if(isotimeInclude)
@@ -263,6 +296,7 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
     integ << std::right << std::fixed << std::setprecision(7);
     for (std::size_t i = 0; i < integrationResults[0].size(); ++i)
     {
+        if (progress) progress(i, size());
         if (isotimeInclude)
             table.text(observation(i).isoTime);
         table.number(observation(i).mjd, columnw + 1);
@@ -273,23 +307,35 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
             table.number(integrationErrors[pol][i], columnw - 1);
         }
         if (mixed) table.rowUnits(observation(i).displayUnits(), true);
-        if(includesVelocityInfo()){
-            const auto& epoch=observation(i);
-            const auto& axis=epoch.velocityKmPerSecond;
-            const auto [first,last]=integrationChannels(epoch,selection);
-            const double nativeLow=std::min(axis.front(),axis.back()),nativeHigh=std::max(axis.front(),axis.back());
-            const double actualLow=first?std::min(axis[first-1],axis[last-1]):NAN;
-            const double actualHigh=first?std::max(axis[first-1],axis[last-1]):NAN;
-            const bool explicitRange=selection.mode==IntegrationSelection::Mode::VelocityInterval;
-            const bool full=selection.mode==IntegrationSelection::Mode::FullNative;
-            const double requestedLow=explicitRange?selection.lower:actualLow,requestedHigh=explicitRange?selection.upper:actualHigh;
-            table.text(full?"full_native":explicitRange?"velocity_interval":"legacy_channels");
-            // Keep existing science precision; coordinates are exact round-trip.
+        if (includesVelocityInfo() || diagnostics) {
+            const auto& epoch = observation(i);
+            const auto& axis = epoch.velocityKmPerSecond;
+            const auto [first,last] = selection.channelsFor(epoch);
             integ << std::defaultfloat << std::setprecision(17);
-            for(double v:{requestedLow,requestedHigh,actualLow,actualHigh})table.number(v,24);
+            if (includesVelocityInfo()) {
+                const double actualLow = first ? std::min(axis[first-1],axis[last-1]) : NAN;
+                const double actualHigh = first ? std::max(axis[first-1],axis[last-1]) : NAN;
+                const bool explicitRange = selection.mode == IntegrationSelection::Mode::VelocityInterval;
+                const bool full = selection.mode == IntegrationSelection::Mode::FullNative;
+                table.text(full ? "full_native" : explicitRange ? "velocity_interval" : "legacy_channels");
+                table.number(explicitRange ? selection.lower : actualLow, 24);
+                table.number(explicitRange ? selection.upper : actualHigh, 24);
+                table.number(actualLow, 24);
+                table.number(actualHigh, 24);
+                table.number(first ? last-first+1 : 0, 10);
+                table.text(coverageLabel(selection.coverage(epoch, first)));
+            }
+            if (diagnostics) {
+                for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+                    const auto feature = spectral_analysis::featureDiagnostics(
+                        axis, epoch.flux[pol], first, last, integrationResults[pol][i]);
+                    for (double value : {feature.peakFlux, feature.peakVelocity, feature.fwhm, feature.centroid}) {
+                        if (std::isfinite(value)) table.number(value, 24);
+                        else table.text("NaN", 24);
+                    }
+                }
+            }
             integ << std::fixed << std::setprecision(7);
-            table.number(first?last-first+1:0,10);
-            table.text(!first?"unavailable":full?"full_native":explicitRange&&(requestedLow<nativeLow||requestedHigh>nativeHigh)?"partial":"covered");
         }
         table.endRow();
     }

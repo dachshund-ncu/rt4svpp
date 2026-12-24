@@ -8,6 +8,9 @@
 #include <QVBoxLayout>
 #include <QSpinBox>
 #include <QLabel>
+#include <QComboBox>
+#include <QLineEdit>
+#include <data/spectral_container.h>
 #include <UI/custom_ui_elements.h>
 
 class export_dynamic_spectrum_widget : public customPopupWidget
@@ -21,6 +24,12 @@ public:
     // Buttons
     QPushButton* make = new QPushButton(this);
     QPushButton* cancel = new QPushButton(this);
+
+    QComboBox* mode = new QComboBox(this);
+    QLineEdit* lower = new QLineEdit(this);
+    QLineEdit* upper = new QLineEdit(this);
+    QLabel* explanation = new QLabel(this);
+    spectral_container::IntegrationSelection selection() const;
 
     // Channel and epoch selectors
     QSpinBox* startChannelSpinBox= new QSpinBox(this);

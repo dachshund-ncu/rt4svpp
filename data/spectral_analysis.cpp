@@ -342,6 +342,60 @@ double integrate(const std::vector<double>& axis, const SampleRow& flux, int fir
     });
 }
 
+FeatureDiagnostics featureDiagnostics(const std::vector<double>& axis, const SampleRow& flux,
+                                      int first, int last, double integral)
+{
+    if (axis.size() != flux.size())
+        throw std::invalid_argument("Spectrum and velocity axis have different channel counts.");
+    if (!first && !last) return {};
+    validateChannels(first, last, axis.size());
+    const int begin = first - 1;
+    return flux.visit([&](const auto& row) {
+        FeatureDiagnostics result;
+        int peak = -1;
+        double moment = 0.;
+        double previous = 0.;
+        for (int i = begin; i < last; ++i) {
+            const double value = row[i];
+            if (std::isfinite(value) && (peak < 0 || value > result.peakFlux ||
+                    (value == result.peakFlux && axis[i] < result.peakVelocity))) {
+                peak = i;
+                result.peakFlux = value;
+                result.peakVelocity = axis[i];
+            }
+            const double current = axis[i] * value;
+            if (i > begin)
+                moment += std::abs(axis[i] - axis[i-1]) * (previous + current) / 2.;
+            previous = current;
+        }
+        if (first < last && integral != 0. && std::isfinite(integral)) {
+            const double centroid = moment / integral;
+            if (std::isfinite(centroid)) result.centroid = centroid;
+        }
+        if (peak < 0 || result.peakFlux <= 0.) return result;
+
+        // Walk outwards in native order. The first point on a half-height
+        // plateau is the crossing. A gap ends the search on that side.
+        const double half = result.peakFlux / 2.;
+        auto crossing = [&](int step) -> double {
+            for (int i = peak + step; i >= begin && i < last; i += step) {
+                const double value = row[i];
+                if (!std::isfinite(value)) break;
+                if (value == half) return axis[i];
+                if (value < half) {
+                    const int inner = i - step;
+                    const double above = row[inner];
+                    return axis[inner] + (half - above) / (value - above) * (axis[i] - axis[inner]);
+                }
+            }
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+        const double width = std::abs(crossing(1) - crossing(-1));
+        if (std::isfinite(width)) result.fwhm = width;
+        return result;
+    });
+}
+
 double integrationNoise(const std::vector<double>& axis, double rms, int first, int last)
 {
     validateChannels(first, last, axis.size());

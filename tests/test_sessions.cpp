@@ -1404,6 +1404,133 @@ private slots:
         QVERIFY(view->heatMapPlot->resources().counters().peakOwnedBytes<=view->heatMapPlot->resources().budgets().overall);
     }
 
+    void nativeExportForms()
+    {
+        QTemporaryDir output;
+        QVERIFY(output.isValid());
+        const auto nativeDialogs = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto restore = qScopeGuard([&]{ QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogs); });
+        body window;
+        window.resize(1400,900);
+        window.show();
+        auto* map = window.dynspecWidget;
+        auto& data = *map->dataTable;
+        data = spectral_container(gpu_test::synthetic(31,128,true,12345,2,true).observations(),
+                                  std::filesystem::u8path(output.path().toStdString()));
+        data.setExportFormat(spectral_container::ExportFormat::Csv, ';');
+        window.display_dynamic_spectrum();
+        auto* plot = map->heatMapPlot;
+        const double low = -12.345678901234567, high = 8.765432109876543;
+        plot->yAxis->setRange(high, low);
+        plot->xAxis->setRange(data.observation(2).mjd, data.observation(5).mjd);
+        plot->replot();
+        auto saveAs = [&](QString name) {
+            QTimer::singleShot(0, &window, [&,name] {
+                auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                dialog->setDirectory(output.path());
+                dialog->selectFile(name);
+                QMetaObject::invokeMethod(dialog, "accept");
+            });
+        };
+        window.openIntegrateSection();
+        auto capture = [&](QWidget* widget, const QString& name) {
+            const auto directory = qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+            if (directory.isEmpty()) return;
+            QVERIFY(QDir().mkpath(directory));
+            for (bool dark : {false,true}) {
+                window.set_dark_mode(dark);
+                QCoreApplication::processEvents();
+                QVERIFY(widget->grab().save(QDir(directory).filePath(name+(dark ? "-dark.png" : "-light.png"))));
+            }
+        };
+        capture(window.intWidget,"diagnostic-export");
+        auto* diagnostics = window.integrationDiagnostics;
+        QCOMPARE(diagnostics->text(), "Include spectral feature diagnostics");
+        QVERIFY(!diagnostics->isChecked() && diagnostics->isVisible());
+        auto* warning = window.intWidget->findChild<QLabel*>("integrationFeatureWarning");
+        QVERIFY(warning && warning->isVisible());
+        QCOMPARE(warning->text(), "(useless if multiple features integrated)");
+        QVERIFY(diagnostics->toolTip().contains("isolated"));
+        for (auto* form : {window.averOverVelocityWidget,window.averOverTimeWidget,
+                           window.normalizationSelector,window.lcsExtractorWidget}) {
+            QVERIFY(!form->findChild<QLabel*>("integrationFeatureWarning"));
+            for (auto* box : form->findChildren<QCheckBox*>()) QVERIFY(box->text()!=diagnostics->text());
+        }
+        diagnostics->setChecked(true);
+        saveAs("diagnostics.csv");
+        window.intWidget->make->click();
+        const auto exported = contents(output.filePath("diagnostics.csv"));
+        QVERIFY(exported.startsWith("MJD;year;") && exported.contains(";RHC_centroid_km_s"));
+        window.openIntegrateSection();
+        QVERIFY(!diagnostics->isChecked());
+        window.openWDSection();
+        auto* form = window.exDynspWidget;
+        capture(form,"native-export");
+        QCOMPARE(form->mode->currentIndex(),0);
+        QVERIFY(form->lower->isVisible() && form->upper->isVisible());
+        QVERIFY(form->lower->text().toDouble()==low && form->upper->text().toDouble()==high);
+        QCOMPARE(form->startEpochSpinBox->value(),3);
+        QCOMPARE(form->endEpochSpinBox->value(),6); // both duplicates in the last visible cell
+        QCOMPARE(form->endEpochSpinBox->maximum(),31);
+        form->mode->setCurrentIndex(1);
+        QVERIFY(!form->lower->isVisible() && !form->startChannelSpinBox->isVisible());
+        form->mode->setCurrentIndex(2);
+        QVERIFY(form->startChannelSpinBox->isVisible() && form->endChannelSpinBox->isVisible());
+        form->mode->setCurrentIndex(0);
+        for (const auto* invalid : {"nan","1e999","10",""}) {
+            form->lower->setText(invalid);
+            QVERIFY(!form->make->isEnabled() && form->explanation->text().contains("ordered"));
+        }
+        form->lower->setText("-100");
+        form->upper->setText("100");
+        form->startEpochSpinBox->setValue(8);
+        QVERIFY(!form->make->isEnabled());
+        form->startEpochSpinBox->setValue(1);
+        form->endEpochSpinBox->setValue(31);
+        QVERIFY(form->make->isEnabled());
+        saveAs("native.csv");
+        form->make->click();
+        auto* summary = window.findChild<QMessageBox*>("dynamicExportSummary");
+        QVERIFY(summary && summary->isVisible() && summary->informativeText().contains("native.csv"));
+        QVERIFY(summary->detailedText().contains("Partial — epoch 1, MJD"));
+        QVERIFY(summary->detailedText().contains("Empty — epoch 31, MJD"));
+        QVERIFY(contents(output.filePath("native.csv")).startsWith("nr;MJD;year;channel;"));
+        summary->accept();
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        window.openWDSection();
+        QCOMPARE(form->startEpochSpinBox->value(),3);
+        form->mode->setCurrentIndex(1);
+        const auto path = QString::fromStdString(data.getDynSpecFileName(3,6));
+        QVERIFY(put(path,"previous"));
+        QTimer::singleShot(0,&window,[&]{
+            if (auto* cancel=window.findChild<QPushButton*>("cancelScientificExport")) cancel->click();
+        });
+        form->make->click();
+        QCOMPARE(contents(path),QByteArray("previous"));
+        QVERIFY(form->isVisible());
+        form->mode->setCurrentIndex(0);
+        form->lower->setText("500");
+        form->upper->setText("501");
+        form->make->click();
+        summary = window.findChild<QMessageBox*>("dynamicExportSummary");
+        QVERIFY(summary && summary->text().contains("No file was written"));
+        QCOMPARE(contents(path),QByteArray("previous"));
+        summary->accept();
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        form->mode->setCurrentIndex(1);
+        form->make->click();
+        QCOMPARE(window.findChildren<QMessageBox*>("dynamicExportSummary").size(),1);
+        QVERIFY(contents(path).startsWith("nr;MJD;year;channel;"));
+        window.findChild<QMessageBox*>("dynamicExportSummary")->accept();
+        window.openWDSection();
+        window.filesM->findChild<QAction*>("closeCurrentSession")->trigger();
+        QVERIFY(!form->isVisible() && data.empty());
+    }
+
     void integrationExportViewportDefaults()
     {
         using Selection=spectral_container::IntegrationSelection;
@@ -1558,6 +1685,9 @@ private slots:
         QCOMPARE(data.integrationMetrics().noiseEpochs-before.noiseEpochs,std::uint64_t(1));
         QVERIFY(edit->flux!=noise->flux);
         QVERIFY_EXCEPTION_THROWN(data.exportIntegration(*shared,false,out.filePath("stale.csv").toStdString()),std::invalid_argument);
+        QVERIFY_EXCEPTION_THROWN(data.exportIntegration(*noise,false,out.filePath("stale.csv").toStdString(),true),
+                                 std::invalid_argument);
+        QVERIFY(!QFileInfo::exists(out.filePath("stale.csv")));
         const auto exact=Selection::velocity(range.lower,std::nextafter(range.upper,INFINITY));
         QVERIFY(!data.cachedIntegration(exact));
         data.requestIntegration(exact);data.cancelIntegration();

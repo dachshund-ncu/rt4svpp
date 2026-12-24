@@ -80,6 +80,7 @@ public:
     Rms_sec_widget * rms_sec_w = new Rms_sec_widget(&dataTable,&plotResources,&dynspecWidget->nativeView(),
         [this]{return dynspecWidget->heatMapPlot->yAxis->range();});
     QComboBox* integrationExportMode = nullptr;
+    QCheckBox* integrationDiagnostics = nullptr;
     QSpinBox* integrationReference = nullptr;
     QLineEdit *integrationExportLower=nullptr,*integrationExportUpper=nullptr;
     QLabel *integrationReferenceLabel=nullptr,*integrationExportInfo=nullptr;
@@ -296,11 +297,13 @@ private:
     void openSession(Session session, bool inferPattern = false, bool keepView = false);
     bool confirmDiscardEdits();
     void refreshLoadedDataset();
-    bool runLoading(
+    bool runStagedExport(const std::string& destination,
+        const std::function<bool(const std::string&, const spectral_container::ProgressCallback&)>& write);
+    bool runWithProgress(
         const std::function<void(
             const spectral_container::ProgressCallback&,
             const spectral_container::CancelCallback&
-        )>& loader, const std::atomic<bool>& warnFull, bool* retryLazy = nullptr
+        )>& operation, const std::atomic<bool>* warnFull = nullptr, bool* retryLazy = nullptr
     );
     
 public slots:

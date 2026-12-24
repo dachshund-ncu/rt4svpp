@@ -119,6 +119,53 @@ void testIntegration(spectral_container& data)
     expectInvalid([&] { spectral_analysis::integrate({0, 2}, {2, 4}, 1, 3); });
 }
 
+void testFeatureDiagnostics()
+{
+    auto check = [](const std::vector<double>& axis, const SampleRow& flux,
+                    double area, double peak, double velocity, double width, double centroid) {
+        const int n = static_cast<int>(axis.size());
+        const double integral = n ? spectral_analysis::integrate(axis, flux, 1, n) : NAN;
+        const auto feature = spectral_analysis::featureDiagnostics(axis, flux, n ? 1 : 0, n, integral);
+        // Small integer inputs, at most a few rounded divisions and sums.
+        auto verify = [](double actual, double expected, const char* name) {
+            if (std::isnan(expected) ? !std::isnan(actual) :
+                !std::isfinite(actual) || std::abs(actual - expected) > 1e-13)
+                throw std::runtime_error(std::string("Feature ") + name + " got " + std::to_string(actual));
+        };
+        verify(integral, area, "integral");
+        verify(feature.peakFlux, peak, "peak");
+        verify(feature.peakVelocity, velocity, "velocity");
+        verify(feature.fwhm, width, "width");
+        verify(feature.centroid, centroid, "centroid");
+    };
+    const std::vector<double> axis{-2,-1,0,1,2};
+    check(axis, {0,1,2,1,0}, 4,2,0,2,0);
+    // Half-height 2 at -2/3 and 1/2. Native weights .5,1,1,1,.5.
+    check(axis, {0,1,4,0,0}, 5,4,0,7./6.,-1./5.);
+    // Weights .5,1.5,2.5,1.5. Crossings 5/3 and 4.5.
+    check({0,1,3,6}, {0,1,4,0}, 11.5,4,3,17./6.,31.5/11.5);
+    check({6,3,1,0}, {0,4,1,0}, 11.5,4,3,17./6.,31.5/11.5);
+    check({0,1,2}, {0,2,1.5}, 2.75,2,1,NAN,3.5/2.75);
+    check({3}, {-2}, 0,-2,3,NAN,NAN);
+    check({}, {}, NAN,NAN,NAN,NAN,NAN);
+    check(axis, {0,0,0,0,0}, 0,0,-2,NAN,NAN);
+    check(axis, {-4,-2,-1,-2,-4}, -9,-1,0,NAN,0);
+    check({0,1,2}, {-1,0,1}, 0,1,2,NAN,NAN);
+    check({0,1}, {-1,2}, .5,2,1,NAN,2);
+    check(axis, {0,4,0,3,0}, 7,4,-1,1,-1./7.);
+    check(axis, {0,4,0,4,0}, 8,4,-1,1,0);
+    check({2,1,0,-1,-2}, {0,4,0,4,0}, 8,4,-1,1,0);
+    check({0,1,2,3}, {0,2,2,0}, 4,2,1,2,1.5);
+    check(axis, {1,1,2,1,1}, 5,2,0,2,0);
+    check(axis, {0,NAN,2,1,0}, NAN,2,0,NAN,NAN);
+    check(axis, {NAN,1,2,1,0}, NAN,2,0,2,NAN);
+    check({0,1}, {NAN,NAN}, NAN,NAN,NAN,NAN,NAN);
+    // Translation and broadening at fixed area.
+    check(axis, {0,4,0,0,0}, 4,4,-1,1,-1);
+    check(axis, {0,0,4,0,0}, 4,4,0,1,0);
+    check(axis, {0,0,0,4,0}, 4,4,1,1,1);
+}
+
 void testNativeIntegration(const std::filesystem::path& directory)
 {
     using Selection=spectral_container::IntegrationSelection;
@@ -282,6 +329,7 @@ int main(int argc, char** argv)
         const auto legacy=data.integrationResult(1,3);
         const auto native=data.integrationResult(spectral_container::IntegrationSelection::full());
         if(*legacy->flux!=*native->flux||*legacy->errors!=*native->errors)throw std::runtime_error("Homogeneous full native differs from legacy");
+        testFeatureDiagnostics();
         testNativeIntegration(argv[1]);
 
         observations[0].rms[StokesI] = 12.;
