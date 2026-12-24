@@ -251,6 +251,22 @@ centroid leaves the other measurements intact. Blends can move an apparent
 peak or centroid without any physical acceleration. See the
 [measurement rules and validation report](docs/rt4-046-profile-light-curves.md).
 
+### Comparing folded cycles
+
+Open a collected curve’s **Periodogram**, compute a search, then go to
+**Peaks / fold → Phase folding**. **Normalize each cycle (min–max)**
+maps the lowest and highest accepted values in each observed cycle to
+0 and 1. This works independently in each analysis tab for all six
+observables. Moving the phase slider shifts only the horizontal positions.
+Editing the reference MJD or period regroups the measurements.
+
+A single observation or a constant cycle has no defined normalized value.
+The summary reports missing cycles and measurements. Incomplete sampling
+can distort the shape. The physical GLS model is hidden while normalized.
+Folded exports retain the original values and add cycle statistics and
+scaled errors. These errors treat the observed extrema as fixed.
+See the [RT4-045 scientific contract and verification](docs/rt4-045-cycle-normalization.md).
+
 ### Native dynamic spectrum tables
 
 **Advanced → Export dynamic spectrum** starts with editable velocity bounds

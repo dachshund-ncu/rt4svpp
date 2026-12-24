@@ -2,7 +2,9 @@
 #define RT4SV_TIME_SERIES_ANALYSIS_H
 
 #include "light_curve.h"
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <limits>
 #include <functional>
 
@@ -67,8 +69,30 @@ double fap(const Prepared& input, double power, double maximumFrequency);
 double threshold(const Prepared& input, double probability, double maximumFrequency);
 Result scan(Prepared input, Grid grid, std::size_t workers = 0, Cancel cancelled = {}, Progress progress = {});
 std::vector<Folded> fold(const Prepared& input, double period, double reference);
+// Only represented cycles are stored. Rows keep Prepared::samples order.
+struct CycleStatistics {
+    std::int64_t index;
+    double minimum, maximum;
+    std::size_t count = 0;
+    double range() const { return maximum - minimum; }
+    const char* reason() const { return count == 1 ? "singleton" : maximum == minimum ? "constant" : ""; }
+};
+struct NormalizedSample {
+    std::size_t cycle; // index into CycleNormalization::cycles
+    double value = missing, stored = missing, effective = missing;
+};
+struct CycleNormalization {
+    double period, anchor;
+    std::vector<CycleStatistics> cycles;
+    std::vector<NormalizedSample> rows;
+    std::size_t singletons = 0, constants = 0, available = 0;
+};
+CycleNormalization normalizeCycles(const Prepared&, double period, double anchor);
+struct CycleExport { double anchor, offset; };
+
 enum class ExportKind { Periodogram, Window, Folded };
 void exportResult(const Result&, ExportKind, double period, double reference, bool weightedWindow,
-                  const std::string& label, const std::string& path, char separator, bool velocityInfo);
+                  const std::string& label, const std::string& path, char separator, bool velocityInfo,
+                  std::optional<CycleExport> normalize = {});
 }
 #endif

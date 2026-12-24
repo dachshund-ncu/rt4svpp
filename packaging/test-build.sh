@@ -17,13 +17,14 @@ set -x
 "$compiler" -std=c++17 -Wall -Wextra -I. tests/test_noise.cpp data/spectral_analysis.cpp \
   data/observation.cpp -o "$results/test_noise"
 "$results/test_noise" tests/reference/noise/pooled_within_region_std_v1.tsv
-for suite in numerical observations native_exports profile_curves; do
+for suite in numerical observations native_exports profile_curves cycle_normalization; do
   "$compiler" -std=c++17 -pthread -Wall -Wextra "tests/test_$suite.cpp" data/*.cpp \
     "${ccfits_flags[@]}" -lCCfits "${cfitsio_flags[@]}" -o "$results/test_$suite"
 done
 "$results/test_numerical" "$results/numerical"
 "$results/test_native_exports" "$results/native_exports"
 "$results/test_profile_curves" "$results/profile_curves"
+"$results/test_cycle_normalization" tests/reference/cycle_normalization.csv "$results/cycles"
 "$results/test_observations" sample_data "$results/observations"
 mkdir "$results/updates"
 (

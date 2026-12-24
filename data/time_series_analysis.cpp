@@ -6,6 +6,7 @@
 #include <cmath>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 #include <thread>
 #include <stdexcept>
 
@@ -286,6 +287,62 @@ Result scan(Prepared p,Grid grid,std::size_t workers,Cancel cancelled,Progress p
     if(progress)progress(grid.count,grid.count);
     return result;
 }
+CycleNormalization normalizeCycles(const Prepared& p, double period, double anchor)
+{
+    if (!(period > 0) || !std::isfinite(period) || !std::isfinite(anchor))
+        throw std::invalid_argument("Invalid period or cycle anchor MJD.");
+    CycleNormalization out{period, anchor, {}, {}};
+    std::unordered_map<std::int64_t, std::size_t> slots;
+    out.rows.reserve(p.samples.size());
+    for (const auto& sample : p.samples) {
+        const double q = (sample.mjd - anchor) / period;
+        if (!std::isfinite(q) || std::abs(q) > 1e12 || !std::isfinite(sample.amplitude))
+            throw std::invalid_argument("Invalid prepared sample or cycle offset beyond 1e12 cycles.");
+        auto k = static_cast<std::int64_t>(std::floor(q));
+        // At noninteger periods subtraction can put an exact MJD edge just
+        // below an integer quotient. Compare to the represented edges, with
+        // separate Float64 multiply and add as in NumPy. No epsilon snapping.
+        auto edge = [&](std::int64_t n) {
+            volatile double delta = n * period;
+            return anchor + delta;
+        };
+        const double left = edge(k), right = edge(k+1);
+        if (left < right) {
+            if (sample.mjd < left) --k;
+            else if (sample.mjd >= right) ++k;
+        }
+        const auto [it, inserted] = slots.emplace(k, out.cycles.size());
+        if (inserted) out.cycles.push_back({k, sample.amplitude, sample.amplitude});
+        auto& cycle = out.cycles[it->second];
+        ++cycle.count;
+        cycle.minimum = std::min(cycle.minimum, sample.amplitude);
+        cycle.maximum = std::max(cycle.maximum, sample.amplitude);
+        out.rows.push_back({it->second});
+    }
+    for (const auto& c : out.cycles) {
+        if (c.count == 1) ++out.singletons;
+        else if (c.minimum == c.maximum) ++out.constants;
+        else out.available += c.count;
+    }
+    for (std::size_t i = 0; i < out.rows.size(); ++i) {
+        auto& row = out.rows[i];
+        const auto& c = out.cycles[row.cycle];
+        if (c.minimum == c.maximum) continue;
+        const auto& s = p.samples[i];
+        // Opposite finite extrema can overflow their difference.
+        const double scale = std::isfinite(c.range()) ? 1. : .5;
+        const double span = scale*c.maximum - scale*c.minimum;
+        row.value = (scale*s.amplitude - scale*c.minimum) / span;
+        auto uncertainty = [&](double sigma) {
+            const double scaled = scale*sigma / span;
+            return std::isfinite(scaled) && scaled >= 0 ? scaled : missing;
+        };
+        row.stored = uncertainty(s.rms);
+        row.effective = uncertainty(s.effective);
+    }
+    return out;
+}
+
 std::vector<Folded> fold(const Prepared& p,double period,double reference)
 {
     if(!(period>0)||!std::isfinite(period)||!std::isfinite(reference))throw std::invalid_argument("Invalid period or reference MJD.");
@@ -308,13 +365,21 @@ double Model::evaluatePhase(double phase,double reference) const
 
 namespace time_series {
 void exportResult(const Result& result,ExportKind kind,double period,double reference,bool weightedWindow,
-                  const std::string& label,const std::string& path,char separator,bool velocityInfo)
+                  const std::string& label,const std::string& path,char separator,bool velocityInfo,
+                  std::optional<CycleExport> normalize)
 {
     const auto& p=result.input;const auto& s=p.statistics;const auto& source=*p.source;
     // Validate all folded coordinates before opening the destination.
     std::vector<Folded> points;
     Model model;
     if(kind==ExportKind::Folded) {points=fold(p,period,reference);model=fit(p,1/period);}
+    std::optional<CycleNormalization> cycles;
+    if (kind == ExportKind::Folded && normalize) {
+        if (!(normalize->offset >= 0 && normalize->offset <= 1))
+            throw std::invalid_argument("Invalid phase offset.");
+        cycles = normalizeCycles(p, period, normalize->anchor);
+        velocityInfo = true;
+    }
     ExportFile file(path);ExportTable table(file,separator);
     file.imbue(std::locale::classic());file<<std::setprecision(std::numeric_limits<double>::max_digits10);
     const char* pols[]={"I","V","LHC","RHC"};
@@ -376,12 +441,24 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
     meta("frequency_step_day^-1",result.grid.step);meta("frequency_count",result.grid.count);
     meta("selected_period_days",period);meta("reference_MJD",reference);
     if(kind==ExportKind::Folded) {
+        if (cycles) {
+            meta("observable", source.observable().id);
+            meta("phase_anchor_mjd", cycles->anchor);
+            meta("phase_offset", normalize->offset);
+            meta("cycle_normalization", "dimensionless (value-min)/(max-min) per observed cycle");
+            meta("cycle_boundary", "[anchor+k*period, anchor+(k+1)*period), before display offset");
+            meta("degenerate_cycles", "singleton or constant gives unavailable normalized fields");
+            meta("normalized_uncertainty", "physical uncertainty divided by observed range, extrema treated as fixed");
+        }
         meta("model_origin_MJD",model.origin);meta("model_offset",model.offset);meta("model_cos",model.cosine);meta("model_sin",model.sine);
         if (profile) table.columns({"observation_number","source_snapshot_index","observation_path","MJD","phase",
             source.observable().id,"measurement_uncertainty","effective_uncertainty","fit_weight","model_value","coverage","unit","uncertainty_available"});
         else table.columns({"observation_number","source_snapshot_index","observation_path","MJD","phase","amplitude","original_RMS","effective_uncertainty","fit_weight","model_amplitude","sampled_mean_km/s"});
         if(velocityInfo)table.columns({"native_first_channel","native_last_channel","native_channel_count","sampled_min_km/s","sampled_max_km/s"});
         if(amplitude && p.unitDiagnostic.mixed()) table.columns({"I_unit","V_unit","LHC_unit","RHC_unit"});
+        if (cycles) table.columns({"cycle_index","cycle_min","cycle_max","cycle_range","cycle_count",
+            "normalized_value","normalized_stored_uncertainty","normalized_effective_uncertainty",
+            "normalization_status","normalization_reason"});
         table.endRow();
         for(const auto& point:points) {
             const auto& sample=p.samples.at(point.sampleIndex);
@@ -403,6 +480,16 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
                 table.number(e.native.minimum,24);table.number(e.native.maximum,24);
             }
             if(amplitude && p.unitDiagnostic.mixed()) table.rowUnits(amplitude->epochs[sample.sourceIndex].displayUnits(amplitude->intensityUnit));
+            if (cycles) {
+                const auto& row = cycles->rows[point.sampleIndex];
+                const auto& c = cycles->cycles[row.cycle];
+                table.number(c.index,0);
+                for (double value : {c.minimum,c.maximum,c.range()}) table.number(value,24);
+                table.number(c.count,0);
+                for (double value : {row.value,row.stored,row.effective}) table.number(value,24);
+                table.text(std::isfinite(row.value) ? "normalized" : "unavailable");
+                table.text(c.reason());
+            }
             table.endRow();
         }
     } else {

@@ -154,13 +154,23 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,
     offsetRow->addWidget(phaseOffset,1);offsetRow->addWidget(phaseOffsetLabel);offsetRow->addWidget(resetPhaseOffset);
     foldForm->addRow(tr("Phase offset"),offsetRow);
     phaseOffset->setToolTip(tr("Shift reference MJD from the anchor by up to one selected period. Editing Reference MJD sets a new anchor."));
-    peakInfo=new QLabel(details);peakInfo->setWordWrap(true);detailLayout->addWidget(peakInfo);
+    peakInfo=new QLabel(details);peakInfo->setWordWrap(true);
     weightedWindow=new QCheckBox(tr("Weighted spectral window"),details);
     twoCycles=new QCheckBox(tr("Two phase cycles"),details);
+    normalizeEachCycle=new QCheckBox(tr("Normalize each cycle (min–max)"),details);
+    normalizeEachCycle->setObjectName("normalizeEachCycle");
+    normalizeEachCycle->setToolTip(tr("Use observed extrema in each cycle before phase offset. Errors treat the extrema as fixed."));
+    cycleSummary=new QLabel(details);
+    cycleSummary->setWordWrap(true);
+    cycleSummary->hide();
     markers=new QCheckBox(tr("Markers"),details);markers->setChecked(true);
     errorBars=new QCheckBox(tr("Error bars"),details);errorBars->setChecked(source_->hasUncertainty());errorBars->setEnabled(source_->hasUncertainty());
     modelOverlay=new QCheckBox(tr("Fitted GLS model"),details);modelOverlay->setChecked(true);
-    detailLayout->addWidget(weightedWindow);detailLayout->addWidget(twoCycles);
+    detailLayout->addWidget(twoCycles);
+    detailLayout->addWidget(normalizeEachCycle);
+    detailLayout->addWidget(cycleSummary);
+    detailLayout->addWidget(peakInfo);
+    detailLayout->addWidget(weightedWindow);
     auto* checkRow=new QHBoxLayout;checkRow->addWidget(markers);checkRow->addWidget(errorBars);detailLayout->addLayout(checkRow);detailLayout->addWidget(modelOverlay);
     heading(detailLayout,tr("Export"));
     auto addExport=[&](QString text,auto fn){auto* button=new QPushButton(text,details);button->setProperty("analysisIcon","file-output");connect(button,&QPushButton::clicked,this,fn);detailLayout->addWidget(button);exports_.push_back(button);};
@@ -222,6 +232,12 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,
     connect(phaseOffset,&QSlider::valueChanged,this,[this]{syncPhaseReference();updateFold();});
     connect(resetPhaseOffset,&QPushButton::clicked,this,[this]{if (phaseOffset->value()) phaseOffset->setValue(0); else {syncPhaseReference();updateFold();}});
     for(auto* check:{twoCycles,markers})connect(check,&QCheckBox::toggled,this,&TimeSeriesWidget::updateFold);
+    connect(normalizeEachCycle,&QCheckBox::toggled,this,[this](bool normalized){
+        modelOverlay->setEnabled(!normalized);
+        cycleSummary->setVisible(normalized);
+        forcePhaseYFit_=true;
+        updateFold();
+    });
     for(auto* check:{errorBars,modelOverlay})connect(check,&QCheckBox::toggled,this,[this]{
         forcePhaseYFit_=true;
         updateFold();
@@ -256,6 +272,7 @@ void TimeSeriesWidget::updateButtons()
     for(auto* b:exports_)b->setEnabled(currentResult());
     if(exports_.size()==3)exports_[2]->setEnabled(currentResult()&&foldValid_);
     peakTable->setEnabled(currentResult());
+    normalizeEachCycle->setEnabled(currentResult());
     phaseOffset->setEnabled(currentResult());resetPhaseOffset->setEnabled(currentResult());
     weightedWindow->setEnabled(currentResult()&&result_->input.selection.weighted);
 }
@@ -301,11 +318,11 @@ void TimeSeriesWidget::publish()
     for(std::size_t i=0;i<levels_.size();++i){auto* level=levels_[i];level->setVisible(std::isfinite(r.thresholds[i]));if(level->visible()){level->point1->setCoords(1/r.grid.maximum,r.thresholds[i]);level->point2->setCoords(1/r.grid.minimum,r.thresholds[i]);}}
     peakModel_->publish(&r);
     const auto resultUnit=QString::fromStdString(r.input.unit.empty()?"undeclared":r.input.unit);
-    phasePlot->yAxis->setLabel(tr("%1 (%2)").arg(QString::fromUtf8(source_->observable().title)).arg(resultUnit));
     analysisTitle->setText(label_+tr(" · Unit: %1").arg(resultUnit));
     analysisTitle->setToolTip(QString::fromStdString(r.input.unitDiagnostic.warning()));
     if (r.input.unitDiagnostic.mixed())
         analysisTitle->setText(analysisTitle->text()+QStringLiteral(" — ")+QString::fromStdString(r.input.unitDiagnostic.warning()));
+    normalized_.reset();
     modelPeriod_=0.;
     if(!referenceEdited_)referenceAnchor_=r.input.origin;
     weightedWindow->setChecked(false);updateWindow();
@@ -366,6 +383,26 @@ void TimeSeriesWidget::updateFold()
     try{
         auto period=read(selectedPeriod),reference=read(referenceMjd);const auto& r=*result_;
         auto points=ts::fold(r.input,period,reference);
+        const bool normalized=normalizeEachCycle->isChecked();
+        if (normalized) {
+            if (!normalized_ || normalized_->period!=period || normalized_->anchor!=referenceAnchor_)
+                normalized_=ts::normalizeCycles(r.input,period,referenceAnchor_);
+            const auto& n=*normalized_;
+            const auto skipped=n.singletons+n.constants;
+            const auto summary=tr("%1 cycles · %2 normalized · %3 unavailable (%4 singleton, %5 constant)\n"
+                                  "%6 observations normalized · %7 unavailable. Incomplete sampling may distort the profile.")
+                .arg(n.cycles.size()).arg(n.cycles.size()-skipped).arg(skipped).arg(n.singletons).arg(n.constants)
+                .arg(n.available).arg(n.rows.size()-n.available);
+            cycleSummary->setText(n.available ? summary : tr("No cycle has two distinct measurements.\n")+summary);
+            points.erase(std::remove_if(points.begin(),points.end(),[&](const auto& point){
+                return !std::isfinite(n.rows[point.sampleIndex].value);
+            }),points.end());
+        }
+        const auto title=normalized ? tr("Normalized value [0–1]") :
+            tr("%1 (%2)").arg(QString::fromUtf8(source_->observable().title),
+                             QString::fromStdString(r.input.unit.empty()?"undeclared":r.input.unit));
+        phasePlot->yAxis->setLabel(title);
+        phasePlot->setAccessibleName(tr("Phase-folded light curve — %1").arg(title));
         // A phase shift changes only the coordinate transform. Reuse the
         // selected-period fit and significance until the period/result changes.
         const double f=1/period;
@@ -380,15 +417,17 @@ void TimeSeriesWidget::updateFold()
         std::stable_sort(points.begin(),points.end(),[](auto a,auto b){return a.phase<b.phase;});
         plotted_=std::move(points);
         const auto count=plotted_.size()*cycles;
-        phasePlot->graph(0)->setStableSource(count,[this](std::size_t i){
+        phasePlot->graph(0)->setStableSource(count,[this,normalized](std::size_t i){
             const auto& p=plotted_[i%plotted_.size()];
-            return rt4plot::Point{p.phase+double(i/plotted_.size()),result_->input.samples[p.sampleIndex].amplitude};});
+            const double y=normalized ? normalized_->rows[p.sampleIndex].value : result_->input.samples[p.sampleIndex].amplitude;
+            return rt4plot::Point{p.phase+double(i/plotted_.size()),y};});
         phasePlot->graph(0)->setScatterStyle(markers->isChecked()?rt4plot::MarkerStyle(rt4plot::MarkerStyle::Disc,4):rt4plot::MarkerStyle());
-        errors_->setStableSource(count,[this](std::size_t i){
-            const double e=result_->input.samples[plotted_[i%plotted_.size()].sampleIndex].effective;
+        errors_->setStableSource(count,[this,normalized](std::size_t i){
+            const auto index=plotted_[i%plotted_.size()].sampleIndex;
+            const double e=normalized ? normalized_->rows[index].effective : result_->input.samples[index].effective;
             return rt4plot::ErrorPoint{e,e};});
         errors_->setVisible(errorBars->isChecked());
-        phasePlot->graph(1)->setStableSource(modelOverlay->isChecked()&&std::isfinite(model.power)?cycles*256+1:0,[this,reference](std::size_t i){
+        phasePlot->graph(1)->setStableSource(!normalized&&modelOverlay->isChecked()&&std::isfinite(model.power)?cycles*256+1:0,[this,reference](std::size_t i){
             const double x=i/256.;return rt4plot::Point{x,foldModel_.evaluatePhase(x,reference)};});
         fitPhaseY(cyclesChanged || forcePhaseYFit_);
         forcePhaseYFit_=false;
@@ -402,6 +441,7 @@ void TimeSeriesWidget::updateFold()
             .arg(num(period),num(model.power),num(f),num(significance),num(r.thresholds[0],5),num(r.thresholds[1],5),num(r.thresholds[2],5)));
         foldValid_=true;
     }catch(const std::exception& e){
+        cycleSummary->clear();
         foldValid_=false;peakInfo->setText(QString::fromUtf8(e.what()));
         phasePlot->graph(0)->data()->clear();phasePlot->graph(1)->data()->clear();errors_->data()->clear();
         periodMarker_->setVisible(false);windowMarker_->setVisible(false);
@@ -430,6 +470,7 @@ void TimeSeriesWidget::fitPhaseY(bool force)
     light_curve_plot::Bounds bounds;
     bounds.add(phasePlot->graph(0),errors_);
     bounds.add(phasePlot->graph(1));
+    if (normalizeEachCycle->isChecked()) { bounds.y.add(0); bounds.y.add(1); }
     // Follow the new envelope if the camera was automatically fitted.
     // Moving the selected period/reference shouldn't erase a manual zoom.
     const bool automatic = !phaseAutoY_ || phasePlot->yAxis->range()==*phaseAutoY_;
@@ -522,7 +563,8 @@ void TimeSeriesWidget::exportData(ts::ExportKind kind)
         ts::exportResult(*result_, kind, foldValid_ ? read(selectedPeriod) : ts::missing,
                          foldValid_ ? read(referenceMjd) : ts::missing, weightedWindow->isChecked(),
                          label_.toStdString(), *path, csv ? dataset_->getCsvSeparator() : '\0',
-                         dataset_->includesVelocityInfo());
+                         dataset_->includesVelocityInfo(), normalizeEachCycle->isChecked() ?
+                            std::optional<ts::CycleExport>{{referenceAnchor_,phaseOffset->value()/1000.}} : std::nullopt);
     }) && automaticExportDestination()) showExportComplete(this, {*path});
 }
 void TimeSeriesWidget::exportPeriodogram(){exportData(ts::ExportKind::Periodogram);}
@@ -619,10 +661,18 @@ bool TimeSeriesWidget::eventFilter(QObject* watched,QEvent* event)
             const auto& s=result_->input.samples[point.sampleIndex];
             const auto e=source_->sample(s.sourceIndex);
             auto text=tr("Observation %1 · MJD %2\nPhase %3 · %4 %5 %6")
-                .arg(e.observationNumber).arg(num(s.mjd,17),num(point.phase),QString::fromUtf8(source_->observable().title),
+                .arg(e.observationNumber).arg(num(s.mjd,17),num(point.phase+double(index/plotted_.size())),QString::fromUtf8(source_->observable().title),
                     num(s.amplitude),QString::fromStdString(source_->unit(source_->amplitudeUnits(s.sourceIndex))));
             if (source_->hasUncertainty()) text+=tr("\nUncertainty %1 · Effective %2").arg(num(s.rms),num(s.effective));
             else text+=tr("\nMeasurement uncertainty unavailable");
+            if (normalizeEachCycle->isChecked()) {
+                const auto& row=normalized_->rows[point.sampleIndex];
+                const auto& cycle=normalized_->cycles[row.cycle];
+                text+=tr("\nCycle %1 · %2 accepted · min %3 · max %4\nNormalized value %5")
+                    .arg(cycle.index).arg(cycle.count).arg(num(cycle.minimum),num(cycle.maximum),num(row.value));
+                if (source_->hasUncertainty())
+                    text+=tr("\nNormalized uncertainty %1 · Effective %2").arg(num(row.stored),num(row.effective));
+            }
             if (source_->profile) {
                 const auto& sel=source_->profile->selection;
                 text+=sel.mode==light_curve::Selection::Mode::FullNative ? tr("\nFull native range") :

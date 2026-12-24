@@ -5498,6 +5498,170 @@ private slots:
         }
     }
 
+    void normalizeFoldedCycles()
+    {
+        using namespace light_curve;
+        QTemporaryDir output;
+        QVERIFY(output.isValid());
+        body window;
+        window.resize(1440,900);
+        window.show();
+        auto& data=*window.dynspecWidget->dataTable;
+        data=spectral_container(gpu_test::synthetic(100,256,false,124,1).observations(),
+                                std::filesystem::u8path(output.path().toStdString()));
+        data.setExportFormat(spectral_container::ExportFormat::Csv,',');
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        window.display_dynamic_spectrum();
+        window.openLightCurveA->trigger();
+        auto* lc=window.lightCurveWidget;
+        spectral_container::VelocityAverage amplitude{};
+        amplitude.mode=spectral_container::VelocityAverage::Mode::NearestVelocity;
+        amplitude.intensityUnit="K";
+        auto profile=std::make_shared<Profile>();
+        for (int i=0;i<80;++i) {
+            spectral_container::VelocityAverageEpoch e{};
+            const int cycle=i/10, j=i%10;
+            e.mjd=60000+i;
+            e.observationNumber=i+1;
+            e.observationPath="epoch"+std::to_string(i);
+            const double level=cycle==2 ? 0 : std::max(0,5-std::abs(j-4));
+            e.flux.fill((cycle+1)*level-cycle);
+            e.rms.fill(.2);
+            amplitude.epochs.push_back(e);
+            ProfileEpoch row{};
+            row.mjd=e.mjd;
+            row.observationPath=e.observationPath;
+            row.observationNumber=e.observationNumber;
+            row.integral=e.flux[0];
+            row.uncertainty=.4;
+            row.diagnostics.centroid=-5.+level*.05;
+            row.diagnostics.peakVelocity=-4.+std::floor(level*.5)*.1;
+            row.diagnostics.fwhm=i==11 ? NAN : .2+level*.01;
+            profile->epochs.push_back(row);
+        }
+        lc->addCurve(amplitude,StokesI);
+        amplitude.mode=spectral_container::VelocityAverage::Mode::VelocityInterval;
+        lc->addCurve(amplitude,StokesI);
+        for (auto k : {Kind::VelocityIntegral,Kind::VelocityCentroid,Kind::Fwhm,Kind::PeakVelocity})
+            lc->addSnapshot({k,StokesI,data.dataRevision(),nullptr,profile});
+        TimeSeriesWidget* first=nullptr;
+        for (int row=0; row<6; ++row) {
+            lc->curveList->setCurrentRow(row);
+            auto* a=lc->openAnalysis();
+            QVERIFY(a);
+            auto* toggle=a->findChild<QCheckBox*>("normalizeEachCycle");
+            QVERIFY(toggle && !toggle->isChecked());
+            QCOMPARE(toggle->text(),QString("Normalize each cycle (min–max)"));
+            if (row<3) a->calibration->click();
+            a->periodMin->setText("3");
+            a->periodMax->setText("30");
+            a->computeButton->click();
+            QTRY_VERIFY_WITH_TIMEOUT(a->currentResult(),5000);
+            a->findChild<QTabWidget*>("analysisControlTabs")->setCurrentIndex(1);
+            a->selectedPeriod->setText("10");
+            a->referenceMjd->setText("60000");
+            QTRY_VERIFY(toggle->isVisible() && !toggle->visibleRegion().isEmpty());
+            auto* plot=a->phasePlot;
+            auto* points=plot->graph(0);
+            auto* model=plot->graph(1);
+            const auto title=plot->yAxis->label();
+            const auto& input=a->result()->input;
+            const auto trials=a->result()->trials;
+            const auto peaks=a->result()->peaks;
+            const auto fits=a->property("selectedPeriodFits");
+            rt4plot::ErrorSeries* errors=nullptr;
+            for (int i=0;i<plot->plottableCount();++i)
+                if (auto* e=qobject_cast<rt4plot::ErrorSeries*>(plot->plottable(i))) errors=e;
+            QVERIFY(errors);
+            auto verify=[&](double period,double anchor,bool normalized) {
+                std::map<int,std::vector<double>> values;
+                for (auto& sample:input.samples)
+                    values[int(std::floor((sample.mjd-anchor)/period))].push_back(sample.amplitude);
+                auto folded=time_series::fold(input,period,a->referenceMjd->text().toDouble());
+                std::stable_sort(folded.begin(),folded.end(),[](auto x,auto y){return x.phase<y.phase;});
+                int n=0;
+                for (int repeat=0;repeat<=int(a->twoCycles->isChecked());++repeat) {
+                    for (auto point:folded) {
+                        auto& sample=input.samples[point.sampleIndex];
+                        const auto& group=values.at(int(std::floor((sample.mjd-anchor)/period)));
+                        const auto [low,high]=std::minmax_element(group.begin(),group.end());
+                        if (normalized && *low==*high) continue;
+                        const double span=normalized ? *high-*low : 1;
+                        QVERIFY(n<points->data()->size());
+                        QCOMPARE(points->data()->at(n)->key,point.phase+repeat);
+                        QCOMPARE(points->data()->at(n)->value,(sample.amplitude-(normalized ? *low : 0))/span);
+                        if (row<3) QCOMPARE(errors->data()->at(n).errorPlus,sample.effective/span);
+                        else QVERIFY(!errors->visible() && !a->weighted->isEnabled() && !a->calibration->isEnabled());
+                        ++n;
+                    }
+                }
+                QCOMPARE(points->data()->size(),n);
+                QCOMPARE(plot->yAxis->label(),normalized ? QString("Normalized value [0–1]") : title);
+            };
+            auto capture=[&](QString name) {
+                const auto directory=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
+                if (row || directory.isEmpty()) return;
+                QVERIFY(QDir().mkpath(directory));
+                QTest::qWait(150);
+                QVERIFY(window.grab().save(QDir(directory).filePath(name)));
+            };
+            verify(10,60000,false);
+            capture("desktop-physical.png");
+            QVERIFY(model->data()->size()>0);
+            QTest::mouseClick(toggle,Qt::LeftButton,Qt::NoModifier,QPoint(9,toggle->height()/2));
+            QVERIFY(toggle->isChecked());
+            verify(10,60000,true);
+            QVERIFY(a->cycleSummary->text().contains("1 constant"));
+            QVERIFY(!a->modelOverlay->isEnabled() && model->data()->size()==0);
+            if (qEnvironmentVariableIsSet("RT4SVPP_PROFILE_GPU")) QTRY_VERIFY(plot->host()->lastFrame().gpu);
+            capture("desktop-normalized.png");
+            if (!first) first=a;
+            else QVERIFY(first->normalizeEachCycle->isChecked());
+            for (int offset : {100,250,500,750,1000}) {
+                a->phaseOffset->setValue(offset);
+                verify(10,60000,true);
+            }
+            a->twoCycles->click();
+            verify(10,60000,true);
+            toggle->click();
+            verify(10,60000,false);
+            QVERIFY(a->modelOverlay->isEnabled() && model->data()->size()>0);
+            QCOMPARE(a->phaseOffset->value(),1000);
+            toggle->click();
+            QCOMPARE(a->property("selectedPeriodFits"),fits);
+            a->selectedPeriod->setText("7.5");
+            verify(7.5,60000,true);
+            a->referenceMjd->setText("60012");
+            verify(7.5,60012,true);
+            a->selectedPeriod->setText("0.5");
+            QCOMPARE(points->data()->size(),0);
+            QVERIFY(a->cycleSummary->text().contains("No cycle") && toggle->isEnabled());
+            toggle->click();
+            verify(.5,60012,false);
+            a->selectedPeriod->setText("10");
+            toggle->click();
+            QCOMPARE(a->result()->peaks,peaks);
+            QCOMPARE(a->result()->trials.size(),trials.size());
+            for (std::size_t i=0;i<trials.size();++i) {
+                const auto& t=a->result()->trials[i];
+                QCOMPARE(t.power,trials[i].power);
+                QCOMPARE(t.fap,trials[i].fap);
+                QCOMPARE(t.window,trials[i].window);
+                QCOMPARE(t.weightedWindow,trials[i].weightedWindow);
+            }
+        }
+        lc->clear();
+        first->exportFolded();
+        auto files=QDir(output.path()).entryList({"*folded.csv"},QDir::Files);
+        QCOMPARE(files.size(),1);
+        auto table=contents(output.filePath(files.front()));
+        QVERIFY(table.contains("cycle_index") && table.contains("normalized_effective_uncertainty"));
+        QVERIFY(table.contains("phase_anchor_mjd = 60012"));
+        int rows=0;
+        for (auto line:table.split('\n')) if (!line.isEmpty() && line[0]>='0' && line[0]<='9') ++rows;
+        QCOMPARE(rows,80);
+    }
+
     void timeSeriesAnalysisWorkflow()
     {
         QTemporaryDir root;QVERIFY(root.isValid());

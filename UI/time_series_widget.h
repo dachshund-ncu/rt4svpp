@@ -37,6 +37,8 @@ public:
     rt4plot::Chart* phasePlot;
     QLineEdit *epochMin, *epochMax, *periodMin, *periodMax, *samplesPerPeak, *calibrationPercent, *selectedPeriod, *referenceMjd;
     QCheckBox *weighted, *calibration, *weightedWindow, *twoCycles, *markers, *errorBars, *modelOverlay, *logarithmicX;
+    QCheckBox *normalizeEachCycle;
+    QLabel *cycleSummary;
     QSlider *phaseOffset;
     QLabel *phaseOffsetLabel;
     QLabel *analysisTitle;
@@ -73,6 +75,7 @@ private:
     bool stale_=true, syncing_=false, dark_=true, foldValid_=false, referenceEdited_=false;
     QTimer poll_;
     double referenceAnchor_ = 0.;
+    std::optional<time_series::CycleNormalization> normalized_;
     double modelPeriod_ = 0.;
     time_series::Model foldModel_;
     double foldSignificance_ = time_series::missing;
