@@ -67,6 +67,7 @@ void spectral_container::saveVariabilitySpectrum(
 {
     ExportFile output(path);
     ExportTable table(output, exportSeparator());
+    table.axisProvenance(observations(), beginEpoch - 1, endEpoch);
     table.noiseProvenance(noiseEstimator(), rmsWindows());
     const int start = beginEpoch - 1;
     const int end = endEpoch - 1;

@@ -181,30 +181,6 @@ std::string avrDate(const std::array<double, 6>& dateTime)
     return output.str();
 }
 
-void setAxes(Observation& observation, double velocity, std::size_t count)
-{
-    constexpr double speedOfLight = 299792.458; // km/s
-    const double rest = observation.restFrequencyMHz;
-    const double bandwidth = observation.bandwidthMHz;
-    if (!std::isfinite(velocity) || std::abs(velocity) >= speedOfLight || rest <= 0. || bandwidth <= 0.)
-        throw std::runtime_error("Invalid rest frequency, bandwidth or tracking velocity");
-
-    const double beta = velocity / speedOfLight;
-    const double gamma = 1. / std::sqrt(1. - beta * beta);
-    const double centre = rest * (gamma * (1. - beta));
-    const double start = centre - bandwidth / 2.;
-    const double step = bandwidth / count;
-
-    std::vector<double> channels(count), velocities(count);
-    for (std::size_t channel = 0; channel < count; ++channel) {
-        const double frequency = start + (count - 1 - channel) * step;
-        channels[channel] = channel + 1;
-        velocities[channel] = -speedOfLight * (frequency / rest - 1.);
-    }
-    observation.channels = SharedAxis(std::move(channels));
-    observation.velocityKmPerSecond = SharedAxis(std::move(velocities));
-}
-
 std::string trimmed(std::string value)
 {
     const auto first = value.find_first_not_of(" \t\r\n");
@@ -228,6 +204,52 @@ double numberOrNaN(const MetadataValue* value)
 {
     const auto* number = value ? std::get_if<double>(value) : nullptr;
     return number ? *number : std::numeric_limits<double>::quiet_NaN();
+}
+
+SpectralAxis inputCalibration(const Observation& observation, double tracking, std::size_t n)
+{
+    const double rest = observation.restFrequencyMHz;
+    const auto* match = observation.metadataValue("GRIDMATCH");
+    if (!match || !std::holds_alternative<bool>(*match) || !observation.metadataValue("VEL_BEG"))
+        return SpectralAxis::fullBand(n, rest, observation.bandwidthMHz, tracking);
+
+    // Independent redundant declarations identify LHC row centres. A false
+    // GRIDMATCH does not authorize shifting the second polarization.
+    auto number = [&](const char* key) {
+        const double value = numberOrNaN(observation.metadataValue(key));
+        if (!std::isfinite(value))
+            throw std::invalid_argument(std::string("Missing or invalid row calibration ") + key);
+        return value;
+    };
+    const double first = number("FRQ_BEG"), last = number("FRQ_END");
+    const double low = number("VEL_END"), high = number("VEL_BEG");
+    if (last <= first || high <= low || std::abs(number("FREQ1") - rest * 1e6) > 1e-5 ||
+        std::abs(last - first - observation.bandwidthMHz) > 1e-9 ||
+        std::abs(number("FRQ_MID") - (first + last) / 2) > 1e-9 ||
+        std::abs(first - number("FRQ_MIN1")) > 1e-9 || std::abs(last - number("FRQ_MAX1")) > 1e-9 ||
+        std::abs(low - number("VEL_MIN1")) > 1e-8 || std::abs(high - number("VEL_MAX1")) > 1e-8 ||
+        std::abs(low - SpectralAxis::c * (1 - last / rest)) > 1e-8 ||
+        std::abs(high - SpectralAxis::c * (1 - first / rest)) > 1e-8)
+        throw std::invalid_argument("Conflicting LHC row calibration");
+    return {n, rest, (n - 1.) / 2, (low + high) / 2, (high - low) / (n - 1), "rt4-row-centres-v1"};
+}
+
+void setAxes(Observation& observation, double velocity, std::size_t count)
+{
+    try {
+        observation.inputAxis = inputCalibration(observation, velocity, count);
+    } catch (const std::invalid_argument& error) {
+        observation.axisWarning = error.what();
+        observation.inputAxis = SpectralAxis::fullBand(count, observation.restFrequencyMHz,
+                                                       observation.bandwidthMHz, velocity);
+    }
+    std::vector<double> channels(count), velocities(count);
+    for (std::size_t channel = 0; channel < count; ++channel) {
+        channels[channel] = channel + 1;
+        velocities[channel] = observation.inputAxis.center(channel);
+    }
+    observation.channels = SharedAxis(std::move(channels));
+    observation.velocityKmPerSecond = SharedAxis(std::move(velocities));
 }
 
 std::string legacyText(const MetadataValue& value)
@@ -598,9 +620,8 @@ void readFits(Observation& observation)
     const double tracking = observation.systemicVelocityKmPerSecond + observation.dopplerTotalKmPerSecond;
     if (!std::isfinite(tracking) || std::abs(tracking) >= 299792.458)
         requiredFitsError("VSYS / DOPP_VTO", "combined tracking speed must be below the speed of light");
-    setAxes(observation, tracking, count);
-
     readFitsMetadata(handle, observation, 1);
+    setAxes(observation, tracking, count);
     if (const auto* source = observation.metadataValue("OBJECT")) setSource(observation, *source);
     const double first = numberOrNaN(observation.metadataValue("TSYS1"));
     const double second = numberOrNaN(observation.metadataValue("TSYS2"));

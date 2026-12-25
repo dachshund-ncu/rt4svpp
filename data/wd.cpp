@@ -65,6 +65,7 @@ void spectral_container::writeDynamicSpectrum(int min_epoch, int max_epoch, Inte
     if (!legacy) dynSpecFile.imbue(std::locale::classic());
     // nagłówek
     ExportTable table(dynSpecFile, exportSeparator());
+    table.axisProvenance(observations(), min_epoch - 1, max_epoch);
     table.noiseProvenance(noiseEstimator(), rmsWindows());
     const auto unit = diagnostic.label();
     const bool mixed = diagnostic.mixed();

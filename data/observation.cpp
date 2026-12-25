@@ -28,9 +28,9 @@ const std::vector<MetadataField> fields{
     {"RESTFRQ", "Declared rest frequency", "Hz", Group::Spectral, Type::Number},
     {"OBSFREQ", "Declared observing frequency", "Hz", Group::Spectral, Type::Number},
     {"FRQ_RANG", "Declared bandwidth", "MHz", Group::Spectral, Type::Number},
-    {"FRQ_BEG", "Frequency at first FITS row", "MHz", Group::Spectral, Type::Number, 1, true},
+    {"FRQ_BEG", "Declared frequency start", "MHz", Group::Spectral, Type::Number, 1, true},
     {"FRQ_MID", "Center frequency", "MHz", Group::Spectral, Type::Number},
-    {"FRQ_END", "Frequency at last FITS row", "MHz", Group::Spectral, Type::Number, 1, true},
+    {"FRQ_END", "Declared frequency end", "MHz", Group::Spectral, Type::Number, 1, true},
     {"VEL_BEG", "Velocity at first FITS row", "km/s", Group::Spectral, Type::Number},
     {"VEL_END", "Velocity at last FITS row", "km/s", Group::Spectral, Type::Number},
     {"VSYS", "Systemic velocity", "km/s", Group::Spectral, Type::Number},
@@ -183,6 +183,13 @@ std::vector<ObservationProperty> Observation::propertyRows() const
     add(Group::Spectral, "Systemic velocity", systemicVelocityKmPerSecond, "km/s", declaration("VSYS", 1));
     if (fits)
         add(Group::Spectral, "Total Doppler term", dopplerTotalKmPerSecond, "km/s", declaration("DOPP_VTO", 1));
+    if (!axisWarning.empty()) add(Group::Spectral, "Calibration warning", axisWarning);
+    if (inputAxis.count) {
+        add(Group::Spectral, "Velocity convention", std::string(inputAxis.convention));
+        add(Group::Spectral, "Reference channel (one-based)", inputAxis.referenceIndex + 1.);
+        add(Group::Spectral, "Reference velocity", inputAxis.referenceKms, "km/s");
+        add(Group::Spectral, "Velocity step", inputAxis.stepKms, "km/s");
+    }
     if (velocityKmPerSecond.size()) {
         const double first = velocityKmPerSecond.front(), last = velocityKmPerSecond.back();
         add(Group::Spectral, "Desktop velocity minimum", std::min(first, last), "km/s", "Physical channel center");

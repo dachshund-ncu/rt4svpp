@@ -243,6 +243,7 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(integ, exportSeparator());
+    table.axisProvenance(observations(), 0, observations().size());
     table.noiseProvenance(noiseEstimator(), rmsWindows());
     const auto unit = intensityUnit();
     const bool mixed = mixedUnits();

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <numeric>
 #include <set>
@@ -214,12 +215,26 @@ void monitor(const std::vector<std::string>& paths)
             const auto& c=*it;
             auto base=stem+"-"+polarizationName(c.polarization)+"-"+c.observable().id;
             c.write(data,base+".csv");
+            // A narrow window can omit every half-height crossing.
+            std::set<double> epochs;
+            for (std::size_t i=0; i<c.size(); ++i)
+                if (std::isfinite(c.sample(i).value)) epochs.insert(c.sample(i).mjd);
+            if (epochs.size()<4) {
+                std::cout << base << ": insufficient finite epochs for GLS: " << epochs.size() << '\n';
+                continue;
+            }
             for (bool weighted : {false,true}) {
                 if (weighted && !c.hasUncertainty()) continue;
                 auto p=time_series::prepare(std::make_shared<const Snapshot>(c),
                     {0,100000,weighted,weighted,.12});
                 const auto grid=time_series::makeGrid(p,100,800,4);
                 auto scan=time_series::scan(std::move(p),grid,2);
+                if (c.kind==Kind::VelocityIntegral && c.polarization==StokesI) {
+                    std::ofstream trials(base+(weighted?"-weighted-gls.csv":"-gls.csv"));
+                    trials << std::setprecision(17) << "frequency,power\n";
+                    for (const auto& trial:scan.trials)
+                        trials << trial.frequency << ',' << trial.power << '\n';
+                }
                 const auto period=1/scan.trials.at(scan.peaks.at(0)).frequency;
                 time_series::exportResult(scan,time_series::ExportKind::Folded,period,scan.input.origin,false,
                     base,base+(weighted?"-weighted.csv":"-fold.csv"),',',false);

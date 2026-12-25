@@ -79,7 +79,7 @@ int main(int argc, char** argv)
         string("SRC_RA","00:00:00"); string("SRC_DEC","+00:00:00"); string("MOLECULE","test");
         std::vector<double> l(g.count), r(g.count);
         for (int j=0;j<g.count;++j) {
-            const double v = g.centre + (j+1-g.count/2.0)*g.spacing;
+            const double v = g.centre + (j-g.count/2)*g.spacing;
             const double value = 1 + 12*std::exp(-std::pow((v-1.2)/.4,2));
             l[g.count-1-j]=g.wide ? value : static_cast<float>(value);
             r[g.count-1-j]=g.wide ? value+2 : static_cast<float>(value+2);
@@ -92,7 +92,7 @@ int main(int argc, char** argv)
         auto obs=observation_io::read(path);
         if (obs.velocityKmPerSecond.size()!=static_cast<std::size_t>(g.count)) throw std::runtime_error("count mismatch");
         for (int j=0;j<g.count;++j) {
-            const double v=g.centre+(j+1-g.count/2.0)*g.spacing;
+            const double v=g.centre+(j-g.count/2)*g.spacing;
             const bool edge=j<24 || j>=g.count-24;
             const bool null=missing && j==g.count-g.count/2;
             if (std::abs(obs.velocityKmPerSecond[j]-v)>1e-8 ||

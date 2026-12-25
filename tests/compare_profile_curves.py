@@ -6,6 +6,9 @@ import sys
 
 from ncu_salsa_rt4 import FitsSpectrum
 import numpy as np
+from ncu_salsa_rt4.time_series_analysis import (
+    TimeSeries, TimeSeriesSelection, FrequencyGrid, prepare_time_series, generalized_lomb_scargle,
+)
 from rt4_online.api.analysis import native_interval, physical_integration
 from rt4_online.datasets import Dataset
 
@@ -71,7 +74,21 @@ for w, (lo, hi) in enumerate([(-4.25, -3.90), (-2.70, -2.25), (-8., 3.)], 1):
                 else:
                     assert isnan(error)
             missing[kind].append(sum(not isfinite(float(r["value"])) for r in collected))
+            if len(accepted) < 4:
+                assert not (directory / (name+"-fold.csv")).exists()
+                continue
             for mode in (["fold", "weighted"] if integral else ["fold"]):
+                if integral and pol == "I":
+                    weighted = mode == "weighted"
+                    trial = rows(name + ("-weighted-gls" if weighted else "-gls"))
+                    freq = FrequencyGrid.from_frequencies([float(t["frequency"]) for t in trial])
+                    source = TimeSeries.from_arrays(online["mjd"], online["amplitude"][pol], online["rms"][pol])
+                    prepared = prepare_time_series(source, TimeSeriesSelection(0., 100000., weighted, weighted, .12))
+                    power = generalized_lomb_scargle(prepared, freq).power
+                    expected = np.array([float(t["power"]) for t in trial])
+                    print("GLS", w, mode, len(trial), np.nanmax(abs(power - expected)))
+                    assert np.nanargmax(power) == np.nanargmax(expected)
+                    np.testing.assert_allclose(power, expected, rtol=0, atol=1e-6)
                 for folded, row in zip(rows(name+"-"+mode), accepted.values(), strict=True):
                     for key in ("observation_number", "observation_path", "MJD", "unit", "uncertainty_available"):
                         assert folded[key] == row[key]

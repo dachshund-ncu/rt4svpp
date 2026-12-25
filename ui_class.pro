@@ -86,6 +86,7 @@ HEADERS += \
     UI/time_series_widget.h \
     data/light_curve.h \
     data/time_series_analysis.h \
+    data/spectral_axis.h \
     data/velocity_grid.h \
     data/temporal_coverage.h \
     data/spectrum_mesh.h \

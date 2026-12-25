@@ -112,6 +112,19 @@ public:
         }
     }
 
+    void axisProvenance(const std::vector<Observation>& observations, std::size_t begin, std::size_t end)
+    {
+        if (isCsv() || begin >= end) return;
+        const std::string_view first = observations.at(begin).inputAxis.convention;
+        bool mixed = false;
+        for (auto i = begin + 1; i < end; ++i)
+            mixed |= first != observations.at(i).inputAxis.convention;
+        output << "# velocity_axis = " << (mixed ? "mixed" : first) << '\n';
+        if (mixed)
+            for (auto i = begin; i < end; ++i)
+                output << "# axis_epoch " << i+1 << ' ' << observations[i].inputAxis.convention << '\n';
+    }
+
     void noiseProvenance(NoiseEstimator estimator, const std::array<int, 4>& windows,
                          bool commentPreamble = false)
     {

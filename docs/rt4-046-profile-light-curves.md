@@ -381,3 +381,5 @@ QT_QPA_PLATFORM=offscreen RT4SVPP_PROFILE_ARCHIVE="$A" \
 sha256sum --quiet -c "$B/fits.sha256"
 git diff --check
 ```
+
+The original comparison above predates the [RT4-014 calibration](rt4-014.md).

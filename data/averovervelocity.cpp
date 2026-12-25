@@ -144,6 +144,7 @@ void spectral_container::exportVelocityAverage(const VelocityAverage& result, bo
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(averVel, exportSeparator());
+    table.axisProvenance(observations(), 0, observations().size());
     table.noiseProvenance(result.noiseEstimator, result.noiseWindows);
     const bool mixed = result.unitDiagnostic().mixed();
     table.intensityComment(result.intensityUnit);

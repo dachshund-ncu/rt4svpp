@@ -2,6 +2,7 @@
 #define RT4SV_OBSERVATION_H
 
 #include "spectral_storage.h"
+#include "spectral_axis.h"
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -96,6 +97,8 @@ struct Observation
 {
     std::array<SampleRow, polarizationCount> flux;
     SharedAxis velocityKmPerSecond;
+    SpectralAxis inputAxis;
+    std::string axisWarning;
     SharedAxis channels;
     // Empty means undeclared; never infer or convert intensity units.
     std::string intensityUnit;
