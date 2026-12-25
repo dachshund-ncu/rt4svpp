@@ -1,6 +1,7 @@
 #include "data/spectral_axis.h"
 #include "data/velocity_grid.h"
 #include <fstream>
+#include <string_view>
 #include <stdexcept>
 
 int main(int argc, char** argv)
@@ -11,7 +12,11 @@ int main(int argc, char** argv)
     double rest, bw, vs, dop, ref, v, step;
     while (input >> n >> rest >> bw >> vs >> dop >> ref >> v >> step) {
         const auto axis = SpectralAxis::fullBand(n, rest/1e6, bw, vs+dop);
+        if (std::string_view(axis.convention) != "rt4-full-band-v2")
+            throw std::runtime_error("Missing RT4-014 coordinate provenance");
         const auto reversed = axis.reversed();
+        if (reversed.referenceIndex + 1 != n - n / 2 || reversed.stepKms != -axis.stepKms)
+            throw std::runtime_error("Incorrect FITS tuning row or signed step");
         std::vector<double> x(n);
         for (std::size_t i = 0; i < n; ++i) {
             x[i] = axis.center(i);

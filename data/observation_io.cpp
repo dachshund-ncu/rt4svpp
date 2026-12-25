@@ -209,12 +209,22 @@ double numberOrNaN(const MetadataValue* value)
 SpectralAxis inputCalibration(const Observation& observation, double tracking, std::size_t n)
 {
     const double rest = observation.restFrequencyMHz;
-    const auto* match = observation.metadataValue("GRIDMATCH");
-    if (!match || !std::holds_alternative<bool>(*match) || !observation.metadataValue("VEL_BEG"))
+    const auto* policy = observation.metadataValue("RT4AXIS");
+    const auto* ref = observation.metadataValue("RT4REF");
+    if (policy && !std::holds_alternative<std::string>(*policy))
+        throw std::runtime_error("Malformed RT4AXIS declaration");
+    const std::string_view kind = policy ? std::string_view(std::get<std::string>(*policy)) : "rt4-full-band-v2";
+    if (kind == "rt4-full-band-v2") {
+        if (ref && numberOrNaN(ref) != double(n - n / 2))
+            throw std::runtime_error("RT4REF conflicts with one-based FITS tuning row");
         return SpectralAxis::fullBand(n, rest, observation.bandwidthMHz, tracking);
-
-    // Independent redundant declarations identify LHC row centres. A false
-    // GRIDMATCH does not authorize shifting the second polarization.
+    }
+    if (ref) throw std::runtime_error("Unexpected RT4REF on an independently calibrated axis");
+    if (kind == "rt4-explicit-v1")
+        return {n, rest, 0., 0., 0., "rt4-explicit-v1"};
+    if (kind != "rt4-row-centres-v1")
+        throw std::runtime_error("Unknown RT4AXIS");
+    // Only a declared linear calibration may use the endpoint span.
     auto number = [&](const char* key) {
         const double value = numberOrNaN(observation.metadataValue(key));
         if (!std::isfinite(value))
@@ -234,19 +244,51 @@ SpectralAxis inputCalibration(const Observation& observation, double tracking, s
     return {n, rest, (n - 1.) / 2, (low + high) / 2, (high - low) / (n - 1), "rt4-row-centres-v1"};
 }
 
-void setAxes(Observation& observation, double velocity, std::size_t count)
+void setAxes(Observation& observation, double velocity, std::size_t count, fitsfile* file = nullptr)
 {
-    try {
-        observation.inputAxis = inputCalibration(observation, velocity, count);
-    } catch (const std::invalid_argument& error) {
-        observation.axisWarning = error.what();
-        observation.inputAxis = SpectralAxis::fullBand(count, observation.restFrequencyMHz,
-                                                       observation.bandwidthMHz, velocity);
-    }
+    const auto& axis = observation.inputAxis = inputCalibration(observation, velocity, count);
     std::vector<double> channels(count), velocities(count);
-    for (std::size_t channel = 0; channel < count; ++channel) {
-        channels[channel] = channel + 1;
-        velocities[channel] = observation.inputAxis.center(channel);
+    if (axis.stepKms == 0.) {
+        int status = 0, column = 0, type = 0, anyNull = 0;
+        long repeat = 0, width = 0;
+        char key[] = "RT4VEL1";
+        fits_get_colnum(file, CASESEN, key, &column, &status);
+        fits_get_coltype(file, column, &type, &repeat, &width, &status);
+        char unit[FLEN_VALUE] = {};
+        const auto keyUnit = "TUNIT" + std::to_string(column);
+        fits_read_key(file, TSTRING, keyUnit.c_str(), unit, nullptr, &status);
+        if (status || repeat != 1 || type != TDOUBLE || std::string_view(unit) != "km/s")
+            throw std::runtime_error("Expected scalar RT4VEL1 [km/s]");
+        double missing = NAN;
+        fits_read_col(file, TDOUBLE, column, 1, 1, count, &missing, velocities.data(), &anyNull, &status);
+        if (status || anyNull) throw std::runtime_error("Invalid RT4VEL1 column");
+        std::reverse(velocities.begin(), velocities.end());
+    } else {
+        for (std::size_t i = 0; i < count; ++i) velocities[i] = axis.center(i);
+        if (file && std::string_view(axis.convention) == "rt4-full-band-v2") {
+            const double tune = axis.restMHz * (1. - axis.referenceKms / SpectralAxis::c);
+            auto check = [&](const char* key, double expected, double tolerance) {
+                if (const auto* value = observation.metadataValue(key))
+                    if (observation.axisWarning.empty() && !(std::abs(numberOrNaN(value)-expected) <= tolerance))
+                        observation.axisWarning = std::string(key) + " inconsistent with full-band tuning";
+            };
+            check("RESTFRQ", axis.restMHz * 1e6, 1e-5);
+            check("FREQ1", axis.restMHz * 1e6, 1e-5);
+            check("FRQ_MID", tune, 1e-8);
+            const auto* first = observation.metadataValue("FRQ_BEG");
+            const auto* last = observation.metadataValue("FRQ_END");
+            if (first && last && observation.axisWarning.empty()) {
+                const double span = numberOrNaN(last) - numberOrNaN(first);
+                const double bw = observation.bandwidthMHz;
+                if (!(std::abs(span-bw) <= 1e-8 || std::abs(span-bw*(count-1)/count) <= 1e-8))
+                    observation.axisWarning = "Frequency endpoints inconsistent with FRQ_RANG";
+            }
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        channels[i] = i + 1;
+        if (!std::isfinite(velocities[i]) || (i && velocities[i] <= velocities[i-1]))
+            throw std::runtime_error("Velocity grid must be finite and increasing");
     }
     observation.channels = SharedAxis(std::move(channels));
     observation.velocityKmPerSecond = SharedAxis(std::move(velocities));
@@ -621,7 +663,7 @@ void readFits(Observation& observation)
     if (!std::isfinite(tracking) || std::abs(tracking) >= 299792.458)
         requiredFitsError("VSYS / DOPP_VTO", "combined tracking speed must be below the speed of light");
     readFitsMetadata(handle, observation, 1);
-    setAxes(observation, tracking, count);
+    setAxes(observation, tracking, count, handle);
     if (const auto* source = observation.metadataValue("OBJECT")) setSource(observation, *source);
     const double first = numberOrNaN(observation.metadataValue("TSYS1"));
     const double second = numberOrNaN(observation.metadataValue("TSYS2"));

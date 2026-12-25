@@ -24,7 +24,7 @@ struct SpectralAxis
         const double beta = tracking / c;
         const double tuning = rest * ((1. / std::sqrt(1. - beta * beta)) * (1. - beta));
         return {n, rest, double(n / 2), c * (1. - tuning / rest),
-                c * (bandwidth / n) / rest, "rt4-full-band-v1"};
+                c * (bandwidth / n) / rest, "rt4-full-band-v2"};
     }
 
     SpectralAxis reversed() const

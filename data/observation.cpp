@@ -38,6 +38,8 @@ const std::vector<MetadataField> fields{
     {"DOPP_VSU", "Solar Doppler term", "km/s", Group::Spectral, Type::Number, 1, true},
     {"DOPP_VOB", "Observer Doppler term", "km/s", Group::Spectral, Type::Number, 1, true},
     {"MOLECULE", "Transition", "", Group::Spectral, Type::LegacyText, 1, true},
+    {"RT4AXIS", "Input axis convention", "", Group::Spectral, Type::Text},
+    {"RT4REF", "Tuning row (one-based FITS)", "", Group::Spectral, Type::Number},
     {"GRIDMATCH", "Declared matching grids", "", Group::Spectral, Type::Logical},
     {"TELESCOP", "Telescope", "", Group::Instrument, Type::Text},
     {"INSTRUME", "Instrument", "", Group::Instrument, Type::Text},
@@ -184,7 +186,9 @@ std::vector<ObservationProperty> Observation::propertyRows() const
     if (fits)
         add(Group::Spectral, "Total Doppler term", dopplerTotalKmPerSecond, "km/s", declaration("DOPP_VTO", 1));
     if (!axisWarning.empty()) add(Group::Spectral, "Calibration warning", axisWarning);
-    if (inputAxis.count) {
+    if (inputAxis.count && inputAxis.stepKms == 0.) {
+        add(Group::Spectral, "Velocity convention", std::string(inputAxis.convention));
+    } else if (inputAxis.count) {
         add(Group::Spectral, "Velocity convention", std::string(inputAxis.convention));
         add(Group::Spectral, "Reference channel (one-based)", inputAxis.referenceIndex + 1.);
         add(Group::Spectral, "Reference velocity", inputAxis.referenceKms, "km/s");
