@@ -13,9 +13,101 @@
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QSet>
+#include <QTextDocument>
+#include <QScrollBar>
 
 using namespace light_curve_plot;
 using namespace rt4plot;
+
+// The same rich text layout measures the live heading and the print key.
+// Inspection temporarily uses its rectangle, so the axes never move on hover.
+static void setCaption(QTextDocument& doc,const QFont& font,const QString& html)
+{
+    doc.setDocumentMargin(0);
+    doc.setDefaultFont(font);
+    doc.setHtml(html);
+}
+
+class CurveHeading final : public QWidget {
+    QTextDocument text_;
+public:
+    QLabel* readout=new QLabel(this);
+    explicit CurveHeading(QWidget* parent,QScrollArea* scroller=nullptr):QWidget(parent),scroller_(scroller) {
+        setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        readout->setObjectName("panelReadout");
+        readout->setTextFormat(Qt::PlainText);
+        readout->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+    }
+    void setContent(const QString& html) {
+        setCaption(text_,font(),html);
+        setAccessibleName(text_.toPlainText().remove(QChar(0x2060)));
+        setToolTip(html);
+        fit();
+        inspect({});
+    }
+    void inspect(const QString& value) {
+        readout->setText(fontMetrics().elidedText(value,Qt::ElideRight,width()));
+        update();
+    }
+private:
+    QScrollArea* scroller_;
+    void fit() {
+        text_.setTextWidth(std::max(100,width()));
+        setFixedHeight(qCeil(text_.size().height())+4);
+        if(scroller_) scroller_->setFixedHeight(std::min(height(),fontMetrics().lineSpacing()*5+4));
+    }
+    void resizeEvent(QResizeEvent*) override {
+        fit();
+        readout->setGeometry(rect());
+    }
+    void paintEvent(QPaintEvent*) override {
+        if(!readout->text().isEmpty()) return;
+        QPainter painter(this);
+        painter.translate(0,2);
+        text_.drawContents(&painter);
+    }
+};
+
+QString LightCurvePanels::caption(QString title,const QList<unsigned>& ids,bool white,bool single,bool showKey) const
+{
+    const auto ink=white?"#20242a":dark_?"#ffffff":"#514349";
+    QStringList parts;
+    if(!single && !ids.isEmpty()) {
+        const auto& first=trace(ids.first());
+        if(title==first.title || title==first.graph->name()) title.clear();
+        if(!title.isEmpty()) title+=" · ";
+        title+=first.axis;
+    }
+    if(!title.isEmpty()) parts.append("<b>"+title.toHtmlEscaped()+"</b>");
+    int visible=0;
+    for(auto id:ids) {
+        const auto& t=trace(id);
+        if(!t.visible) continue;
+        ++visible;
+        if(!showKey) continue;
+        auto color=t.graph->pen().color();
+        if(white && color.lightness()>145) color=color.darker(165);
+        QString name=t.graph->name();
+        if(!single && name.startsWith("Integral ")) name.remove(0,9);
+        if(!single && name.startsWith("FWHM ")) name.remove(0,5);
+        parts.append(QStringLiteral("<span style='color:%1'>●</span>&nbsp;[%2]&nbsp;%3")
+                     .arg(color.name()).arg(id).arg(name.toHtmlEscaped().replace(" ","&nbsp;").replace("km/s","km/&#8288;s")));
+    }
+    if(!visible) parts.append(tr("No visible curves"));
+    return QStringLiteral("<span style='color:%1'>%2</span>").arg(ink,parts.join(" &nbsp; "));
+}
+
+static void timeAxes(Chart* chart,bool first,bool last,bool scrolling=false)
+{
+    // Keep tick generation and grid geometry identical on the interior axes.
+    chart->xAxis2->setVisible(first);
+    chart->xAxis->setTickLabels(last || scrolling);
+    chart->xAxis->setLabel(last || scrolling ? "MJD" : "");
+    const int edge=chart->fontMetrics().height()/2+3;
+    chart->axisRect()->setMinimumMargins({36,edge,12,edge});
+    // The scrollbar must not change its own threshold.
+    chart->setMinimumHeight(120+(first+last)*(2*chart->fontMetrics().height()+8));
+}
 
 LightCurvePanels::LightCurvePanels(Chart* single,QVBoxLayout* layout,QComboBox* groups)
     : QScrollArea(single->parentWidget()), single_(single), groups_(groups)
@@ -26,13 +118,24 @@ LightCurvePanels::LightCurvePanels(Chart* single,QVBoxLayout* layout,QComboBox* 
     auto* body=new QWidget;
     grid_=new QGridLayout(body);
     grid_->setContentsMargins(0,0,0,0);
-    grid_->setSpacing(6);
+    grid_->setSpacing(2);
     empty_=new QLabel(tr("No visible panels. Add curves or open Manage panels."),body);
     empty_->setAlignment(Qt::AlignCenter);
     body->setObjectName("curvePanelSurface");
     body->setAttribute(Qt::WA_StyledBackground);
     setWidget(body);
     hide();
+    singleKey_=new QScrollArea(single->parentWidget());
+    singleKey_->setFrameShape(QFrame::NoFrame);
+    singleKey_->setWidgetResizable(true);
+    singleKey_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    singleHeading_=new CurveHeading(singleKey_,singleKey_);
+    singleKey_->setWidget(singleHeading_);
+    singleKey_->viewport()->setAutoFillBackground(false);
+    singleHeading_->setAutoFillBackground(false);
+    layout->insertWidget(layout->indexOf(single),singleKey_);
+    singleKey_->hide();
+    connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,&LightCurvePanels::updateTimeAxes);
     layout->addWidget(this,1);
     auto* row=new QHBoxLayout;
     layout->insertLayout(0,row);
@@ -99,51 +202,37 @@ void LightCurvePanels::theme(Chart* plot,bool dark,bool white)
 LightCurvePanels::Panel& LightCurvePanels::create(QString title)
 {
     auto* card=new QWidget(widget());
-    card->setMinimumSize(420,298);
+    card->setMinimumWidth(360);
     auto* layout=new QVBoxLayout(card);
-    layout->setContentsMargins(3,2,3,2);
-    layout->setSpacing(2);
+    layout->setContentsMargins(2,0,2,0);
+    layout->setSpacing(0);
     auto* row=new QHBoxLayout;
-    auto* heading=new QLabel(card);
-    heading->setTextFormat(Qt::PlainText);
-    heading->setProperty("textRole","title");
-    heading->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    auto* heading=new CurveHeading(card);
     row->addWidget(heading,1);
     auto* reset=new QPushButton(tr("Reset Y"),card);
     reset->setObjectName("resetPanelY");
+    reset->setStyleSheet("QPushButton {min-height: 0; padding: 2px 9px; border-radius: 10px;}");
     row->addWidget(reset);
     layout->addLayout(row);
-    auto* legend=new QLabel(card);
-    legend->setTextFormat(Qt::RichText);
-    legend->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    layout->addWidget(legend);
     auto* chart=new Chart(card,&single_->resources(),nullptr,applicationPlotBackend());
     chart->setObjectName("curvePanelPlot");
     chart->setInteractions(Chart::Zoom|Chart::Drag);
     chart->axisRect()->setRangeDrag(Qt::Horizontal|Qt::Vertical);
     chart->axisRect()->setRangeZoom(Qt::Horizontal|Qt::Vertical);
     chart->setSelectionRectMode(Chart::BoxZoom);
-    chart->xAxis->setLabel(tr("MJD"));
     chart->xAxis->setNumberFormat("f");
     decimal_year_axis::install(chart);
     chart->installEventFilter(this);
-    chart->setMinimumHeight(190);
     layout->addWidget(chart,1);
     auto* cursor=new QWidget(chart);
     cursor->setObjectName("mjdCursor");
     cursor->setAttribute(Qt::WA_TransparentForMouseEvents);
     cursor->hide();
-    auto* readout=new QLabel(card);
-    readout->setObjectName("panelReadout");
-    readout->setTextFormat(Qt::PlainText);
-    readout->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    readout->setMinimumHeight(readout->fontMetrics().height()+2);
-    layout->addWidget(readout);
     connect(reset,&QPushButton::clicked,this,[this,chart]{
         for(auto& p:panels_) if(p.chart==chart) resetY(p);
     });
     connect(chart->xAxis,&ChartAxis::rangeChanged,this,[this](Range r){if(!syncing_) shareTime(r);});
-    panels_.append(Panel{{},title,{},card,chart,heading,legend,readout,cursor});
+    panels_.append(Panel{{},title,{},card,chart,heading,cursor});
     return panels_.last();
 }
 
@@ -154,17 +243,22 @@ void LightCurvePanels::erase(int i)
     delete p.card;
 }
 
-void LightCurvePanels::sync(QList<Trace> traces,bool dark)
+void LightCurvePanels::sync(QList<Trace> traces,bool dark,bool legend)
 {
     if(widget()->styleSheet().isEmpty() || dark!=dark_)
         widget()->setStyleSheet(dark ? "QWidget#curvePanelSurface {background:#252525;}" :
                                        "QWidget#curvePanelSurface {background:#fbf0f3;}");
     dark_=dark;
+    legend_=legend;
     QSet<unsigned> live;
     for(const auto& t:traces) live.insert(t.id);
     bool changed=traces.size()!=traces_.size();
     for(const auto& t:traces_) changed|=!live.contains(t.id);
     traces_=std::move(traces);
+    QList<unsigned> singleIds;
+    for(const auto& t:traces_) if(t.graph->visible()) singleIds.append(t.id);
+    singleHeading_->setContent(caption({},singleIds,false,true,legend_));
+    singleKey_->setVisible(!multi() && legend_ && !traces_.isEmpty());
     if(changed) {
         for(int i=panels_.size()-1;i>=0;--i) {
             auto& p=panels_[i];
@@ -220,6 +314,7 @@ void LightCurvePanels::arrange()
     manage_->setEnabled(!traces_.isEmpty());
     resetTime_->setVisible(active);
     single_->setVisible(!active);
+    singleKey_->setVisible(!active && legend_ && !traces_.isEmpty());
     const int count=std::count_if(panels_.begin(),panels_.end(),[](const auto& p){return p.enabled;});
     export_->setEnabled(!traces_.isEmpty() && (!active || count));
     while(grid_->count()) delete grid_->takeAt(0);
@@ -235,8 +330,23 @@ void LightCurvePanels::arrange()
         charts.append(p.chart);
     }
     Chart::shareHorizontalMargins(charts);
+    updateTimeAxes();
     inspect(NAN);
     for(auto& p:panels_) refresh(p);
+}
+
+void LightCurvePanels::updateTimeAxes()
+{
+    const int count=std::count_if(panels_.cbegin(),panels_.cend(),[](const auto& p){return p.enabled;});
+    const int cols=columns(count);
+    int i=0;
+    for(const auto& p:panels_) if(p.enabled) {
+        const bool scrolling=verticalScrollBar()->maximum()>0;
+        timeAxes(p.chart,i<cols,i+cols>=count,scrolling);
+        p.chart->yAxis->ticker()->setTickCount(scrolling ? 2 : 4);
+        p.chart->replot(Chart::Queued);
+        ++i;
+    }
 }
 
 static void copyTrace(Chart* chart,int index,const LightCurvePanels::Trace& t,bool white=false)
@@ -275,10 +385,9 @@ void LightCurvePanels::refresh(Panel& p)
     auto* c=p.chart;
     theme(c,dark_);
     p.cursor->setStyleSheet(dark_?"background:#ffcc80":"background:#73401c");
-    p.heading->setText(p.title);
-    p.heading->setToolTip(p.title);
+    p.heading->setContent(caption(p.title,p.ids,false,false,legend_));
     c->host()->setDiagnosticName(p.title);
-    c->yAxis->setLabel(p.ids.isEmpty()?QString():trace(p.ids.first()).axis);
+
     if(time_) c->xAxis->setRange(*time_);
     while(c->graphCount()>p.ids.size()) {
         c->removePlottable(static_cast<ErrorSeries*>(c->plottable(c->plottableCount()-1)));
@@ -287,17 +396,6 @@ void LightCurvePanels::refresh(Panel& p)
     int i=0;
     for(auto id:p.ids) copyTrace(c,i++,trace(id));
     c->legend->setVisible(false);
-    QStringList entries;
-    for(auto id:p.ids) {
-        const auto& t=trace(id);
-        if(t.visible) entries.append(QStringLiteral("<span style='color:%1'>●</span> [%2] %3")
-            .arg(t.graph->pen().color().name()).arg(id).arg(t.graph->name().toHtmlEscaped()));
-    }
-    p.legend->setVisible(single_->legend->visible() && !entries.isEmpty());
-    p.legend->setText(entries.join("<br>"));
-    p.legend->setToolTip(p.legend->text());
-    p.readout->setMinimumHeight(std::max(1,int(entries.size()))*p.readout->fontMetrics().lineSpacing()+3);
-    p.readout->setText(entries.isEmpty()?tr("No visible curves"):QString());
     p.cursor->hide();
     p.chart->setToolTip({});
     c->replot(Chart::Queued);
@@ -366,11 +464,10 @@ void LightCurvePanels::inspect(double mjd)
 {
     for(auto& p:panels_) {
         p.cursor->hide();
-        p.readout->clear();
+        p.heading->inspect({});
         p.chart->setToolTip({});
         bool any=false;
         for(int i=0;i<p.chart->graphCount();++i) any|=p.chart->graph(i)->visible();
-        if(!any) p.readout->setText(tr("No visible curves"));
         if(!p.enabled || !std::isfinite(mjd)) continue;
         auto* axis=p.chart->xAxis;
         const auto rect=p.chart->axisRect()->rect();
@@ -397,10 +494,10 @@ void LightCurvePanels::inspect(double mjd)
                     QString::number(point.value,'g',9),std::isfinite(error)?tr(" ± %1").arg(error,0,'g',6):QString(),t.unit);
             }
             if(sample.isEmpty()) sample=tr("MJD %1 · No nearby measurement").arg(mjd,0,'g',14);
-            rows.append(tr("[%1] %2 · %3").arg(id).arg(sample,t.graph->name()));
+            rows.append(tr("[%1] %2").arg(id).arg(sample));
             details.append(t.graph->name()+" · "+sample);
         }
-        p.readout->setText(rows.join("\n"));
+        p.heading->inspect(rows.join("    "));
         p.chart->setToolTip(details.join("\n"));
     }
 }
@@ -557,21 +654,33 @@ bool LightCurvePanels::saveFigure(const QString& path,bool white)
     if(multi()) {
         for(const auto& p:panels_) if(p.enabled) tiles.append({p.title,p.chart,p.ids});
     } else {
-        Tile tile{tr("Light Curve"),single_,{}};
+        Tile tile{{},single_,{}};
         for(const auto& t:traces_) if(t.graph->visible()) tile.ids.append(t.id);
         tiles.append(tile);
     }
     if(tiles.isEmpty()) return false;
-    const bool legend=single_->legend->visible();
     const int cols=columns(tiles.size()), rows=(tiles.size()+cols-1)/cols;
     const int width=cols==1 ? 1080 : 840;
-    int legendRows=0;
-    for(const auto& tile:tiles) if(legend) {
-        const int count=std::count_if(tile.ids.cbegin(),tile.ids.cend(),[&](auto id){return trace(id).visible;});
-        legendRows=std::max(legendRows,count);
+    // Only peers in one row share a heading height. A wrapped key in an
+    // earlier row cannot introduce empty space in subsequent rows.
+    std::vector<std::unique_ptr<QTextDocument>> headings;
+    QList<int> keyHeight(rows,0), offset;
+    auto label=font();
+    label.setPixelSize(15);
+    for(const auto& tile:tiles) {
+        const int row=headings.size()/cols;
+        auto& doc=*headings.emplace_back(std::make_unique<QTextDocument>());
+        setCaption(doc,label,caption(tile.title,tile.ids,white,!multi(),true));
+        doc.setTextWidth(width-32);
+        if(!doc.isEmpty()) keyHeight[row]=std::max(keyHeight[row],qCeil(doc.size().height())+6);
     }
-    const int height=432+legendRows*22;
-    const QSize size(cols*width,rows*height);
+    auto chartHeight=[rows](int row) {return 308+(row==0?40:0)+(row==rows-1?40:0);};
+    int total=0;
+    for(int row=0;row<rows;++row) {
+        offset.append(total);
+        total+=keyHeight[row]+chartHeight(row)+12;
+    }
+    const QSize size(cols*width,total);
     const bool night=dark_ && !white;
     const auto background=white?QColor(Qt::white):night?QColor("#252525"):QColor("#fbf0f3");
     // Isolated painter charts borrow the providers. No interaction annotations,
@@ -582,15 +691,17 @@ bool LightCurvePanels::saveFigure(const QString& path,bool white)
         auto* c=new Chart(nullptr,&single_->resources(),nullptr,BackendChoice::Software);
         charts.emplace_back(c);
         linked.append(c);
-        c->resize(width-32,388);
+        const int row=(linked.size()-1)/cols;
+        c->setFont(label);
+        c->resize(width-20,chartHeight(row));
         theme(c,night,white);
-        c->xAxis->setLabel("MJD");
         c->xAxis->setRange(tile.source->xAxis->range());
         c->xAxis->setNumberFormat("f");
         c->xAxis->setNumberPrecision(tile.source->xAxis->numberPrecision());
         c->yAxis->setRange(tile.source->yAxis->range());
         c->yAxis->setLabel(tile.source->yAxis->label());
         decimal_year_axis::install(c);
+        timeAxes(c,row==0,row==rows-1);
         int i=0;
         for(auto id:tile.ids) if(trace(id).visible) copyTrace(c,i++,trace(id),white);
         c->legend->setVisible(false);
@@ -601,29 +712,11 @@ bool LightCurvePanels::saveFigure(const QString& path,bool white)
         painter.setRenderHint(QPainter::Antialiasing);
         for(int i=0;i<tiles.size();++i) {
             painter.save();
-            painter.translate((i%cols)*width+16,(i/cols)*height+4);
-            painter.setPen(night?Qt::white:Qt::black);
-            auto title=font(); title.setBold(true);title.setPixelSize(17);
-            painter.setFont(title);
-            painter.drawText(QRect(0,0,width-32,32),Qt::AlignCenter,tiles[i].title);
-            // Reserve legend space outside the axes so extreme points remain visible.
-            auto label=font();
-            label.setPixelSize(14);
+            const int row=i/cols;
+            painter.translate((i%cols)*width+10,offset[row]+6);
+            headings[i]->drawContents(&painter);
             painter.setFont(label);
-            for(int j=0;legend && j<charts[i]->graphCount();++j) {
-                const auto* graph=charts[i]->graph(j);
-                const int y=32+j*22;
-                const int x=std::max(0,(width-76-painter.fontMetrics().horizontalAdvance(graph->name()))/2);
-                painter.save();
-                painter.setPen(graph->pen());
-                painter.setBrush(graph->pen().color());
-                if(graph->lineStyle()==Series::Connected) painter.drawLine(x,y+11,x+30,y+11);
-                if(graph->scatterStyle().shape()==MarkerStyle::Disc) painter.drawEllipse(QPoint(x+15,y+11),2,2);
-                painter.restore();
-                painter.drawText(QRect(x+40,y,width-72-x,22),Qt::AlignVCenter,graph->name());
-            }
-            painter.setFont(single_->font());
-            painter.translate(0,32+legendRows*22);
+            painter.translate(0,keyHeight[row]);
             charts[i]->renderToPainter(painter,charts[i]->size(),ratio);
             painter.restore();
         }

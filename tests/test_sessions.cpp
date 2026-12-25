@@ -5654,8 +5654,15 @@ private slots:
         QCOMPARE(amp->graphCount(),2);
         QCOMPARE(integral->graphCount(),2);
         QCOMPARE(stacked[2]->graphCount(),2);
-        QVERIFY(stacked[2]->yAxis->label().contains("velocity"));
-        QVERIFY(stacked[3]->yAxis->label().contains("FWHM"));
+        for(int i=0;i<stacked.size();++i) {
+            QCOMPARE(stacked[i]->xAxis2->visible(),i==0);
+            QCOMPARE(stacked[i]->xAxis->tickLabels(),i==stacked.size()-1);
+            QCOMPARE(stacked[i]->xAxis->tickVector(),amp->xAxis->tickVector());
+            const auto heading=stacked[i]->parentWidget()->findChild<QLabel*>("panelReadout")->parentWidget()->accessibleName();
+            if(i==2) QVERIFY(heading.contains("velocity"));
+            if(i==3) QVERIFY(heading.contains("FWHM"));
+            QVERIFY(heading.contains("km/s"));
+        }
         QCOMPARE(amp->graph(1)->data()->revision(),lc->plot->graph(1)->data()->revision());
         QVERIFY(!static_cast<rt4plot::ErrorSeries*>(stacked[2]->plottable(2))->visible());
         if(qEnvironmentVariableIsSet("RT4SVPP_PROFILE_GPU")) QTRY_VERIFY(amp->host()->lastFrame().gpu);
@@ -5668,6 +5675,7 @@ private slots:
             QCOMPARE(c->axisRect()->rect().left(),amp->axisRect()->rect().left());
             QCOMPARE(c->axisRect()->rect().right(),amp->axisRect()->rect().right());
         }
+        const auto initialRect=amp->axisRect()->rect();
         auto center=integral->axisRect()->rect().center();
         QWheelEvent wheel(center,integral->mapToGlobal(center),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
         QApplication::sendEvent(integral,&wheel);
@@ -5699,6 +5707,8 @@ private slots:
         QApplication::sendEvent(amp,&move);
         for(auto* c:stacked) QVERIFY(c->findChild<QWidget*>("mjdCursor")->isVisible());
         QVERIFY(amp->parentWidget()->findChild<QLabel*>("panelReadout")->text().contains("MJD"));
+        QTest::qWait(50);
+        QCOMPARE(amp->axisRect()->rect(),initialRect);
         const auto captures=qEnvironmentVariable("RT4SVPP_PANEL_OUTPUT");
         QTemporaryDir tmp;
         QDir dir(captures.isEmpty()?tmp.path():captures);
@@ -5712,7 +5722,48 @@ private slots:
             QVERIFY(!image.isNull() && image.width()>=2000);
             QVERIFY(contents(dir.filePath(name+".pdf")).startsWith("%PDF-"));
         };
+        auto measure=[&](QString name) {
+            QTest::qWait(220);
+            const auto* viewport=view->viewport();
+            qint64 area=0;
+            for(auto* c:plots()) {
+                const auto rect=c->axisRect()->rect().translated(c->mapTo(viewport,QPoint()));
+                const auto visible=rect.intersected(viewport->rect());
+                area+=visible.width()*visible.height();
+                qInfo()<<name<<rect<<visible<<c->xAxis->range().lower<<c->xAxis->range().upper
+                       <<c->yAxis->range().lower<<c->yAxis->range().upper;
+            }
+            qInfo()<<name<<window.size()<<lc->size()<<area<<double(area)/(lc->width()*lc->height());
+            QVERIFY(window.grab().save(dir.filePath(name+"-screen.png")));
+        };
+        if(!captures.isEmpty()) {
+            window.resize(1920,1080);
+            QEvent leave(QEvent::Leave);
+            QApplication::sendEvent(amp,&leave);
+            measure("stacked");
+            for(auto* c:plots()) {
+                const auto rect=c->axisRect()->rect().translated(c->mapTo(view->viewport(),QPoint()));
+                QVERIFY(view->viewport()->rect().contains(rect));
+            }
+        }
         capture("stacked");
+        if(!captures.isEmpty()) {
+            window.resize(3440,1440);
+            measure("wide");
+            window.resize(980,800);
+            measure("narrow");
+            QVERIFY(amp->xAxis->tickLabels());
+            window.resize(1920,1080);
+            mode->setCurrentIndex(0);
+            lc->findChild<QComboBox*>("observableGroup")->setCurrentIndex(0);
+            reset->click();
+            capture("multiple");
+            lc->curveList->item(1)->setCheckState(Qt::Unchecked);
+            capture("one");
+            lc->curveList->item(1)->setCheckState(Qt::Checked);
+            mode->setCurrentIndex(1);
+            QTest::qWait(150);
+        }
         // Zoom to the longest observed gap and inspect its midpoint.
         const auto* samples=amp->graph(0)->data();
         rt4plot::Range gap(0,0);
@@ -5775,7 +5826,13 @@ private slots:
         QCOMPARE(lc->curveCount(),std::size_t(7));
         mode->setCurrentIndex(1);
         QTRY_COMPARE(plots().size(),4);
-        for(int i=0;i<7;++i) lc->curveList->item(i)->setCheckState(Qt::Unchecked);
+        if(!captures.isEmpty()) {
+            for(int i=0;i<12;++i) lc->addCurve(data.lightCurveAtVelocity(-4.3+i*.03),StokesI);
+            mode->setCurrentIndex(3);
+            reset->click();
+            capture("dense");
+        }
+        for(int i=0;i<lc->curveList->count();++i) lc->curveList->item(i)->setCheckState(Qt::Unchecked);
         reset->click();
         for(auto* c:plots()) QVERIFY(!c->graph(0)->visible());
         lc->clear();

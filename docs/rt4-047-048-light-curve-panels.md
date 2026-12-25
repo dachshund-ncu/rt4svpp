@@ -1,5 +1,8 @@
 # Multi-panel Light Curve implementation and verification
 
+For the subsequent layout changes and new comparisons see
+[RT4-049](rt4-049-light-curve-density.md).
+
 [RT4-047, Desktop #35](https://github.com/dachshund-ncu/rt4-docs/issues/35)
 and [RT4-048, Online #36](https://github.com/dachshund-ncu/rt4-docs/issues/36)
 were reviewed before implementation. This record covers local work in

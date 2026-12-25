@@ -46,7 +46,7 @@ light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::Reso
     });
     auto* layout=new QHBoxLayout(collectionPage_);layout->setContentsMargins(4,4,4,4);layout->setSpacing(6);
     auto* panel=new customWidget(collectionPage_);auto* plotLayout=new QVBoxLayout(panel);
-    plotLayout->setContentsMargins(6,4,6,4);plotLayout->setSpacing(4);
+    plotLayout->setContentsMargins(3,2,3,2);plotLayout->setSpacing(2);
     auto* toolbar=new QHBoxLayout;toolbar->setSpacing(3);
     auto button=[&](QHBoxLayout* row,const QString& text,const char* icon,auto action,const char* name) {
         auto* b=new QToolButton(collectionPage_);b->setObjectName(name);b->setText(text);b->setToolTip(text);b->setAccessibleName(text);if(*icon){b->setIcon(actionIcon(icon,true));b->setToolButtonStyle(Qt::ToolButtonIconOnly);b->setProperty("curveIcon",QString::fromLatin1(icon));}
@@ -450,8 +450,8 @@ void light_curve_widget::style()
         color.setAlpha(90);
         curve.errors->setPen(QPen(color, scientific_stroke::errorBar));
     }
-    plot->legend->setVisible(legend->isChecked() && !curves.empty());
-    panels->sync(std::move(traces),dark);
+    plot->legend->setVisible(false);
+    panels->sync(std::move(traces),dark,legend->isChecked());
     plot->replot(rt4plot::Chart::Queued);
 }
 

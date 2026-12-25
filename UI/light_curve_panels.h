@@ -9,6 +9,8 @@
 #include <QScrollArea>
 #include <QVBoxLayout>
 
+class CurveHeading;
+
 // Presentation descriptors borrow the same immutable SeriesData accessors
 // (including sorted-index maps) and renderer revisions as the Single chart.
 class LightCurvePanels final : public QScrollArea {
@@ -24,7 +26,7 @@ public:
         bool visible;
     };
     LightCurvePanels(Chart* single, QVBoxLayout* layout, QComboBox* groups);
-    void sync(QList<Trace> traces, bool dark);
+    void sync(QList<Trace> traces, bool dark, bool legend);
     bool multi() const;
     void resetFigure();
     void resetCollection();
@@ -36,11 +38,15 @@ private:
         QList<unsigned> ids;
         QWidget* card;
         Chart* chart;
-        QLabel *heading, *legend, *readout;
+        CurveHeading* heading;
         QWidget* cursor;
         bool enabled=true;
     };
     Chart* single_;
+    CurveHeading* singleHeading_;
+    QScrollArea* singleKey_;
+    bool legend_=true;
+    QString caption(QString title, const QList<unsigned>& ids, bool white, bool single, bool showKey) const;
     QComboBox *mode_, *groups_;
     QPushButton *manage_, *resetTime_, *export_;
     QGridLayout* grid_;
@@ -56,6 +62,7 @@ private:
     void assign();
     void automatic();
     void arrange();
+    void updateTimeAxes();
     void refresh(Panel&);
     void shareTime(rt4plot::Range);
     void resetTime();

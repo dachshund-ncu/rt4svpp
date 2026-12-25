@@ -284,11 +284,21 @@ fits the whole figure. Hover to inspect actual samples within eight
 logical pixels of the cursor time. Check each reported MJD before
 comparing measurements. Gaps can have no nearby sample.
 
+Read each panel’s quantity and units in its heading. The coloured keys
+identify checked curves by collection number, velocity selection and
+polarization. Hover replaces the key with sample readings without moving
+the plot. The top row shows decimal year and the bottom row shows MJD.
+When the figure scrolls vertically, every panel shows MJD. In Single,
+a long key scrolls separately above the data.
+
 **Export figure…** saves the entire enabled layout with current scales
 and styles as a double-resolution PNG or one-page vector PDF. Choose
 **White background** for print. Pale strokes are darkened for contrast.
-Existing data exports remain separate. Figure arrangements are temporary
-and apply only to collected light curves. See the
+Figures always include the visible series keys, even if **Show legend**
+is off on screen. Wrapped keys use space only in their own row.
+[RT4-049 measurements and verification](docs/rt4-049-light-curve-density.md)
+cover both applications. Existing data exports remain separate. Figure
+arrangements are temporary and apply only to collected light curves. See the
 [implementation and validation report](docs/rt4-047-048-light-curve-panels.md).
 
 ### Comparing folded cycles
