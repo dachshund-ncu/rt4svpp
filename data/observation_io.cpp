@@ -111,7 +111,20 @@ std::array<double, Count> readNumbers(const std::string& text, const char* field
     return values;
 }
 
-void setDate(Observation& observation, double fractionalDay)
+// Positive UTC leap days through 2016 (IERS Bulletin C history).
+// Keep aligned with ERFA when a new leap second is announced.
+bool utcLeapDay(int date)
+{
+    static constexpr int days[] = {
+        19720630, 19721231, 19731231, 19741231, 19751231, 19761231, 19771231,
+        19781231, 19791231, 19810630, 19820630, 19830630, 19850630, 19871231,
+        19891231, 19901231, 19920630, 19930630, 19940630, 19951231, 19970630,
+        19981231, 20051231, 20081231, 20120630, 20150630, 20161231
+    };
+    return std::binary_search(std::begin(days), std::end(days), date);
+}
+
+void setDate(Observation& observation)
 {
     const auto [year, month, day, hour, minute, second] = observation.dateTime;
     if (year < 1 || year > 9999 || month < 1 || month > 12 ||
@@ -133,18 +146,23 @@ void setDate(Observation& observation, double fractionalDay)
     const double century = std::trunc(adjustedYear / 100.);
     const bool gregorian = year > 1582. || (year == 1582. && (month > 10. || (month == 10. && day >= 15.)));
     const double correction = gregorian ? 2. - century + std::trunc(century / 4.) : 0.;
-    observation.jd = correction + std::trunc(365.25 * adjustedYear) +
-                     std::trunc(30.6001 * (adjustedMonth + 1.)) + fractionalDay + 1720994.5;
-    observation.mjd = observation.jd - 2400000.5;
+    const bool leapDay = utcLeapDay(calendarYear * 10000 + static_cast<int>(month * 100 + day));
+    if (second >= 60. && !(leapDay && hour == 23 && minute == 59))
+        throw std::runtime_error("Invalid UTC leap second: " + observation.isoTime);
 
-    // Preserve the historical decimal-year convention used in text and CSV exports.
-    const bool decimalLeapYear = calendarYear % 4 == 0 &&
-                                 (calendarYear % 100 != 0 || calendarYear % 400 != 0);
-    double elapsed = 0.;
+    // Keep midnight integral until the final addition. Subtracting the
+    // JD offset after adding seconds merges close observations.
+    const double midnight = correction + std::trunc(365.25 * adjustedYear) +
+                            std::trunc(30.6001 * (adjustedMonth + 1.)) + day + (1720994.5 - 2400000.5);
+    const double seconds = hour * 3600. + minute * 60. + second;
+    observation.mjd = midnight + seconds / (leapDay ? 86401. : 86400.);
+    observation.jd = midnight + 2400000.5 + seconds / (leapDay ? 86401. : 86400.);
+
+    // Preserve the one-based day and historical fractional year in exports.
+    double elapsed = day + seconds / 86400.;
     for (int index = 0; index < monthIndex; ++index)
-        elapsed += index == 1 ? (decimalLeapYear ? 29 : 28) : calendarDays[index];
-    elapsed += fractionalDay;
-    observation.decimalYear = year + elapsed / (decimalLeapYear ? 366.25 : 365.25);
+        elapsed += calendarDays[index];
+    observation.decimalYear = year + elapsed / (leapYear ? 366.25 : 365.25);
 }
 
 std::array<double, 6> parseFitsDate(const std::string& date)
@@ -362,8 +380,7 @@ void readAvr(Observation& observation)
         throw std::runtime_error("Invalid AVR date");
     observation.dateTime = {2000. + std::stoi(date.substr(8, 2)), std::stod(date.substr(6, 2)),
                             std::stod(date.substr(4, 2)), time[0], time[1], time[2]};
-    const double day = observation.dateTime[2] + (time[0] + time[1] / 60. + time[2] / 3600.) / 24.;
-    setDate(observation, day);
+    setDate(observation);
     observation.isoTime = avrDate(observation.dateTime);
 
     // The header count may describe the 2000 recorded samples or the padded grid.
@@ -652,8 +669,7 @@ void readFits(Observation& observation)
     observation.isoTime = std::get<std::string>(date);
     try {
         observation.dateTime = parseFitsDate(observation.isoTime);
-        const auto [year, month, day, hour, minute, second] = observation.dateTime;
-        setDate(observation, day + hour / 24. + minute / 24. / 60. + second / 24. / 3600.);
+        setDate(observation);
     } catch (const std::runtime_error&) {
         requiredFitsError("DATE-OBS", "invalid UTC timestamp");
     }

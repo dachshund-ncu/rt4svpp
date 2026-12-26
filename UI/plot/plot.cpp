@@ -98,7 +98,8 @@ struct ColorClassifier
     int operator()(double value) const
     {
         if (!std::isfinite(value)) return -1;
-        if (log) value = std::clamp(value, range.lower, range.upper);
+        if (value <= range.lower) return 0;
+        if (value >= range.upper) return 349;
         const double index = log ? std::log(value / range.lower) * factor
                                  : (value - range.lower) * factor;
         return !(index > 0) ? 0 : index >= 349 ? 349 : int(index);

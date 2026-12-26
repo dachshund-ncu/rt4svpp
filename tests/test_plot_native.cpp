@@ -141,10 +141,10 @@ void verifySoftwareStrokes()
 }
 }
 int main(int argc,char**argv){
-    QApplication app(argc,argv);if(argc!=2)return 2;
+    QApplication app(argc,argv);if(argc<2)return 2;
     try{
         verifySoftwareStrokes();
-        spectral_container data;data.load({argv[1]});DatasetView view;view.publish(data);
+        spectral_container data;data.load(std::vector<std::string>(argv+1,argv+argc));DatasetView view;view.publish(data);
         std::vector<double> centers;std::vector<std::size_t> representative;
         struct Grid{std::vector<double> edges;bool ascending;};std::vector<Grid> grids;
         for(std::size_t i=0;i<data.size();++i){
