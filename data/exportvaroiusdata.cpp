@@ -37,7 +37,7 @@ void spectral_container::exportRmsData(const std::string& path) const
     rmsValues << std::right << std::fixed << std::setprecision(7);
     for (std::size_t i = 0; i < size(); ++i)
     {
-        table.number(observation(i).mjd, columnw);
+        table.timeCoordinate(observation(i).mjd, columnw);
         table.number(observation(i).rms[StokesI], columnw);
         table.number(observation(i).rms[StokesV], columnw);
         table.number(observation(i).rms[Lhc], columnw);
@@ -70,7 +70,7 @@ void spectral_container::exportTsysData(const std::string& path) const
     tsysValues << std::right << std::fixed << std::setprecision(7);
     for (std::size_t i = 0; i < size(); ++i)
     {
-        table.number(observation(i).mjd, columnw);
+        table.timeCoordinate(observation(i).mjd, columnw);
         const double temperature = observation(i).systemTemperature;
         if (std::isfinite(temperature)) table.number(temperature, columnw, false);
         else if (table.isCsv()) table.text({});

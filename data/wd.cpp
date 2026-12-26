@@ -125,8 +125,8 @@ void spectral_container::writeDynamicSpectrum(int min_epoch, int max_epoch, Inte
                 progress(count + (i - min_epoch + 1), 2 * count);
             table.number(legacy ? i - min_epoch + 2 : i + 1, 5);
             if (isotimeInclude) table.text(epoch.isoTime, columnw);
-            table.number(epoch.mjd, rowWidth);
-            table.number(epoch.decimalYear, rowWidth);
+            table.timeCoordinate(epoch.mjd, rowWidth);
+            table.timeCoordinate(epoch.decimalYear, rowWidth);
             table.number(epoch.channels[j], rowWidth);
             table.number(epoch.velocityKmPerSecond[j], rowWidth);
             for (std::size_t pol = 0; pol < polarizationCount; ++pol) {

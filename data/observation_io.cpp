@@ -124,6 +124,22 @@ bool utcLeapDay(int date)
     return std::binary_search(std::begin(days), std::end(days), date);
 }
 
+// Fractional UTC steps before 1972. ERFA dtf2d stretches the nominal
+// day by DAT(next midnight) - 2*DAT(noon) + DAT(midnight), excluding drift.
+double historicalUtcStep(int date)
+{
+    switch (date) {
+    case 19591231: return .943482;
+    case 19601231: return .005;
+    case 19610731: return -.05;
+    case 19631031: case 19640331: case 19640831: case 19641231:
+    case 19650228: case 19650630: case 19650831: return .1;
+    case 19680131: return -.1;
+    case 19711231: return .107758;
+    default: return 0.;
+    }
+}
+
 void setDate(Observation& observation)
 {
     const auto [year, month, day, hour, minute, second] = observation.dateTime;
@@ -146,7 +162,8 @@ void setDate(Observation& observation)
     const double century = std::trunc(adjustedYear / 100.);
     const bool gregorian = year > 1582. || (year == 1582. && (month > 10. || (month == 10. && day >= 15.)));
     const double correction = gregorian ? 2. - century + std::trunc(century / 4.) : 0.;
-    const bool leapDay = utcLeapDay(calendarYear * 10000 + static_cast<int>(month * 100 + day));
+    const int date = calendarYear * 10000 + static_cast<int>(month * 100 + day);
+    const bool leapDay = utcLeapDay(date);
     if (second >= 60. && !(leapDay && hour == 23 && minute == 59))
         throw std::runtime_error("Invalid UTC leap second: " + observation.isoTime);
 
@@ -155,14 +172,16 @@ void setDate(Observation& observation)
     const double midnight = correction + std::trunc(365.25 * adjustedYear) +
                             std::trunc(30.6001 * (adjustedMonth + 1.)) + day + (1720994.5 - 2400000.5);
     const double seconds = hour * 3600. + minute * 60. + second;
-    observation.mjd = midnight + seconds / (leapDay ? 86401. : 86400.);
-    observation.jd = midnight + 2400000.5 + seconds / (leapDay ? 86401. : 86400.);
+    const double dayLength = leapDay ? 86401. : 86400. + historicalUtcStep(date);
+    const double fraction = seconds / dayLength;
+    observation.mjd = midnight + fraction;
+    observation.jd = midnight + 2400000.5 + fraction;
 
-    // Preserve the one-based day and historical fractional year in exports.
-    double elapsed = day + seconds / 86400.;
+    // UTC quasi-JD interval from January 1, using the unrounded calendar year.
+    double elapsed = day - 1. + fraction;
     for (int index = 0; index < monthIndex; ++index)
         elapsed += calendarDays[index];
-    observation.decimalYear = year + elapsed / (leapYear ? 366.25 : 365.25);
+    observation.decimalYear = year + elapsed / (leapYear ? 366. : 365.);
 }
 
 std::array<double, 6> parseFitsDate(const std::string& date)

@@ -189,8 +189,8 @@ void spectral_container::exportVelocityAverage(const VelocityAverage& result, bo
     {
         if (isotimeInclude)
             table.text(epoch.isoTime);
-        table.number(epoch.mjd, columnw + 1);
-        table.number(epoch.decimalYear, columnw - 1);
+        table.timeCoordinate(epoch.mjd, columnw + 1);
+        table.timeCoordinate(epoch.decimalYear, columnw - 1);
         for (int pol = 0; pol < 4; ++pol)
         {
             table.number(epoch.flux[pol], columnw - 1);

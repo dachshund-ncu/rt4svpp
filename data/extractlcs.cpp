@@ -64,8 +64,8 @@ void spectral_container::saveExtractingToFile(int min_channel, int max_channel, 
     {
         if (isotimeInclude)
             table.text(observation(i).isoTime);
-        table.number(observation(i).mjd, columnw + 1);
-        table.number(observation(i).decimalYear, columnw - 1);
+        table.timeCoordinate(observation(i).mjd, columnw + 1);
+        table.timeCoordinate(observation(i).decimalYear, columnw - 1);
         table.number(extractingVels[i], columnw);
         for (int pol = 0; pol < 4; ++pol)
         {

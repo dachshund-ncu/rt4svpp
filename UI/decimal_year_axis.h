@@ -11,7 +11,7 @@
 #include <limits>
 
 // Display only: proleptic Gregorian calendar, with exact fractional MJD days.
-// The legacy Observation::decimalYear and export convention are not involved.
+// This axis is derived from MJD independently of the export tables.
 namespace decimal_year_axis {
 constexpr qint64 mjdEpoch = 2400001;
 inline double mjd(const QDate& date)

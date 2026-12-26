@@ -67,10 +67,8 @@ int main()
             const auto time = QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::utc());
             assert(time.date() == day && time.toSecsSinceEpoch() == seconds);
             assert(time.addMSecs(millis).toMSecsSinceEpoch() == seconds * 1000 + millis);
-            const auto elapsed = day.dayOfYear() + (seconds - QDate(1970, 1, 1).daysTo(day) * 86400LL
-                                                     + millis / 1000.) / 86400.;
-            assert(std::abs(row.decimalYear - day.year() - elapsed / (day.daysInYear() + .25)) < 4e-11);
         }
+        assert(std::abs(row.decimalYear - year) < 1e-12);
         std::cout << path << ' ' << row.mjd << ' ' << row.jd << ' ' << year << '\n';
         rows.push_back(std::move(row));
     }

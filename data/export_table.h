@@ -1,6 +1,7 @@
 #ifndef RT4SVPP_EXPORT_TABLE_H
 #define RT4SVPP_EXPORT_TABLE_H
 
+#include <charconv>
 #include <filesystem>
 #include <array>
 #include "observation.h"
@@ -162,6 +163,20 @@ public:
             output << character;
         }
         output << '"';
+    }
+
+    void timeCoordinate(double value, int width)
+    {
+        if (!isCsv()) {
+            number(value, width);
+            return;
+        }
+        // Shortest round-trip representation, independent of flux precision.
+        char buffer[64];
+        const auto result = std::to_chars(buffer, buffer + sizeof buffer, value);
+        if (result.ec != std::errc{})
+            throw std::runtime_error("Cannot format time coordinate");
+        text(std::string_view(buffer, result.ptr - buffer));
     }
 
     template <typename Number>
