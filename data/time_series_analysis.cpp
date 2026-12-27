@@ -390,6 +390,8 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
         velocityInfo = true;
         meta("source_type",source.observable().id);
         meta("method",source.observable().method);
+        if (!source.hasUncertainty())
+            meta("profile_method",spectral_analysis::profileMethod(source.polarization == StokesV));
         meta("curve_id",source.id);
         meta("dataset_revision",source.revision.dataset);
         meta("flux_revision",source.revision.flux);

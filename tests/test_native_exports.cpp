@@ -132,8 +132,8 @@ void verify(spectral_container& data, Selection selection, bool iso, char delimi
     const auto names = delimiter ? next(integrals,delimiter) : Fields{};
     if (delimiter) {
         const auto old = next(plain,delimiter);
-        require(names.size() == old.size()+20 && std::equal(old.begin(),old.end(),names.begin()) &&
-                names[old.size()].find("I_peak_flux") == 0 && names.back() == "RHC_profile_status",
+        require(names.size() == old.size()+21 && std::equal(old.begin(),old.end(),names.begin()) &&
+                names[old.size()].find("I_peak_flux") == 0 && names.back() == "emission_threshold_sigma",
                 "Appended CSV schema");
     }
     const std::size_t units = data.mixedUnits() ? (delimiter ? 5 : 4) : 0;
@@ -182,7 +182,7 @@ void verify(spectral_container& data, Selection selection, bool iso, char delimi
         const auto fields = next(integrals,delimiter);
         const auto original = next(plain,delimiter);
         const int offset = 10 + iso + units;
-        require(fields.size() == original.size()+20 && std::equal(original.begin(),original.end(),fields.begin())
+        require(fields.size() == original.size()+21 && std::stod(fields.back()) == 5. && std::equal(original.begin(),original.end(),fields.begin())
                 && (!delimiter || names.size() == fields.size()), "Integration prefix or column count");
         const auto bounds = std::minmax_element(axis.begin(),axis.end());
         const bool clipped = !full && (selection.lower < *bounds.first || selection.upper > *bounds.second);
@@ -198,7 +198,7 @@ void verify(spectral_container& data, Selection selection, bool iso, char delimi
         }
         for (int p = 0; p < 4; ++p) {
             auto expected = reconstruct(rows,p);
-            if (!std::isfinite(obs.rms[p]) || (p!=StokesV && expected[1]<2*obs.rms[p]) ||
+            if (!std::isfinite(obs.rms[p]) || (p!=StokesV && (expected[1]<=0 || expected[1]<5*obs.rms[p])) ||
                 std::all_of(rows.begin(),rows.end(),[p](const auto& r){return r[p+1]==0.;}))
                 expected[2]=expected[3]=expected[4]=NAN;
             for (int k = 0; k < 5; ++k) {
@@ -290,7 +290,7 @@ void synthetic()
     require(next(legacy,',').at(5)=="I (K)" && next(legacy,',').at(0)=="1", "Legacy schema");
     homogeneous.exportIntegration(*homogeneous.integrationResult(interval),false,"known.csv",true);
     std::ifstream known("known.csv");
-    require(next(known,',').at(10)=="I_peak_flux (K)" && next(known,',').size()==30, "Peak unit");
+    require(next(known,',').at(10)=="I_peak_flux (K)" && next(known,',').size()==31, "Peak unit");
 }
 
 void monitoring(const Fields& inputs)

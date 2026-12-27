@@ -81,8 +81,9 @@ void eligibility()
     struct Case { std::vector<double> y; double rms; const char* status; };
     const Case cases[] = {
         {{0,0,0},0,"zero_signal"}, {{-1,0,-2},0,"zero_signal"},
-        {{-1,0,-2},1,"below_2sigma"}, {{-2,-1,-2},0,"below_2sigma"},
-        {{0,1,0},0,"detected"}, {{0,2,0},1,"detected"},
+        {{-1,0,-2},1,"below_5sigma"}, {{-2,-1,-2},0,"below_5sigma"},
+        {{0,1,0},0,"detected"}, {{0,5,0},1,"detected"},
+        {{0,4.99,0},1,"below_5sigma"}, {{0,5.01,0},1,"detected"},
 
         {{NAN,NAN,NAN},0,"unavailable"}
     };
@@ -113,7 +114,7 @@ void eligibility()
                 const auto& test=cases[i];
                 const auto& y=test.y;
                 std::string status=test.status;
-                if (pol==StokesV && i>0 && i<6) status="signed_v";
+                if (pol==StokesV && i>0 && std::isfinite(y[1])) status="signed_v";
                 const auto& f=c.profile->epochs[i].diagnostics;
                 require(status==f.status && c.sample(i).observationNumber==i+1,"profile status or ID");
                 near(f.peakFlux,y[1]);
@@ -123,6 +124,8 @@ void eligibility()
                 near(f.fwhm,valid && y[1]>0 ? 1. : NAN);
                 near(f.peakVelocity,valid ? 1. : NAN);
                 require(bool(std::getline(in,line)) && line.find(status)!=std::string::npos,"CSV status");
+                if (!c.hasUncertainty())
+                    require(line.find(pol==StokesV ? "signed_v" : "native_positive_peak_ge_5sigma")!=std::string::npos,"CSV detector");
                 std::istringstream input(line);
                 std::string field;
                 for(int j=0;j<=5;++j) std::getline(input,field,';');
@@ -232,6 +235,7 @@ void drifting()
             flux.push_back(4*std::exp(-.5*std::pow((v-center)/.4,2)));
         }
         rows.push_back(observation(i,axis,flux));
+        rows.back().rms.fill(.5);
     }
     Data data(std::move(rows));
     const auto curves=collect(data,*data.integrationResult(Selection::full()),1,32,StokesI,all);

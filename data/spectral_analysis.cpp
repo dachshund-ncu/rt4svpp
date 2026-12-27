@@ -466,7 +466,7 @@ FeatureDiagnostics measuredFeature(const std::vector<double>& axis, const Sample
     auto f = featureDiagnostics(axis, flux, first, last, integral);
     if (!std::isfinite(f.peakFlux)) return f;
     if (!std::isfinite(noise) || noise < 0.) f.status = "missing_rms";
-    else if (!signedStokes && f.peakFlux < 2. * noise) f.status = "below_2sigma";
+    else if (!signedStokes && f.peakFlux < emissionThresholdSigma * noise) f.status = "below_5sigma";
     else if (f.peakFlux == 0. && (!signedStokes || flux.visit([&](const auto& y) {
         for (int i = first-1; i < last; ++i) if (y[i] < 0.) return false;
         return true;

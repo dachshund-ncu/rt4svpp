@@ -86,7 +86,7 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
                    "requested_lower_km_s","requested_upper_km_s","native_first_channel","native_last_channel",
                    "native_channel_count","sampled_min_km_s","sampled_max_km_s","coverage","first_epoch","last_epoch",
                    "curve_id","dataset_revision","flux_revision","rms_revision","LHC_unit","RHC_unit",
-                   "noise_estimator","noise_first_start","noise_first_end","noise_second_start","noise_second_end","rms","peak_flux","profile_status"});
+                   "noise_estimator","noise_first_start","noise_first_end","noise_second_start","noise_second_end","rms","peak_flux","profile_status","profile_method"});
     if (units.mixed() && table.isCsv()) table.text("amplitude_unit_status");
     table.endRow();
     auto text = [&](const std::string& s) {
@@ -130,6 +130,7 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
         number(e.noise);
         number(e.diagnostics.peakFlux);
         table.text(e.diagnostics.status);
+        table.text(hasUncertainty() ? "not_applicable" : spectral_analysis::profileMethod(polarization == StokesV));
         if (units.mixed() && table.isCsv()) table.text(units.warning());
         table.endRow();
     }

@@ -122,16 +122,19 @@ void testIntegration(spectral_container& data)
 
 void testFeatureDiagnostics()
 {
-    for (double peak : {0., 1.99, 2., 2.01}) {
+    for (double peak : {0., 2., 4.99, 5., 5.01}) {
         const auto f = spectral_analysis::measuredFeature({2,1,0}, {0,peak,0}, 1,3,peak,1.,false);
-        if (f.peakFlux != peak || std::isfinite(f.centroid) != (peak >= 2.) ||
-            std::isfinite(f.fwhm) != (peak >= 2.) || std::isfinite(f.peakVelocity) != (peak >= 2.))
+        if (f.peakFlux != peak || std::isfinite(f.centroid) != (peak >= 5.) ||
+            std::isfinite(f.fwhm) != (peak >= 5.) || std::isfinite(f.peakVelocity) != (peak >= 5.))
             throw std::runtime_error("Emission threshold");
     }
     if (std::isfinite(spectral_analysis::measuredFeature({1}, {2}, 1,1,NAN,NAN,false).peakVelocity) ||
         std::isfinite(spectral_analysis::measuredFeature({1}, {0}, 1,1,NAN,0,false).peakVelocity) ||
         spectral_analysis::measuredFeature({0,1,2}, {0,-2,0}, 1,3,-2,3,true).centroid != 1.)
         throw std::runtime_error("Missing RMS, zero signal or signed V");
+    const auto single = spectral_analysis::measuredFeature({10}, {5}, 1,1,NAN,1.,false);
+    if (single.peakVelocity != 10. || !std::isnan(single.centroid) || !std::isnan(single.fwhm))
+        throw std::runtime_error("One native peak at threshold must pass without a width or area");
     auto check = [](const std::vector<double>& axis, const SampleRow& flux,
                     double area, double peak, double velocity, double width, double centroid) {
         const int n = static_cast<int>(axis.size());

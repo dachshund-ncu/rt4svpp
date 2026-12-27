@@ -25,6 +25,13 @@ double mean(const std::vector<double>& flux, int first, int last);
 double mean(const SampleRow& flux, int first, int last);
 double integrate(const std::vector<double>& axis, const SampleRow& flux,
                  int first, int last);
+// Admission of native emission profiles is independent of RMS clipping.
+inline constexpr int emissionThresholdSigma = 5;
+inline const char* profileMethod(bool signedStokes)
+{
+    return signedStokes ? "signed_v" : "native_positive_peak_ge_5sigma";
+}
+
 struct FeatureDiagnostics {
     const char* status = "unavailable";
     double peakFlux = std::numeric_limits<double>::quiet_NaN();

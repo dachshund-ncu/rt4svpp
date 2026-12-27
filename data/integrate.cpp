@@ -36,7 +36,8 @@ void featureHeadings(ExportTable& table, std::ostream& out, const std::string& u
                 out << ' ' << prefix << field;
         }
     }
-    if (!table.isCsv()) out << '\n';
+    if (table.isCsv()) table.text("emission_threshold_sigma");
+    else out << " emission_threshold_sigma (positive native I/LHC/RHC peaks only, signed V exempt)\n";
 }
 
 struct IntegrationCancelled:std::exception {const char* what()const noexcept override{return "Integration cancelled";}};
@@ -339,6 +340,7 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
                     }
                     table.text(feature.status, 20);
                 }
+                table.number(spectral_analysis::emissionThresholdSigma, 8);
             }
             integ << std::fixed << std::setprecision(7);
         }
