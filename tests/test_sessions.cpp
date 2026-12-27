@@ -3520,43 +3520,65 @@ private slots:
         click(map,mapPoint(first,v1));
         QCOMPARE(view->xIndex,first);
         QCOMPARE(view->requestedVelocity(),v1);
-        // Keep both side cameras independent of the map throughout B, C and D.
-        spectrum->xAxis->setRange(v1-3.5,v1+3.5);
-        spectrum->yAxis->scaleRange(1.7,spectrum->yAxis->range().center());
-        curve->xAxis->scaleRange(1.08,times.center());
-        if (input.isEmpty()) curve->yAxis->scaleRange(1.3,curve->yAxis->range().center());
-        else curve->yAxis->setRange(-3,55);
-        curve->replot();
-        spectrum->replot();
-        auto ranges=[&]{return std::array<rt4plot::Range,6>{map->xAxis->range(),map->yAxis->range(),
-            spectrum->xAxis->range(),spectrum->yAxis->range(),curve->xAxis->range(),curve->yAxis->range()};};
-        const auto manual=ranges();
+        const auto viewport=view->physicalViewport();
+        auto axes=[&]{return std::array<rt4plot::Range,4>{spectrum->xAxis->range(),
+            spectrum->yAxis->range(),curve->xAxis->range(),curve->yAxis->range()};};
+        auto manualZoom=[&] {
+            spectrum->xAxis->setRange(v1-3.5,v1+3.5);
+            spectrum->yAxis->scaleRange(.7,spectrum->yAxis->range().center());
+            // Keep the last observation inside the plot for the curve click.
+            curve->xAxis->scaleRange(1.08,times.center());
+            curve->yAxis->scaleRange(1.3,curve->yAxis->range().center());
+            curve->replot();
+            spectrum->replot();
+        };
+        auto selectAndRepeat=[&](rt4plot::Chart* source,QPoint pixel) {
+            const auto before=axes();
+            const auto count=changes.size();
+            click(source,pixel);
+            QCOMPARE(changes.size(),count+1);
+            QCOMPARE(view->physicalViewport(),viewport);
+            QCOMPARE(spectrum->xAxis->range(),viewport[0]);
+            QCOMPARE(curve->xAxis->range(),viewport[1]);
+            const auto fitted=axes();
+            for (std::size_t i=0;i<fitted.size();++i) QVERIFY(fitted[i]!=before[i]);
+            const auto spectrumRevision=spectrum->graph(0)->data()->revision();
+            const auto curveRevision=curve->graph(0)->data()->revision();
+            manualZoom();
+            click(source,pixel);
+            QCOMPARE(axes(),fitted);
+            QCOMPARE(view->physicalViewport(),viewport);
+            QCOMPARE(changes.size(),count+1);
+            QCOMPARE(spectrum->graph(0)->data()->revision(),spectrumRevision);
+            QCOMPARE(curve->graph(0)->data()->revision(),curveRevision);
+        };
         verify(first,v1,"a-map");
+        manualZoom();
         const auto revision=curve->graph(0)->data()->revision();
         const auto point=curve->graph(0)->data()->at(second);
         QVERIFY(std::isfinite(point.value));
         const QPoint pixel(qRound(curve->xAxis->coordToPixel(point.key)),qRound(curve->yAxis->coordToPixel(point.value)));
         QVERIFY(curve->axisRect()->rect().contains(pixel));
-        click(curve,pixel);
+        selectAndRepeat(curve,pixel);
         QCOMPARE(view->xIndex,second);
         QCOMPARE(curve->graph(0)->data()->revision(),revision);
         verify(second,v1,"b-curve");
-        QCOMPARE(ranges(),manual);
+        manualZoom();
         const auto pos=QPoint(qRound(spectrum->xAxis->coordToPixel(v1+1.5)),spectrum->axisRect()->rect().center().y());
         const auto v2=spectrum->xAxis->pixelToCoord(pos.x());
-        click(spectrum,pos);
+        selectAndRepeat(spectrum,pos);
         QCOMPARE(view->requestedVelocity(),v2);
         QVERIFY(curve->graph(0)->data()->revision()!=revision);
         verify(second,v2,"c-spectrum");
-        QCOMPARE(ranges(),manual);
+        manualZoom();
         const auto back=mapPoint(input.isEmpty()?8:1,v1+.8);
         const int epoch=native.epochAt(map->xAxis->pixelToCoord(back.x()));
         QVERIFY(epoch>=0 && std::size_t(epoch)!=second);
         const int bin=native.channelAt(epoch,map->yAxis->pixelToCoord(back.y()));
         QVERIFY(bin>=0);
-        click(map,back);
+        selectAndRepeat(map,back);
         verify(epoch,data.observation(epoch).velocityKmPerSecond[bin],"d-map");
-        QCOMPARE(ranges(),manual);
+        QCOMPARE(view->physicalViewport(),viewport);
         QCOMPARE(changes.size(),4);
 
         const int rounds=qEnvironmentVariableIntValue("RT4SVPP_RELEASE_ROUNDS");
@@ -3568,15 +3590,23 @@ private slots:
             for (int i=0;i<rounds;++i) {
                 const auto row=curve->graph(0)->data()->at(i%2 ? first : second);
                 QVERIFY(std::isfinite(row.value));
-                const QPoint p(qRound(curve->xAxis->coordToPixel(row.key)),qRound(curve->yAxis->coordToPixel(row.value)));
+                // With the full time range fitted, the final MJD can round
+                // one pixel beyond the inclusive right edge of the canvas.
+                const auto rect=curve->axisRect()->rect();
+                const QPoint p(std::clamp(qRound(curve->xAxis->coordToPixel(row.key)),rect.left(),rect.right()),
+                               qRound(curve->yAxis->coordToPixel(row.value)));
+                const auto target=light_curve_plot::pick(*curve,p);
+                QVERIFY(target && target->epoch!=view->xIndex);
                 const double previous=view->requestedVelocity();
                 measurePreviewRelease(*view,curve,p);
+                QCOMPARE(view->xIndex,target->epoch);
                 QCOMPARE(view->requestedVelocity(),previous);
                 const auto selected=view->xIndex;
                 const QPoint q(qRound(spectrum->xAxis->coordToPixel(i%2 ? v1 : v1+1.5)),pos.y());
+                const double velocity=spectrum->xAxis->pixelToCoord(q.x());
                 measurePreviewRelease(*view,spectrum,q);
                 QCOMPARE(view->xIndex,selected);
-                QCOMPARE(view->requestedVelocity(),spectrum->xAxis->pixelToCoord(q.x()));
+                QCOMPARE(view->requestedVelocity(),velocity);
             }
         }
     }
@@ -3638,10 +3668,12 @@ private slots:
             QVERIFY(curve->axisRect()->rect().contains(pixel));
             QTest::mouseClick(curve->host()->canvas(),Qt::LeftButton,Qt::NoModifier,pixel);
         };
+        const auto manualAmplitude=curve->yAxis->range();
         clickPoint(2,4); // Missing sample.
         clickPoint(3,5); // No velocity coverage.
         clickPoint(4,3); // Gap.
         clickPoint(5,6); // Two indistinguishable measurements.
+        QCOMPARE(curve->yAxis->range(),manualAmplitude);
         QCOMPARE(changes.size(),2);
         for (auto pol:{StokesI,StokesV,Lhc,Rhc}) {
             if (pol==StokesV) view.choosePolV();

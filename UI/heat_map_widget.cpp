@@ -840,12 +840,8 @@ void heat_map_widget::pressMap(QMouseEvent* event)
         showObservationGap(event->position().toPoint(), event->globalPosition().toPoint());
         return;
     }
-    const auto manuallyZoomed = [](const rt4plot::Chart* plot, const PreviewFit& fit) {
-        return plot->xAxis->range()!=fit.x || (fit.y && plot->yAxis->range()!=*fit.y);
-    };
-    const bool autoFit = !manuallyZoomed(spectrumPlot,spectrumFit_) && !manuallyZoomed(lcsPlot,lightFit_);
     const double velocity = channel < 0 ? coordinate.y() : nativeView_.record(epoch).velocityKmPerSecond[channel];
-    selectMapPosition(epoch,velocity,channel,autoFit);
+    selectMapPosition(epoch,velocity,channel);
 }
 
 bool heat_map_widget::showObservationGap(const QPoint& position, const QPoint& globalPosition)
@@ -887,19 +883,19 @@ spectral_container::VelocityAverage heat_map_widget::selectedLightCurve() const
 void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
 {
     if (dataTable->empty() || x>=dataTable->size() || y>=dataTable->observation(x).channels.size()) return;
-    selectMapPosition(x,dataTable->observation(x).velocityKmPerSecond[y],int(y),true);
+    selectMapPosition(x,dataTable->observation(x).velocityKmPerSecond[y],int(y));
 }
 
-void heat_map_widget::selectMapPosition(unsigned long epoch, double velocity, int channel, bool fitPreviews)
+void heat_map_widget::selectMapPosition(unsigned long epoch, double velocity, int channel)
 {
-    velocityChanged_ = velocityChanged_ || requestedVelocity_ != velocity || !selectedChannelAvailable_;
+    velocityChanged_ = velocityChanged_ || requestedVelocity_ != velocity;
     requestedVelocity_ = velocity;
     referenceEpoch_ = epoch;
     // Keep the physical request between epochs. Only exact centers qualify
     // as reference channels in exported provenance.
     referenceChannelAvailable_ = channel >= 0 && nativeView_.record(epoch).velocityKmPerSecond[channel] == velocity;
     referenceChannel_ = referenceChannelAvailable_ ? channel : 0;
-    applyNativeSelection(epoch,channel,false,fitPreviews);
+    applyNativeSelection(epoch,channel,false);
 }
 
 std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation() const
@@ -910,34 +906,33 @@ std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation
 
 void heat_map_widget::selectVelocity(double velocity)
 {
-    if (!selectedObservation() || !std::isfinite(velocity) || velocity == requestedVelocity_) return;
-    selectMapPosition(xIndex,velocity,nativeView_.channelAt(xIndex,velocity),false);
+    if (!selectedObservation() || !std::isfinite(velocity)) return;
+    // A repeat restores both cameras without changing the reference epoch.
+    if (velocity == requestedVelocity_) return fitLinkedPreviews();
+    selectMapPosition(xIndex,velocity,nativeView_.channelAt(xIndex,velocity));
 }
 
 void heat_map_widget::selectObservation(rt4plot::ObservationIdentity observation)
 {
-    if(firstPlotDone && observation.validFor(nativeView_) && observation.epoch!=xIndex)
-        selectVelocityAtEpoch(observation.epoch,false,false);
+    if (!firstPlotDone || !observation.validFor(nativeView_)) return;
+    if (observation.epoch == xIndex) return fitLinkedPreviews();
+    selectVelocityAtEpoch(observation.epoch);
 }
 
-void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force,bool fitPreviews)
+void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force)
 {
     if(dataTable->empty() || epoch>=dataTable->size()) return;
-    applyNativeSelection(epoch,nativeView_.channelAt(epoch,requestedVelocity_),force,fitPreviews);
+    applyNativeSelection(epoch,nativeView_.channelAt(epoch,requestedVelocity_),force);
 }
 
-void heat_map_widget::applyNativeSelection(unsigned long epoch,int channel,bool force,bool fitPreviews)
+void heat_map_widget::applyNativeSelection(unsigned long epoch,int channel,bool force)
 {
     const bool available=channel>=0;
     const bool changed=available!=selectedChannelAvailable_;
     selectedChannelAvailable_=available;
     const bool updated = refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force,changed);
-    if (fitPreviews) fitLinkedPreviews(); // Also queues both preview frames.
-    else if (updated) {
-        spectrumPlot->replot();
-        lcsPlot->replot();
-    }
-    if(isVisible())requestMapFrame();
+    fitLinkedPreviews(); // Reuses cached amplitude bounds and queues both frames.
+    if (updated && isVisible()) requestMapFrame();
 }
 
 bool heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged)

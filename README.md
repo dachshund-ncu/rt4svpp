@@ -272,9 +272,17 @@ Stay in **Dynamic Spectrum** for all three actions.
    the dot disappears and the readout shows **Unavailable**.
 
 Selection changes on left-button release. The first click of a double-click
-can select a sample before the double-click action runs. Clicks preserve
-manual zoom, polarization, normalization and analysis windows. Dragging
-pans the preview. The wheel zooms it. Neither gesture selects a sample.
+can select a sample before the double-click action runs.
+
+Every valid click in any of the three panels refits **both previews**, even
+when you select the same sample again. The spectrum follows the map’s visible
+velocity range. The light curve follows its visible time range. Both amplitude
+axes fit the displayed data. The map viewport, polarization, normalization
+and analysis windows stay unchanged.
+
+Drag or use the wheel to explore a preview. Neither gesture triggers a refit.
+A click that misses a light-curve measurement also leaves the preview ranges
+alone.
 
 ### Additional synchronization with standalone workspaces
 
@@ -296,7 +304,7 @@ Return to **Dynamic Spectrum** to see both markers and the updated channel
 light curve. Each epoch resolves its own native channel from the same
 requested velocity, so changing grids cannot accumulate rounding errors.
 Outside coverage the readout shows **Unavailable**. A click updates the
-selection on release and keeps the active tab, manual zoom, saved curves
+selection on release and keeps the active tab, standalone plot zoom, saved curves
 and measurement windows.
 
 ### Comparing light curves on a shared MJD axis
