@@ -1,4 +1,5 @@
 #include "single_spec_widget.h"
+#include "heat_map_widget.h"
 #include "UI/custom_ui_elements.h"
 #include "UI/plot_backend_choice.h"
 #include "export_destination.h"
@@ -213,6 +214,9 @@ void single_spec_widget::configurePlot()
     plot->setSelectionRectMode(rt4plot::Chart::BoxZoom);
     plot->setCursor(Qt::CrossCursor);
     plot->legend->setMargins(QMargins(8,4,8,4));
+    velocityLine_ = new rt4plot::StraightLineAnnotation(plot);
+    velocityLine_->setPen(QPen(QColor("#009e90"),1,Qt::DashLine));
+    velocityLine_->setVisible(false);
     referenceLine_ = new rt4plot::StraightLineAnnotation(plot);
     referenceLine_->setVisible(false);
     connect(plot->xAxis,&rt4plot::ChartAxis::rangeChanged,this,[plot](const auto& range){plot->xAxis2->setRange(range);});
@@ -220,9 +224,51 @@ void single_spec_widget::configurePlot()
     connect(plot,&rt4plot::Chart::plotClicked,this,&single_spec_widget::plotClicked);
 }
 
+void single_spec_widget::bindSelection(heat_map_widget* map)
+{
+    map_ = map;
+    connect(map, &heat_map_widget::nativeSelectionChanged, this, [this] {
+        const double velocity = map_->requestedVelocity();
+        velocityLine_->start->setCoords(velocity,0);
+        velocityLine_->end->setCoords(velocity,1);
+        velocityLine_->setVisible(true);
+        selectionPending_ = true;
+        if (isVisible()) showSelection();
+    });
+}
+
+void single_spec_widget::showSelection()
+{
+    selectionPending_ = false;
+    const auto selected = map_->selectedObservation();
+    if (!selected) return;
+    const auto id = *selected;
+    const auto pol = map_->selectedPolarization();
+    // This preview is transient. Collected traces retain their order,
+    // visibility, comparison rows and export membership.
+    if (traces_->find(id.generation,int(id.epoch),pol) >= 0) {
+        if (current_) SingleSpectrumWidget->removeGraph(current_);
+        current_ = nullptr;
+    } else if (!current_ || current_->native()->trace.epoch != id.epoch || current_->native()->trace.pol != pol) {
+        if (!current_) {
+            current_ = SingleSpectrumWidget->addGraph();
+            if (!traces_->rowCount()) fitPending_ = true;
+        }
+        current_->setNative(native_,id.epoch,pol);
+        current_->setPen(scientific_stroke::trace(QColor("#009e90")));
+        current_->setName(tr("Current [%1] · %2").arg(id.epoch+1).arg(spectrumPolarization(pol)));
+    }
+    if (isVisible() && fitPending_) {
+        rescaleGraph();
+        fitPending_ = false;
+    }
+    updatePlotLabels();
+}
+
 void single_spec_widget::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    if (selectionPending_) showSelection();
     if (fitPending_) { rescaleGraph(); fitPending_ = false; }
     if (comparisonRevision_ != native_.revisions()->payload) updateComparison();
     if (refreshPending_) {
@@ -271,6 +317,12 @@ void single_spec_widget::addSpectrumToPlot(int epoch, Polarization pol)
     if (epoch < 0 || std::size_t(epoch) >= native_.size() || std::size_t(pol) >= polarizationCount)
         return;
 
+    selectionPending_ = false;
+    if (current_) {
+        SingleSpectrumWidget->removeGraph(current_);
+        current_ = nullptr;
+        updatePlotLabels();
+    }
     const auto generation = native_.generation();
     const int row = traces_->find(generation,epoch,pol);
     if (row >= 0) {
@@ -368,6 +420,7 @@ void single_spec_widget::clearTraces()
         const QScopedValueRollback<bool> selecting(updatingTraceSelection_,true);
         traces_->clear();
     }
+    current_ = nullptr;
     while (SingleSpectrumWidget->graphCount())
         SingleSpectrumWidget->removeGraph(SingleSpectrumWidget->graphCount()-1);
     fitPending_ = false;
@@ -389,7 +442,11 @@ void single_spec_widget::updateTraceActions()
 void single_spec_widget::updatePlotLabels()
 {
     AmplitudeUnitSummary units;
-    bool visible = false;
+    bool visible = current_ != nullptr;
+    if (current_) {
+        const auto& trace = current_->native()->trace;
+        units.merge(dataTable->observation(trace.epoch).unitDiagnostic(trace.pol));
+    }
     for (const auto& trace : traces_->traces())
         if (trace.graph->visible()) {
             units.merge(dataTable->observation(trace.epoch).unitDiagnostic(trace.pol));
@@ -452,6 +509,9 @@ void single_spec_widget::plotClicked(QPointF coordinate)
     if (!std::isfinite(coordinate.x())) return;
     reference_->setText(QString::number(coordinate.x(),'g',17));
     setReference(coordinate.x());
+    if (map_) SingleSpectrumWidget->confirmSingleClick([this,generation=native_.generation(),velocity=coordinate.x()] {
+        if (native_.generation()==generation) map_->selectVelocity(velocity);
+    });
     // Chart publishes the combined selection and annotation immediately after the click.
     refreshPending_ = false;
 }
@@ -537,6 +597,8 @@ void single_spec_widget::darthMode(bool enabled)
 
 void single_spec_widget::reset()
 {
+    selectionPending_ = false;
+    velocityLine_->setVisible(false);
     referenceVelocity_.reset();
     reference_->clear();
     referenceLine_->setVisible(false);

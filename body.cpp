@@ -771,6 +771,8 @@ void body::connectActionsInSuperBar()
     QObject::connect(stokesLHCA, SIGNAL(triggered()), this, SLOT(checkboxPolRmsWrapperAction()));
     QObject::connect(stokesRHCA, SIGNAL(triggered()), this, SLOT(checkboxPolRmsWrapperAction()));
 
+    lightCurveWidget->bindSelection(dynspecWidget);
+    ssWidget->bindSelection(dynspecWidget);
     rms_sec_w->bindObservationSelection([this](auto identity){dynspecWidget->selectObservation(identity);});
     connect(dynspecWidget,&heat_map_widget::observationSelectionChanged,rms_sec_w,[this]{
         rms_sec_w->showObservationSelection(dynspecWidget->selectedObservation());
@@ -2733,6 +2735,8 @@ void body::refreshLoadedDataset()
     cancelNormalize->setEnabled(false);
     dynspecWidget->xIndex = 0;
     dynspecWidget->yIndex = 0;
+    ssWidget->reset();
+    lightCurveWidget->reset();
     dynspecWidget->firstPlotOnDynamicSpectrum();
     if(spectrum3D_ && displayedView==spectrum3D_){
         spectrum3D_->refreshDataset();
@@ -2740,8 +2744,6 @@ void body::refreshLoadedDataset()
             dynspecWidget->hasSelectedChannel()?int(dynspecWidget->yIndex):-1);
     }
 
-    ssWidget->reset();
-    lightCurveWidget->reset();
     // Diagnostic data was cleared before publication, and is prepared only
     // when its view is activated.
     setWindowTitle(QString::fromStdString("RT4SV++: " + dataTable.sourceName()) +

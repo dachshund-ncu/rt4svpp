@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <QWidget>
 
+class heat_map_widget;
 class QAction;
 class QCheckBox;
 class QLabel;
@@ -24,6 +25,7 @@ public:
     void darthMode(bool enabled = false);
     void reset();
     void addSpectrumToPlot(int epoch, Polarization pol = StokesI);
+    void bindSelection(heat_map_widget*);
 
 public slots:
     void pop();
@@ -32,6 +34,9 @@ public slots:
     void saveAllSpectraToGnuplotSlot();
 
 private:
+    heat_map_widget* map_ = nullptr;
+    bool selectionPending_ = false;
+    void showSelection();
     void showEvent(QShowEvent*) override;
     void buildWorkspace();
     void configurePlot();
@@ -62,6 +67,8 @@ private:
     QPushButton* clearButton_ = nullptr;
     QCheckBox* showLegend_ = nullptr;
     QAction* exportPlotted_ = nullptr;
+    rt4plot::Series* current_ = nullptr;
+    rt4plot::StraightLineAnnotation* velocityLine_ = nullptr;
     rt4plot::StraightLineAnnotation* referenceLine_ = nullptr;
     rt4plot::Series* emphasized_ = nullptr;
     QTimer repaint_;

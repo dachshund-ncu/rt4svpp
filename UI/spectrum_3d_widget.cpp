@@ -475,12 +475,7 @@ void Spectrum3DWidget::inspectObservation(int number)
 {
     const auto index=std::size_t(number-1);
     if(index>=native_.size())return;
-    const auto& record=native_.record(index);
-    const auto target=domain_[0].physical(0.);
-    const auto channel=native_.channelAt(index,target);
-    const auto nativeChannel=channel>=0 ? channel : int(record.velocityKmPerSecond.size()/2);
-    selectNative(int(index),nativeChannel);
-    emit nativeSelected(int(index),nativeChannel);
+    map_.selectObservation({native_.generation(),index});
 }
 
 void Spectrum3DWidget::updateSelection()

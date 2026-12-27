@@ -3,6 +3,7 @@
 #include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "light_curve_widget.h"
+#include "heat_map_widget.h"
 #include "light_curve_plot.h"
 #include "custom_ui_elements.h"
 #include "action_icon.h"
@@ -119,6 +120,50 @@ light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::Reso
     panels=new LightCurvePanels(plot,plotLayout,groups_);
     decimal_year_axis::install(plot);
     darthMode(true);
+}
+
+void light_curve_widget::bindSelection(heat_map_widget* map)
+{
+    map_ = map;
+    connect(map, &heat_map_widget::observationSelectionChanged, this, &light_curve_widget::updateSelection);
+    panels->pickPoint = [map](rt4plot::Chart* chart, QPointF pixel) {
+        if (auto id = light_curve_plot::pick(*chart, pixel))
+            chart->confirmSingleClick([map,id]{ map->selectObservation(*id); });
+    };
+    plot->setInteractions(plot->interactions() | rt4plot::Chart::Select);
+    plot->setPointSelectionHandler([this](QPointF pixel){ panels->pickPoint(plot, pixel); });
+}
+
+void light_curve_widget::updateSelection()
+{
+    if (!map_) return;
+    const auto selected = map_->selectedObservation();
+    bool changed = false;
+    for (const auto& curve : curves) {
+        auto* graph = curve.graph;
+        int index = -1;
+        if (selected && graph->observationAt) {
+            // MJD bounds the search only. Duplicate epochs retain distinct identities.
+            const auto mjd = dataset->observation(selected->epoch).mjd;
+            const auto* data = graph->data();
+            const auto end = data->findEnd(mjd);
+            for (auto it = data->findBegin(mjd); it != end; ++it) {
+                const int i = int(it - data->begin());
+                if (graph->observationAt(i) == selected && std::isfinite(it->value)) {
+                    index = i;
+                    break;
+                }
+            }
+        }
+        if (graph->selection().index != index) {
+            graph->setSelection({index});
+            changed = true;
+        }
+    }
+    if (changed) {
+        plot->replot();
+        panels->updateSelection();
+    }
 }
 
 QString light_curve_widget::measurementTip(const QPoint& position) const
@@ -268,6 +313,12 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     const int precision=span>0&&std::isfinite(span)?std::clamp(static_cast<int>(std::ceil(-std::log10(span)))+2,1,9):4;
     plot->xAxis->setNumberPrecision(precision);
     auto* graph=plot->addGraph();
+    if (map_) {
+        const auto& native = map_->nativeView();
+        graph->observationAt = [epoch,&native,generation=native.generation()](std::size_t i) {
+            return light_curve_plot::identity(native, generation, epoch(i));
+        };
+    }
     graph->setStableSource(count,[epoch](std::size_t i){
         const auto e=epoch(i);return rt4plot::Point{e.mjd,std::isfinite(e.value)?e.value:NAN};});
     const auto pol=QString::fromLatin1(polarizationName(snapshot->polarization));
@@ -311,6 +362,7 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     item->setToolTip(tooltip);
     curveList->setCurrentRow(curveList->count()-1);
     style();
+    updateSelection();
 
     light_curve_plot::apply(plot->xAxis, added.x, expand, light_curve_plot::Domain::Unbounded, 0.5);
     light_curve_plot::apply(plot->yAxis, added.y, expand);
@@ -349,6 +401,7 @@ TimeSeriesWidget* light_curve_widget::openAnalysis()
     const auto& curve=curves[row];
     const auto label=tr("Curve %1 · %2").arg(curve.result->id).arg(curve.graph->name());
     auto* analysis=new TimeSeriesWidget(curve.result,label,dataset,&analysisPool_,nextAnalysis_,tabs,&plot->resources());
+    if (map_) analysis->bindSelection(map_);
     const auto tabLabel=tr("Periodogram %1 — %2").arg(nextAnalysis_++).arg(label);
     const auto index=tabs->addTab(analysis,tabLabel);tabs->setTabToolTip(index,tabLabel);analysis->darthMode(dark);
     tabs->setCurrentIndex(index);

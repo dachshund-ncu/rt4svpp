@@ -251,6 +251,29 @@ centroid leaves the other measurements intact. Blends can move an apparent
 peak or centroid without any physical acceleration. See the
 [measurement rules and validation report](docs/rt4-046-profile-light-curves.md).
 
+### Following an observation across plots
+
+Click a visible **Light Curve** measurement to select its observation while
+keeping the current radio velocity. This works in each panel, on profile
+measurements and on either copy of a folded or cycle-normalized curve. The
+nearest sample must be within eight logical pixels. Empty space, missing values
+and ties between different observations leave the selection unchanged.
+The highlighted point follows changes from Dynamic Spectrum, RMS and 3D.
+
+**Single Spectrum** shows the current native spectrum in teal when it is
+not already in the trace list. This temporary preview stays out of comparisons
+and collected-trace exports. Click inside the axes to set the radio velocity
+and the local comparison reference. Editing the reference by hand affects only
+Compare. A click on a collected trace can select that trace locally while
+keeping the shared observation.
+
+Return to **Dynamic Spectrum** to see both markers and the updated channel
+light curve. The crosshair keeps the exact requested velocity across epochs.
+The cell outline and sample readout use each observation’s own channel.
+Outside coverage the readout shows **Unavailable**. A click keeps the active
+tab, manual zoom, saved curves and measurement windows. Shared navigation
+waits for the system double-click interval or a view switch.
+
 ### Comparing light curves on a shared MJD axis
 
 In **Light Curve → Collected curves**, choose **Stacked** from **Layout**

@@ -134,6 +134,7 @@ public:
     void firstPlotOnDynamicSpectrum();
     void clearDataset();
     std::optional<rt4plot::ObservationIdentity> selectedObservation() const;
+    void selectVelocity(double velocity);
     void selectObservation(rt4plot::ObservationIdentity);
     void setMapPressed(unsigned long int x, unsigned long int y);
     Polarization selectedPolarization() const;

@@ -891,6 +891,20 @@ std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation
     return rt4plot::ObservationIdentity{nativeView_.generation(),xIndex};
 }
 
+void heat_map_widget::selectVelocity(double velocity)
+{
+    if (!selectedObservation() || !std::isfinite(velocity) || velocity == requestedVelocity_) return;
+    requestedVelocity_ = velocity;
+    velocityChanged_ = true;
+    referenceEpoch_ = xIndex;
+    const int channel = nativeView_.channelAt(xIndex, velocity);
+    // Only a center request can claim an exact reference channel on export.
+    referenceChannelAvailable_ = channel >= 0 &&
+        dataTable->observation(xIndex).velocityKmPerSecond[channel] == velocity;
+    referenceChannel_ = referenceChannelAvailable_ ? channel : 0;
+    selectVelocityAtEpoch(xIndex, false, false);
+}
+
 void heat_map_widget::selectObservation(rt4plot::ObservationIdentity observation)
 {
     if(firstPlotDone && observation.validFor(nativeView_) && observation.epoch!=xIndex)
@@ -948,6 +962,8 @@ void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
         scene_.segments.clear();
         if (selectedChannelAvailable_) {
             scene_.interaction.selectNative(nativeView_,x,y,selectedPolarization(),normalizationB);
+            // Keep the cell outline native and the crosshair at the physical request.
+            if (scene_.interaction.selection) scene_.interaction.selection->velocity = requestedVelocity_;
         } else {
             scene_.interaction.selection.reset();
             if (nativeView_.temporalCoverage().hasMaskedCoverage()) {
@@ -971,8 +987,8 @@ void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool 
     const double marker=selectedChannelAvailable_ ? velocity[y] : requestedVelocity_;
     if(selectedChannelAvailable_) spectrumPlot->graph(1)->setData({marker},{displayedSample(x,y)},true);
     else spectrumPlot->graph(1)->data()->clear();
-    spectrumVline->start->setCoords(marker,-rt4plot::Range::maxRange);
-    spectrumVline->end->setCoords(marker,rt4plot::Range::maxRange);
+    spectrumVline->start->setCoords(requestedVelocity_,-rt4plot::Range::maxRange);
+    spectrumVline->end->setCoords(requestedVelocity_,rt4plot::Range::maxRange);
 }
 
 void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData)

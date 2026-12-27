@@ -17,6 +17,8 @@
 #include <atomic>
 #include <optional>
 
+class heat_map_widget;
+
 class TimeSeriesWidget : public QWidget
 {
     Q_OBJECT
@@ -26,6 +28,7 @@ public:
                      unsigned number, QWidget* parent = nullptr,rt4plot::ResourceManager* resources=nullptr);
     ~TimeSeriesWidget() override;
     void darthMode(bool dark);
+    void bindSelection(heat_map_widget*);
     void cancelWork();
     const std::optional<time_series::Result>& result() const { return result_; }
     const std::shared_ptr<const time_series::Snapshot>& source() const { return source_; }
@@ -57,6 +60,9 @@ public slots:
 protected:
     bool eventFilter(QObject* watched,QEvent* event) override;
 private:
+    heat_map_widget* map_ = nullptr;
+    QHash<std::size_t,int> phaseIndex_;
+    void updateSelection();
     struct Job {
         std::atomic<bool> cancel{false},done{false};
         std::atomic<std::size_t> progress{0};
