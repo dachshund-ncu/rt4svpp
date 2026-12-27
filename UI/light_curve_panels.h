@@ -28,6 +28,8 @@ public:
     LightCurvePanels(Chart* single, QVBoxLayout* layout, QComboBox* groups);
     void sync(QList<Trace> traces, bool dark, bool legend);
     bool multi() const;
+    std::function<void(Chart*, QPointF)> pickPoint;
+    void updateSelection();
     void resetFigure();
     void resetCollection();
     bool saveFigure(const QString& path, bool white);

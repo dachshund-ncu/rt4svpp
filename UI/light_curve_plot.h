@@ -2,6 +2,7 @@
 #define RT4SV_LIGHT_CURVE_PLOT_H
 
 #include "UI/plot/chart.h"
+#include "data/light_curve.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -10,6 +11,58 @@
 // Presentation-only bounds; a finite plotted point contributes both axes.
 // Missing points cannot extend either the measured series or its error bars.
 namespace light_curve_plot {
+inline std::optional<rt4plot::ObservationIdentity> identity(
+    const rt4plot::DatasetView& native, rt4plot::Id generation, const light_curve::Measurement& sample)
+{
+    if (!sample.observationNumber) return {};
+    const rt4plot::ObservationIdentity id{generation, sample.observationNumber - 1};
+    if (!id.validFor(native)) return {};
+    const auto& record = native.record(id.epoch);
+    if (sample.observationPath != record.absolutePath &&
+        !(record.absolutePath.empty() && sample.observationPath == record.filename)) return {};
+    return id;
+}
+
+inline bool displayed(const rt4plot::Series& graph)
+{
+    return graph.visible() && (graph.lineStyle() == rt4plot::Series::Connected ||
+                               graph.scatterStyle().shape() != rt4plot::MarkerStyle::None);
+}
+
+inline std::optional<rt4plot::ObservationIdentity> pick(const rt4plot::Chart& chart, QPointF pixel)
+{
+    constexpr double radius = 8;
+    const QRectF viewport(chart.axisRect()->rect());
+    if (!viewport.contains(pixel)) return {};
+    const double low = chart.xAxis->pixelToCoord(pixel.x() - radius);
+    const double high = chart.xAxis->pixelToCoord(pixel.x() + radius);
+    double best = std::numeric_limits<double>::infinity();
+    std::optional<rt4plot::ObservationIdentity> hit;
+    bool ambiguous = false;
+    for (const auto* graph : chart.graphs()) {
+        if (!graph->observationAt || !displayed(*graph)) continue;
+        const auto* data = graph->data();
+        const auto end = data->findEnd(high);
+        for (auto it = data->findBegin(low); it != end; ++it) {
+            const auto sample = *it;
+            if (!std::isfinite(sample.key) || !std::isfinite(sample.value)) continue;
+            const QPointF screen(chart.xAxis->coordToPixel(sample.key), chart.yAxis->coordToPixel(sample.value));
+            if (!viewport.contains(screen)) continue;
+            const auto delta = screen - pixel;
+            const double distance = QPointF::dotProduct(delta, delta);
+            if (distance > radius * radius || distance > best) continue;
+            const auto id = graph->observationAt(it - data->begin());
+            if (distance == best && hit != id) ambiguous = true;
+            if (distance < best) {
+                best = distance;
+                hit = id;
+                ambiguous = false;
+            }
+        }
+    }
+    return ambiguous ? std::nullopt : hit;
+}
+
 struct Extent {
     double lower = std::numeric_limits<double>::infinity();
     double upper = -std::numeric_limits<double>::infinity();

@@ -251,6 +251,62 @@ centroid leaves the other measurements intact. Blends can move an apparent
 peak or centroid without any physical acceleration. See the
 [measurement rules and validation report](docs/rt4-046-profile-light-curves.md).
 
+### Navigate the three panels in Dynamic Spectrum
+
+Stay in **Dynamic Spectrum** for all three actions.
+
+1. Click the map to select a native cell. The upper right plot shows that
+   observation’s spectrum. The lower right plot shows the time series at
+   the selected velocity.
+2. Click a measurement in the lower right plot to change observation while
+   keeping the exact requested velocity. The map and time-series markers,
+   spectrum and readouts follow the observation. The nearest visible point
+   must be within eight logical pixels. Empty space and ties between
+   observations leave the selection unchanged.
+3. Click inside the upper right axes to choose a new velocity at the same
+   observation. The horizontal position sets the velocity, even between
+   channels. The vertical line passes through the pink dot at the native
+   channel center. The map crosshair, channel, velocity and amplitude
+   describe that same sample. **ref** shows the requested velocity when
+   it differs. Outside coverage the line stays at the requested velocity,
+   the dot disappears and the readout shows **Unavailable**.
+
+Selection changes on left-button release. The first click of a double-click
+can select a sample before the double-click action runs.
+
+Every valid click in any of the three panels refits **both previews**, even
+when you select the same sample again. The spectrum follows the map’s visible
+velocity range. The light curve follows its visible time range. Both amplitude
+axes fit the displayed data. The map viewport, polarization, normalization
+and analysis windows stay unchanged.
+
+Drag or use the wheel to explore a preview. Neither gesture triggers a refit.
+A click that misses a light-curve measurement also leaves the preview ranges
+alone.
+
+### Additional synchronization with standalone workspaces
+
+Click a visible **Light Curve** measurement to select its observation while
+keeping the current radio velocity. This works in each panel, on profile
+measurements and on either copy of a folded or cycle-normalized curve. The
+nearest sample must be within eight logical pixels. Empty space, missing values
+and ties between different observations leave the selection unchanged.
+The highlighted point follows changes from Dynamic Spectrum, RMS and 3D.
+
+**Single Spectrum** shows the current native spectrum in teal when it is
+not already in the trace list. This temporary preview stays out of comparisons
+and collected-trace exports. Click inside the axes to set the radio velocity
+and the local comparison reference. Editing the reference by hand affects only
+Compare. A click on a collected trace can select that trace locally while
+keeping the shared observation.
+
+Return to **Dynamic Spectrum** to see both markers and the updated channel
+light curve. Each epoch resolves its own native channel from the same
+requested velocity, so changing grids cannot accumulate rounding errors.
+Outside coverage the readout shows **Unavailable**. A click updates the
+selection on release and keeps the active tab, standalone plot zoom, saved curves
+and measurement windows.
+
 ### Comparing light curves on a shared MJD axis
 
 In **Light Curve → Collected curves**, choose **Stacked** from **Layout**

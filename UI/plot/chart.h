@@ -115,6 +115,8 @@ public:
     SelectedPoint& selection(){return selection_;}
     const SelectedPoint& selection()const{return selection_;}
     void setSelection(SelectedPoint selection){selection_=selection;}
+    // Optional provenance for measurements, independent of the displayed order.
+    std::function<std::optional<ObservationIdentity>(std::size_t)> observationAt;
     QPen selectionPen{Qt::magenta};double selectionRadius=4;
     struct Native {const DatasetView* view;Trace trace;bool normalized;};
     const std::optional<Native>& native()const{return native_;}
@@ -324,6 +326,7 @@ signals:
     void plotClicked(QPointF coordinate);
     void mouseMoveSignal(QMouseEvent*);
 protected:
+    void mouseDoubleClickEvent(QMouseEvent*) override;
     void mousePressEvent(QMouseEvent*)override;
     void mouseMoveEvent(QMouseEvent*)override;
     void mouseReleaseEvent(QMouseEvent*)override;
@@ -339,6 +342,7 @@ private:
     std::shared_ptr<QList<QPointer<Chart>>> marginGroup_;
     void rebuildScene();
     void selectAt(QPointF);
+    bool clickCandidate_ = false;
     std::function<void(QPointF)> pointSelectionHandler_;
     Scene ownedScene_;Scene& scene_;ResourceManager* resources_;RenderHost* host_;ChartArea area_{this};ChartLegend legend_;
     QList<Series*> graphs_;QList<ErrorSeries*> errors_;QList<Annotation*> annotations_;

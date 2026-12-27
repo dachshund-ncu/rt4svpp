@@ -35,6 +35,8 @@
 #include <QProcess>
 #include <QSettings>
 #include <QScopeGuard>
+#include <QEventLoop>
+#include <QOpenGLWidget>
 #include "gpu_synthetic.h"
 #include "g1_statistics_reference.h"
 #include "data/velocity_grid.h"
@@ -56,6 +58,50 @@ const QString earlyFixture = "cepa_55006716_AVR.fits";
 const QString nextFixture = "cepa_55008703_AVR.fits";
 const QString lateFixture = "cepa_55009473_AVR.fits";
 using InputType = Session::InputType;
+
+// Optional local benchmark. Time the actual release dispatch through the last
+// complete plot paint, then through Qt's swap signal on OpenGL canvases.
+void measurePreviewRelease(heat_map_widget& view, rt4plot::Chart* source, QPoint pixel)
+{
+    using Chart=rt4plot::Chart;
+    QEventLoop loop;
+    QElapsedTimer clock;
+    int painted=0, swapped=0, glCount=0;
+    double paintMs=0, swapMs=0;
+    auto* canvas=source->host()->canvas();
+    QTest::mousePress(canvas,Qt::LeftButton,Qt::NoModifier,pixel);
+    for (auto* chart:{view.heatMapPlot,view.spectrumPlot,view.lcsPlot}) {
+        auto* gl=qobject_cast<QOpenGLWidget*>(chart->host()->canvas());
+        if (gl) ++glCount;
+        QObject::connect(chart,&Chart::afterReplot,&loop,[&,chart,gl,done=false]() mutable {
+            const auto& frame=chart->host()->lastFrame();
+            if (done || !frame.usable || !frame.complete) return;
+            done=true;
+            paintMs=clock.nsecsElapsed()/1e6;
+            ++painted;
+            if (gl) {
+                QObject::connect(gl,&QOpenGLWidget::frameSwapped,&loop,[&] {
+                    swapMs=clock.nsecsElapsed()/1e6;
+                    if (++swapped==glCount && painted==3) loop.quit();
+                },Qt::SingleShotConnection);
+            }
+            if (painted==3 && swapped==glCount) loop.quit();
+        });
+    }
+    QSignalSpy changes(&view,&heat_map_widget::nativeSelectionChanged);
+    QMouseEvent release(QEvent::MouseButtonRelease,pixel,canvas->mapToGlobal(pixel),
+                        Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+    clock.start();
+    QCoreApplication::sendEvent(canvas,&release);
+    const double dispatchMs=clock.nsecsElapsed()/1e6;
+    QCOMPARE(changes.size(),1);
+    QTimer::singleShot(5000,&loop,&QEventLoop::quit);
+    if (painted<3 || swapped<glCount) loop.exec();
+    QCOMPARE(painted,3);
+    QCOMPARE(swapped,glCount);
+    qInfo()<<"release-ms"<<(source==view.spectrumPlot?"spectrum":"curve")
+           <<dispatchMs<<paintMs<<swapMs<<glCount;
+}
 
 bool put(const QString& path, const QByteArray& contents)
 {
@@ -3382,6 +3428,549 @@ private slots:
         QCOMPARE(selectedNumber(),7);
     }
 
+    void embeddedThreePanelNavigation()
+    {
+        body window;
+        window.resize(1600,1000);
+        window.show();
+        auto* view=window.dynspecWidget;
+        auto& data=*view->dataTable;
+        const auto input=qEnvironmentVariable("RT4SVPP_EMBEDDED_INPUT");
+        if (input.isEmpty()) data=gpu_test::synthetic(40,512,true,741,2,true);
+        else if (QFileInfo(input).isDir()) {
+            const QDir root(input);
+            std::vector<std::string> files;
+            for (const auto& file:root.entryList({"*.fits"},QDir::Files))
+                files.push_back(root.absoluteFilePath(file).toStdString());
+            data.load(files);
+        } else data.load({input.toStdString()});
+        QVERIFY(data.size()>=4);
+        window.display_dynamic_spectrum();
+        view->choosePolLHC();
+        auto* map=view->heatMapPlot;
+        auto* spectrum=view->spectrumPlot;
+        auto* curve=view->lcsPlot;
+        const auto& native=view->nativeView();
+        const auto generation=native.generation();
+        const auto first=input.isEmpty()?4u:0u;
+        const std::size_t second=input.isEmpty()?17:data.size()-1;
+        const int channel=input.isEmpty()?123:qEnvironmentVariableIntValue("RT4SVPP_EMBEDDED_CHANNEL");
+        const auto v1=data.observation(first).velocityKmPerSecond[channel];
+        const auto times=native.timeRange();
+        view->setPhysicalViewport({v1-4,v1+4},times);
+        QTest::qWait(100);
+        auto click=[](rt4plot::Chart* chart,QPoint p) {
+            QTest::mouseClick(chart->host()->canvas(),Qt::LeftButton,Qt::NoModifier,p);
+        };
+        auto mapPoint=[&](std::size_t epoch,double velocity) {
+            const auto rect=map->axisRect()->rect();
+            return QPoint(std::clamp(qRound(map->xAxis->coordToPixel(data.observation(epoch).mjd)),rect.left(),rect.right()),
+                          qRound(map->yAxis->coordToPixel(velocity)));
+        };
+        const auto shots=qEnvironmentVariable("RT4SVPP_EMBEDDED_SHOTS");
+        auto verify=[&](std::size_t epoch,double requested,QString name) {
+            QTest::qWait(80);
+            QVERIFY(map->isVisible() && spectrum->isVisible() && curve->isVisible());
+            QVERIFY(!window.ssWidget->isVisible() && !window.lightCurveWidget->isVisible());
+            QCOMPARE(native.generation(),generation);
+            QCOMPARE(view->xIndex,epoch);
+            QCOMPARE(view->requestedVelocity(),requested);
+            QCOMPARE(view->selectedPolarization(),Lhc);
+            const auto& obs=data.observation(epoch);
+            const int bin=VelocityGrid(obs.velocityKmPerSecond).nearest(requested);
+            QVERIFY(bin>=0);
+            QCOMPARE(view->yIndex,std::size_t(bin));
+            const auto& hit=map->scene().interaction.selection;
+            QVERIFY(hit);
+            QCOMPARE(hit->epoch,epoch);
+            QCOMPARE(hit->mjd,obs.mjd);
+            QCOMPARE(hit->velocity,obs.velocityKmPerSecond[bin]);
+            QCOMPARE(hit->channel,std::size_t(bin));
+            QCOMPARE(spectrum->graph(0)->native()->trace.epoch,epoch);
+            QCOMPARE(spectrum->graph(0)->dataCount(),int(obs.channels.size()));
+            const auto dot=spectrum->graph(1)->data()->at(0).key;
+            QVERIFY(view->spectrumVline->start->key()==dot);
+            QVERIFY(view->spectrumVline->end->key()==dot);
+            QVERIFY(hit->velocity==dot);
+            QVERIFY(view->leftLabel->text().contains("Vel: "+QString::number(dot,'f',3)+" km/s"));
+            QCOMPARE(view->lcsVline->start->key(),obs.mjd);
+            const auto value=obs.flux[Lhc][bin];
+            QVERIFY(std::isfinite(value));
+            QCOMPARE(curve->graph(1)->data()->at(0).key,obs.mjd);
+            QCOMPARE(curve->graph(1)->data()->at(0).value,value);
+            QCOMPARE(spectrum->graph(1)->data()->at(0).key,obs.velocityKmPerSecond[bin]);
+            QCOMPARE(spectrum->graph(1)->data()->at(0).value,value);
+            QVERIFY(view->leftLabel->text().contains(QString::number(obs.mjd,'f',6)));
+            QVERIFY(view->leftLabel->text().contains(QString("Channel: %1\n").arg(bin+1)));
+            QVERIFY(view->rightLabel->text().endsWith(QString("Number: %1").arg(epoch+1)));
+            QVERIFY(view->rightLabel->text().contains("Value: "+QString::number(value,'f',3)));
+            for (std::size_t i=0;i<data.size();++i) {
+                const auto& row=data.observation(i);
+                const int c=VelocityGrid(row.velocityKmPerSecond).nearest(requested);
+                const auto point=curve->graph(0)->data()->at(i);
+                QCOMPARE(point.key,row.mjd);
+                if (c<0 || !std::isfinite(row.flux[Lhc][c])) QVERIFY(std::isnan(point.value));
+                else QCOMPARE(point.value,row.flux[Lhc][c]);
+            }
+            qInfo()<<name<<data.size()<<QString::fromStdString(obs.filename)<<epoch+1
+                   <<QString::number(requested,'g',15)<<bin+1<<obs.restFrequencyMHz;
+            if (!shots.isEmpty()) QVERIFY(window.grab().save(shots+"/"+name+".png"));
+        };
+        QSignalSpy changes(view,&heat_map_widget::nativeSelectionChanged);
+        click(map,mapPoint(first,v1));
+        QCOMPARE(view->xIndex,first);
+        QCOMPARE(view->requestedVelocity(),v1);
+        const auto viewport=view->physicalViewport();
+        auto axes=[&]{return std::array<rt4plot::Range,4>{spectrum->xAxis->range(),
+            spectrum->yAxis->range(),curve->xAxis->range(),curve->yAxis->range()};};
+        auto manualZoom=[&] {
+            spectrum->xAxis->setRange(v1-3.5,v1+3.5);
+            spectrum->yAxis->scaleRange(.7,spectrum->yAxis->range().center());
+            // Keep the last observation inside the plot for the curve click.
+            curve->xAxis->scaleRange(1.08,times.center());
+            curve->yAxis->scaleRange(1.3,curve->yAxis->range().center());
+            curve->replot();
+            spectrum->replot();
+        };
+        auto selectAndRepeat=[&](rt4plot::Chart* source,QPoint pixel) {
+            const auto before=axes();
+            const auto count=changes.size();
+            click(source,pixel);
+            QCOMPARE(changes.size(),count+1);
+            QCOMPARE(view->physicalViewport(),viewport);
+            QCOMPARE(spectrum->xAxis->range(),viewport[0]);
+            QCOMPARE(curve->xAxis->range(),viewport[1]);
+            const auto fitted=axes();
+            for (std::size_t i=0;i<fitted.size();++i) QVERIFY(fitted[i]!=before[i]);
+            const auto spectrumRevision=spectrum->graph(0)->data()->revision();
+            const auto curveRevision=curve->graph(0)->data()->revision();
+            manualZoom();
+            click(source,pixel);
+            QCOMPARE(axes(),fitted);
+            QCOMPARE(view->physicalViewport(),viewport);
+            QCOMPARE(changes.size(),count+1);
+            QCOMPARE(spectrum->graph(0)->data()->revision(),spectrumRevision);
+            QCOMPARE(curve->graph(0)->data()->revision(),curveRevision);
+        };
+        verify(first,v1,"a-map");
+        manualZoom();
+        const auto revision=curve->graph(0)->data()->revision();
+        const auto point=curve->graph(0)->data()->at(second);
+        QVERIFY(std::isfinite(point.value));
+        const QPoint pixel(qRound(curve->xAxis->coordToPixel(point.key)),qRound(curve->yAxis->coordToPixel(point.value)));
+        QVERIFY(curve->axisRect()->rect().contains(pixel));
+        selectAndRepeat(curve,pixel);
+        QCOMPARE(view->xIndex,second);
+        QCOMPARE(curve->graph(0)->data()->revision(),revision);
+        verify(second,v1,"b-curve");
+        manualZoom();
+        const auto pos=QPoint(qRound(spectrum->xAxis->coordToPixel(v1+1.5)),spectrum->axisRect()->rect().center().y());
+        const auto v2=spectrum->xAxis->pixelToCoord(pos.x());
+        selectAndRepeat(spectrum,pos);
+        QCOMPARE(view->requestedVelocity(),v2);
+        QVERIFY(curve->graph(0)->data()->revision()!=revision);
+        verify(second,v2,"c-spectrum");
+        manualZoom();
+        const auto back=mapPoint(input.isEmpty()?8:1,v1+.8);
+        const int epoch=native.epochAt(map->xAxis->pixelToCoord(back.x()));
+        QVERIFY(epoch>=0 && std::size_t(epoch)!=second);
+        const int bin=native.channelAt(epoch,map->yAxis->pixelToCoord(back.y()));
+        QVERIFY(bin>=0);
+        selectAndRepeat(map,back);
+        verify(epoch,data.observation(epoch).velocityKmPerSecond[bin],"d-map");
+        QCOMPARE(view->physicalViewport(),viewport);
+        QCOMPARE(changes.size(),4);
+
+        const int rounds=qEnvironmentVariableIntValue("RT4SVPP_RELEASE_ROUNDS");
+        if (rounds>0) {
+            // Alternate real canvas clicks at opposite ends of the observation
+            // series and at two velocities. Only initialization is outside timing.
+            click(map,mapPoint(first,v1));
+            QTest::qWait(100);
+            for (int i=0;i<rounds;++i) {
+                const auto row=curve->graph(0)->data()->at(i%2 ? first : second);
+                QVERIFY(std::isfinite(row.value));
+                // With the full time range fitted, the final MJD can round
+                // one pixel beyond the inclusive right edge of the canvas.
+                const auto rect=curve->axisRect()->rect();
+                const QPoint p(std::clamp(qRound(curve->xAxis->coordToPixel(row.key)),rect.left(),rect.right()),
+                               qRound(curve->yAxis->coordToPixel(row.value)));
+                const auto target=light_curve_plot::pick(*curve,p);
+                QVERIFY(target && target->epoch!=view->xIndex);
+                const double previous=view->requestedVelocity();
+                measurePreviewRelease(*view,curve,p);
+                QCOMPARE(view->xIndex,target->epoch);
+                QCOMPARE(view->requestedVelocity(),previous);
+                const auto selected=view->xIndex;
+                const QPoint q(qRound(spectrum->xAxis->coordToPixel(i%2 ? v1 : v1+1.5)),pos.y());
+                const double velocity=spectrum->xAxis->pixelToCoord(q.x());
+                measurePreviewRelease(*view,spectrum,q);
+                QCOMPARE(view->xIndex,selected);
+                QCOMPARE(view->requestedVelocity(),velocity);
+            }
+        }
+    }
+
+    void embeddedNativeCoverageAndTies()
+    {
+        std::vector<Observation> rows(7);
+        const double times[]={0,1,1,2,3,5,5};
+        for (std::size_t i=0;i<rows.size();++i) {
+            auto& row=rows[i];
+            row.mjd=59000+times[i];
+            row.filename=std::to_string(i);
+            row.source="preview";
+            row.channels=SharedAxis({1,2,3,4,5});
+            row.velocityKmPerSecond=i==2 ? SharedAxis({4,2,0,-2,-4}) :
+                i==4 ? SharedAxis({9,10,11,12,13}) : SharedAxis({-2,-1,0,1,2});
+            row.rms.fill(.25);
+            for (std::size_t p=0;p<polarizationCount;++p) {
+                std::vector<double> values(5,2.*(std::min<std::size_t>(i,5)+1)+p);
+                values[0]=2.; // Common normalization window in native channel 1.
+                if (i==3) values[3]=NAN;
+                row.flux[p]=SampleRow(std::move(values));
+            }
+        }
+        spectral_container data(std::move(rows));
+        data.setNormalizationCoeffs(1,1);
+        heat_map_widget view(&data);
+        view.resize(1450,900);
+        view.show();
+        view.normalizationB=true;
+        view.firstPlotOnDynamicSpectrum();
+        auto* spectrum=view.spectrumPlot;
+        auto* curve=view.lcsPlot;
+        QTest::qWait(80);
+        QSignalSpy changes(&view,&heat_map_widget::nativeSelectionChanged);
+        auto clickVelocity=[&](double v) {
+            const QPoint point(qRound(spectrum->xAxis->coordToPixel(v)),spectrum->axisRect()->rect().center().y());
+            const double requested=spectrum->xAxis->pixelToCoord(point.x());
+            QTest::mouseClick(spectrum->host()->canvas(),Qt::LeftButton,Qt::NoModifier,point);
+            QCOMPARE(view.requestedVelocity(),requested);
+        };
+        clickVelocity(10.3);
+        QVERIFY(!view.hasSelectedChannel());
+        QCOMPARE(view.spectrumVline->start->key(),view.requestedVelocity());
+        QVERIFY(view.leftLabel->text().contains("Unavailable"));
+        QVERIFY(view.rightLabel->text().contains("Unavailable"));
+        QVERIFY(curve->graph(1)->data()->empty() && spectrum->graph(1)->data()->empty());
+        QCOMPARE(curve->graph(0)->data()->at(4).value,5.);
+        clickVelocity(.73);
+        curve->yAxis->setRange(0,8);
+        curve->replot();
+        const double stable=view.requestedVelocity();
+        QCOMPARE(view.yIndex,3UL);
+        QVERIFY(std::isnan(curve->graph(0)->data()->at(3).value));
+        QVERIFY(std::isnan(curve->graph(0)->data()->at(4).value));
+        auto clickPoint=[&](double day,double amplitude) {
+            const QPoint pixel(qRound(curve->xAxis->coordToPixel(59000+day)),
+                               qRound(curve->yAxis->coordToPixel(amplitude)));
+            QVERIFY(curve->axisRect()->rect().contains(pixel));
+            QTest::mouseClick(curve->host()->canvas(),Qt::LeftButton,Qt::NoModifier,pixel);
+        };
+        const auto manualAmplitude=curve->yAxis->range();
+        clickPoint(2,4); // Missing sample.
+        clickPoint(3,5); // No velocity coverage.
+        clickPoint(4,3); // Gap.
+        clickPoint(5,6); // Two indistinguishable measurements.
+        QCOMPARE(curve->yAxis->range(),manualAmplitude);
+        QCOMPARE(changes.size(),2);
+        for (auto pol:{StokesI,StokesV,Lhc,Rhc}) {
+            if (pol==StokesV) view.choosePolV();
+            if (pol==Lhc) view.choosePolLHC();
+            if (pol==Rhc) view.choosePolRHC();
+            QTest::qWait(40);
+            for (unsigned long epoch:{2UL,1UL}) {
+                clickPoint(1,epoch+1+int(pol)*.5);
+                QCOMPARE(view.xIndex,epoch);
+                QCOMPARE(view.yIndex,epoch==2 ? 2UL : 3UL);
+                QCOMPARE(view.requestedVelocity(),stable);
+                const auto center=data.observation(epoch).velocityKmPerSecond[view.yIndex];
+                QVERIFY(center!=stable);
+                QVERIFY(view.spectrumVline->start->key()==center);
+                QVERIFY(spectrum->graph(1)->data()->at(0).key==center);
+                QVERIFY(view.heatMapPlot->scene().interaction.selection->velocity==center);
+                QCOMPARE(view.selectedPolarization(),pol);
+                QVERIFY(view.normalizationB);
+                QCOMPARE(spectrum->graph(1)->data()->at(0).value,epoch+1+int(pol)*.5);
+            }
+        }
+    }
+
+    void embeddedPreviewGesturesAndReload()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        copyFixture(earlyFixture,directory.filePath("first.fits"));
+        copyFixture(nextFixture,directory.filePath("second.fits"));
+        copyFixture(lateFixture,directory.filePath("third.fits"));
+        body window;
+        window.resize(1400,900);
+        window.show();
+        auto session=definition(directory.path(),InputType::Files,{"first.fits","second.fits","third.fits"});
+        session.options.flaggedFile="flags.dat";
+        QVERIFY(put(directory.filePath("flags.dat"),{}));
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(session);
+        auto* view=window.dynspecWidget;
+        auto* spectrum=view->spectrumPlot;
+        auto* curve=view->lcsPlot;
+        QTest::qWait(80);
+        QSignalSpy changes(view,&heat_map_widget::nativeSelectionChanged);
+        for (auto* chart:{spectrum,curve}) {
+            auto* canvas=chart->host()->canvas();
+            const auto center=chart->axisRect()->rect().center();
+            const auto end=center+QPoint(36,24);
+            const auto before=chart->xAxis->range();
+            QTest::mouseClick(canvas,Qt::RightButton,Qt::NoModifier,center);
+            QTest::mouseClick(canvas,Qt::LeftButton,Qt::ShiftModifier,center);
+            QTest::mousePress(canvas,Qt::LeftButton,Qt::NoModifier,center);
+            QTest::mouseMove(canvas,end);
+            QTest::mouseRelease(canvas,Qt::LeftButton,Qt::NoModifier,end);
+            QVERIFY(chart->xAxis->range()!=before);
+            QWheelEvent wheel(center,canvas->mapToGlobal(center),QPoint(),QPoint(0,120),
+                              Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+            QCoreApplication::sendEvent(canvas,&wheel);
+            QVERIFY(chart->xAxis->range().span()<before.span());
+        }
+        QCOMPARE(changes.size(),0);
+        const auto generation=view->nativeView().generation();
+        auto clickLast=[&] {
+            auto* series=curve->graph(0);
+            const auto point=series->data()->at(series->dataCount()-1);
+            const QPoint p(qRound(curve->xAxis->coordToPixel(point.key)),qRound(curve->yAxis->coordToPixel(point.value)));
+            QVERIFY(curve->axisRect()->rect().contains(p));
+            QTest::mouseClick(curve->host()->canvas(),Qt::LeftButton,Qt::NoModifier,p);
+        };
+        view->resetHeatMap();
+        QTest::qWait(60);
+        clickLast();
+        QCOMPARE(view->xIndex,2UL);
+        QVERIFY(put(directory.filePath("flags.dat"),"second.fits\n"));
+        window.reload_slot();
+        QVERIFY(view->nativeView().generation()!=generation);
+        QCOMPARE(view->nativeView().size(),std::size_t(2));
+        QCOMPARE(view->xIndex,0UL);
+        clickLast();
+        QCOMPARE(view->xIndex,1UL);
+        QCOMPARE(view->dataTable->observation(view->xIndex).filename,std::string("third.fits"));
+    }
+
+    void linkedSpectrumSelection()
+    {
+        body window;
+        window.resize(1500,950);
+        window.show();
+        auto* map=window.dynspecWidget;
+        auto& data=*map->dataTable;
+        const auto archive=qEnvironmentVariable("RT4SVPP_SELECTION_INPUT");
+        if (archive.isEmpty()) data=gpu_test::synthetic(64,512,true,124,2,true);
+        else if (QFileInfo(archive).isDir()) {
+            const QDir root(archive);
+            std::vector<std::string> paths;
+            for (const auto& file:root.entryList({"*.fits"},QDir::Files))
+                paths.push_back(root.absoluteFilePath(file).toStdString());
+            data.load(paths);
+        } else data.load({archive.toStdString()});
+        QVERIFY(data.size()>=3);
+        window.display_dynamic_spectrum();
+        map->choosePolLHC();
+        const auto channel=qEnvironmentVariableIntValue("RT4SVPP_SELECTION_CHANNEL");
+        map->setMapPressed(0,channel ? channel : data.observation(0).channels.size()/2+4);
+        const auto velocity=map->requestedVelocity();
+        const auto generation=map->nativeView().generation();
+        auto ranges=map->physicalViewport();
+        ranges[0].lower+=ranges[0].span()*.05;
+        map->setPhysicalViewport(ranges[0],ranges[1]);
+        const auto camera=map->physicalViewport();
+        const auto target=archive.isEmpty()?std::size_t(17):data.size()-1;
+        auto* lc=window.lightCurveWidget;
+        lc->addCurve(map->selectedLightCurve(),Lhc);
+        window.openLightCurveA->trigger();
+        auto* plot=lc->plot;
+        auto* graph=plot->graph(0);
+        const auto sample=graph->data()->at(target);
+        QVERIFY(std::isfinite(sample.value));
+        const auto radius=archive.isEmpty()?.04:std::max(.01,(sample.key-data.observation(target-1).mjd)*2);
+        plot->xAxis->setRange(sample.key-radius,sample.key+radius);
+        plot->replot();
+        QTest::qWait(80);
+        const auto x=plot->xAxis->range();
+        const auto p=QPointF(plot->xAxis->coordToPixel(sample.key),plot->yAxis->coordToPixel(sample.value)).toPoint();
+        QVERIFY(plot->axisRect()->rect().contains(p));
+        QSignalSpy changes(map,&heat_map_widget::nativeSelectionChanged);
+        const auto revision=map->lcsPlot->graph(0)->data()->revision();
+        const auto click=[&]{QTest::mouseClick(plot->host()->canvas(),Qt::LeftButton,Qt::NoModifier,p);};
+        click();
+        QCOMPARE(map->xIndex,target);
+        QCOMPARE(changes.size(),1);
+        QTest::mouseDClick(plot->host()->canvas(),Qt::LeftButton,Qt::NoModifier,p);
+        QTest::mouseClick(plot,Qt::RightButton,Qt::NoModifier,p);
+        QTest::mousePress(plot,Qt::LeftButton,Qt::NoModifier,p-QPoint(40,40));
+        QTest::mouseRelease(plot,Qt::LeftButton,Qt::NoModifier,p);
+        QCOMPARE(map->xIndex,target);
+        QCOMPARE(changes.size(),1);
+        QCOMPARE(map->requestedVelocity(),velocity);
+        QCOMPARE(map->lcsPlot->graph(0)->data()->revision(),revision);
+        QCOMPARE(graph->selection().index,int(target));
+        QCOMPARE(plot->xAxis->range(),x);
+        QCOMPARE(window.rms_sec_w->selectedObservation(),map->selectedObservation());
+        QVERIFY(lc->isVisible());
+        const auto screenshots=qEnvironmentVariable("RT4SVPP_SELECTION_SHOTS");
+        if (!screenshots.isEmpty()) QVERIFY(window.grab().save(screenshots+"/curve.png"));
+        qInfo()<<"admitted"<<data.size()<<"from"<<QString::fromStdString(data.observation(0).filename)
+               <<"to"<<QString::fromStdString(data.observation(target).filename)
+               <<"velocity"<<QString::number(velocity,'g',14)<<"native channel"<<map->yIndex+1;
+        window.display_single_spectrum();
+        auto* spectrum=window.ssWidget->SingleSpectrumWidget;
+        QTest::qWait(80);
+        QCOMPARE(spectrum->graphCount(),1);
+        QCOMPARE(spectrum->graph(0)->native()->trace.epoch,target);
+        QCOMPARE(spectrum->graph(0)->native()->trace.pol,Lhc);
+        spectrum->xAxis->scaleRange(.8,spectrum->xAxis->range().center());
+        spectrum->replot();
+        const auto zoom=spectrum->xAxis->range();
+        const auto position=spectrum->axisRect()->rect().center()+QPoint(28,0);
+        const double requested=spectrum->xAxis->pixelToCoord(position.x());
+        QTest::mouseClick(spectrum->host()->canvas(),Qt::LeftButton,Qt::NoModifier,position);
+        QCOMPARE(map->requestedVelocity(),requested);
+        QCOMPARE(changes.size(),2);
+        QCOMPARE(map->xIndex,target);
+        QCOMPARE(spectrum->xAxis->range(),zoom);
+        QVERIFY(window.ssWidget->isVisible());
+        QVERIFY(map->lcsPlot->graph(0)->data()->revision()!=revision);
+        QCOMPARE(map->selectedLightCurve().centralVelocity,requested);
+        QCOMPARE(graph->data()->at(target).value,sample.value);
+        if (!screenshots.isEmpty()) QVERIFY(window.grab().save(screenshots+"/spectrum.png"));
+        window.display_dynamic_spectrum();
+        QTest::qWait(100);
+        QCOMPARE(map->physicalViewport(),camera);
+        QCOMPARE(map->selectedPolarization(),Lhc);
+        const auto& hit=map->heatMapPlot->scene().interaction.selection;
+        QVERIFY(hit);
+        QCOMPARE(hit->epoch,target);
+        QCOMPARE(hit->velocity,data.observation(target).velocityKmPerSecond[hit->channel]);
+        QCOMPARE(hit->channel,std::size_t(VelocityGrid(data.observation(target).velocityKmPerSecond).nearest(requested)));
+        qInfo()<<"spectrum click"<<QString::number(requested,'g',14)<<"channel"<<hit->channel+1;
+        if (!screenshots.isEmpty()) QVERIFY(window.grab().save(screenshots+"/map.png"));
+        auto* dynamic=map->heatMapPlot;
+        const auto rect=dynamic->axisRect()->rect();
+        const auto center=QPoint(rect.left()+rect.width()/4,rect.center().y());
+        QTest::mouseClick(dynamic->host()->canvas(),Qt::LeftButton,Qt::NoModifier,center);
+        QVERIFY(map->xIndex!=target);
+        QCOMPARE(graph->selection().index,int(map->xIndex));
+        const auto reverse=map->xIndex;
+        window.display_single_spectrum();
+        QCOMPARE(spectrum->graph(0)->native()->trace.epoch,std::size_t(reverse));
+        QCOMPARE(spectrum->xAxis->range(),zoom);
+        window.openLightCurveA->trigger();
+        map->selectVelocity(2.4);
+        const auto stable=map->requestedVelocity();
+        QElapsedTimer timer;
+        timer.start();
+        for (int i=0;i<100;++i) {
+            const auto epoch=std::size_t(i)%data.size();
+            map->selectObservation({generation,epoch});
+            QCOMPARE(map->requestedVelocity(),stable);
+            const auto bin=VelocityGrid(data.observation(epoch).velocityKmPerSecond).nearest(stable);
+            QCOMPARE(map->hasSelectedChannel(),bin>=0);
+            if (bin>=0) QCOMPARE(map->yIndex,std::size_t(bin));
+            else QVERIFY(!hit);
+        }
+        qInfo()<<"100 observation updates including assertions, before paint (ms)"<<timer.nsecsElapsed()/1e6;
+    }
+
+    void linkedCurveProvenance()
+    {
+        body window;
+        window.resize(1500,950);
+        window.show();
+        auto* map=window.dynspecWidget;
+        auto& data=*map->dataTable;
+        data=gpu_test::synthetic(120,512,false,555,2);
+        window.display_dynamic_spectrum();
+        map->setMapPressed(0,256);
+        auto* lc=window.lightCurveWidget;
+        auto curve=map->selectedLightCurve();
+        // Non-contiguous, reordered and duplicate-time source with an exact overlap.
+        auto& rows=curve.epochs;
+        rows={rows[11],rows[10],rows[22],rows[37],rows[36]};
+        for (int i=0;i<5;++i) rows[i].flux[StokesI]=i<3?i:4;
+        rows[2].flux[StokesI]=NAN;
+        lc->addCurve(curve,StokesI);
+        window.openLightCurveA->trigger();
+        auto* plot=lc->plot;
+        QTest::qWait(80);
+        auto pixel=[](rt4plot::Chart* c,rt4plot::Point point){
+            return QPointF(c->xAxis->coordToPixel(point.key),c->yAxis->coordToPixel(point.value));};
+        auto* graph=plot->graph(0);
+        const auto pick=[&](QPointF pos){return light_curve_plot::pick(*plot,pos);};
+        const auto hit=pixel(plot,graph->data()->at(0));
+        QVERIFY(pick(hit) && pick(hit)->epoch==11);
+        QVERIFY(!pick(pixel(plot,graph->data()->at(3))));
+        QVERIFY(!pick(pixel(plot,{rows[2].mjd,2})));
+        graph->setVisible(false);
+        QVERIFY(!pick(hit));
+        graph->setVisible(true);
+        using namespace light_curve;
+        const auto selection=Selection::velocity(-9,6);
+        for (auto& snapshot:collect(data,*data.integrationResult(selection),5,100,StokesI,
+                {Kind::VelocityIntegral,Kind::VelocityCentroid,Kind::PeakVelocity,Kind::Fwhm}))
+            lc->addSnapshot(snapshot);
+        const auto jobs=data.integrationMetrics().started;
+        auto* mode=lc->findChild<QComboBox*>("curveLayout");
+        mode->setCurrentIndex(1);
+        QTest::qWait(100);
+        int checked=0;
+        for (auto* panel:lc->panels->findChildren<rt4plot::Chart*>("curvePanelPlot")) {
+            for (auto* series:panel->graphs()) {
+                if (series->dataCount()!=96) continue;
+                bool found=false;
+                for (int i=0;i<96 && !found;++i) {
+                    const auto pos=pixel(panel,series->data()->at(i)).toPoint();
+                    const auto id=light_curve_plot::pick(*panel,pos);
+                    if (!id || id->epoch!=std::size_t(i+4) || id==map->selectedObservation()) continue;
+                    QTest::mouseClick(panel->host()->canvas(),Qt::LeftButton,Qt::NoModifier,pos);
+                    QVERIFY(map->selectedObservation()==id);
+                    QCOMPARE(series->selection().index,i);
+                    ++checked;
+                    found=true;
+                }
+            }
+        }
+        QCOMPARE(checked,4);
+        QCOMPARE(data.integrationMetrics().started,jobs);
+        QCOMPARE(mode->currentIndex(),1);
+        lc->curveList->setCurrentRow(1);
+        auto* tab=lc->openAnalysis();
+        tab->computeButton->click();
+        QTRY_VERIFY(tab->currentResult());
+        tab->twoCycles->setChecked(true);
+        tab->selectedPeriod->setText("0.12");
+        auto* phase=tab->phasePlot;
+        for (bool normalized:{false,true}) {
+            tab->normalizeEachCycle->setChecked(normalized);
+            QTest::qWait(80);
+            auto* values=phase->graph(0);
+            bool clicked=false;
+            for (int i=values->dataCount()/2;i<values->dataCount();++i) {
+                const auto pos=pixel(phase,values->data()->at(i)).toPoint();
+                const auto id=light_curve_plot::pick(*phase,pos);
+                if (!id || id==map->selectedObservation()) continue;
+                const auto& sample=tab->result()->input.samples;
+                QVERIFY(std::any_of(sample.begin(),sample.end(),[&](const auto& s){
+                    return tab->source()->sample(s.sourceIndex).observationNumber==id->epoch+1;
+                }));
+                QTest::mouseClick(phase->host()->canvas(),Qt::LeftButton,Qt::NoModifier,pos);
+                QVERIFY(map->selectedObservation()==id);
+                QCOMPARE(lc->tabs->currentWidget(),tab);
+                QCOMPARE(tab->normalizeEachCycle->isChecked(),normalized);
+                clicked=true;
+                break;
+            }
+            QVERIFY(clicked);
+        }
+    }
+
     void sharedObservationSelectionLifecycle()
     {
         QTemporaryDir directory;
@@ -3411,6 +4000,10 @@ private slots:
             rms->selectObservationNumber(2);
             const auto previous=map->selectedObservation();
             QVERIFY(previous && previous->epoch==1);
+            auto* collection=window.lightCurveWidget;
+            collection->addCurve(map->selectedLightCurve(),StokesI);
+            const auto resolve=collection->plot->graph(0)->observationAt;
+            QVERIFY(resolve(1)==previous);
             QCOMPARE(map->dataTable->storagePayload().samples(),payload.samples());
             rms->showSelectedSpectrum->click();
             QVERIFY(rms->popupWindowOpened);
@@ -3422,6 +4015,14 @@ private slots:
             QCOMPARE(map->nativeView().size(),std::size_t(2));
             const auto restored=map->selectedObservation();
             QVERIFY(restored && restored->generation!=previous->generation && restored->epoch==0);
+            QVERIFY(!resolve(1));
+            QCOMPARE(collection->curveCount(),std::size_t(0));
+            collection->addCurve(map->selectedLightCurve(),StokesI);
+            const auto filtered=collection->plot->graph(0)->observationAt(1);
+            QVERIFY(filtered && filtered->epoch==1);
+            map->selectObservation(*filtered);
+            QCOMPARE(map->dataTable->observation(map->xIndex).filename,std::string("third.fits"));
+            map->selectObservation(*restored);
             QVERIFY(rms->selectedObservation()==restored);
             map->selectObservation(*previous);
             rms->showObservationSelection(previous);

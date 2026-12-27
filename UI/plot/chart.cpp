@@ -1,9 +1,10 @@
 #include "chart.h"
-#include <QApplication>
+#include <QCoreApplication>
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QHideEvent>
 #include <QTimer>
+#include <utility>
 #include <QImageWriter>
 #include <QPainter>
 #include <QPdfWriter>
@@ -185,7 +186,7 @@ void Chart::rebuildScene(){
         if(g->scatterStyle().shape()!=MarkerStyle::None){p.markerRadius=g->scatterStyle().size()/2;p.markerColor=g->scatterStyle().color;}
         for(auto* e:errors_)if(e->series==g&&e->visible()&&e->data()->size()){auto* errors=e->data();p.uncertainty=[errors=*errors](std::size_t i){auto e=errors.at(i);return QPointF(e.errorMinus,e.errorPlus);};p.uncertaintyRevision=errors->revision();p.persistent=p.persistent&&errors->persistent();p.errorColor=e->pen.color();p.whisker=e->whisker;break;}
         if(p.connected||p.markerRadius>0||p.uncertainty)scene_.polylines.push_back(std::move(p));
-        if(!g->selection().empty()&&g->selection().index<data->size()){auto q=data->at(g->selection().index);if(std::isfinite(q.key)&&std::isfinite(q.value))scene_.markers.push_back({{q.key,q.value},g->selectionPen.color(),g->selectionRadius});}
+        if((!g->observationAt || g->lineStyle()==Series::Connected || g->scatterStyle().shape()!=MarkerStyle::None) && !g->selection().empty()&&g->selection().index<data->size()){auto q=data->at(g->selection().index);if(std::isfinite(q.key)&&std::isfinite(q.value))scene_.markers.push_back({{q.key,q.value},g->selectionPen.color(),g->selectionRadius});}
         if(!g->name().isEmpty())scene_.legendEntries.push_back({g->name(),g->pen()});
     }
     for(auto* a:annotations_)a->append(scene_);
@@ -228,7 +229,14 @@ void Chart::wheelEvent(QWheelEvent* e){
     if(area_.rangeZoom().testFlag(Qt::Vertical)&&pos.y()>=r.top()&&pos.y()<=r.bottom())yAxis->scaleRange(factor,yAxis->pixelToCoord(pos.y()));
     replot();e->accept();
 }
+void Chart::mouseDoubleClickEvent(QMouseEvent*)
+{
+    clickCandidate_ = selecting_ = panning_ = false;
+    rubber_->hide();
+}
+
 void Chart::mousePressEvent(QMouseEvent* e){
+    clickCandidate_ = e->button()==Qt::LeftButton && e->modifiers()==Qt::NoModifier;
     const auto rect=area_.rect();const auto pos=e->position();
     const bool inside=rect.contains(pos.toPoint());
     const bool horizontal=pos.x()>=rect.left()&&pos.x()<=rect.right();
@@ -244,6 +252,9 @@ void Chart::mousePressEvent(QMouseEvent* e){
 }
 void Chart::mouseMoveEvent(QMouseEvent* e){
     auto p=e->position();
+    if ((p-start_).manhattanLength()>=8) clickCandidate_=false;
+    // A small left-button wobble is still a click. Do not pan the axes under it.
+    if(panning_ && clickCandidate_ && interactions_.testFlag(Select)) return;
     if(panning_){
         auto move=[&](ChartAxis* a,double old,double now){auto before=a->pixelToCoord(old),after=a->pixelToCoord(now);auto r=a->range();if(a->scaleType()==ChartAxis::Logarithmic)a->setRange(r.lower*before/after,r.upper*before/after);else a->moveRange(before-after);};
         if(dragAxes_.testFlag(Qt::Horizontal))move(xAxis,last_.x(),p.x());
@@ -253,11 +264,19 @@ void Chart::mouseMoveEvent(QMouseEvent* e){
     emit mouseMoveSignal(e);
 }
 void Chart::mouseReleaseEvent(QMouseEvent* e){
-    if(panning_){panning_=false;setCursor(Qt::CrossCursor);if(e->button()==Qt::LeftButton&&area_.rect().contains(start_.toPoint())&&(e->position()-start_).manhattanLength()<8&&interactions_.testFlag(Select))selectAt(e->position());return;}
+    const bool click=clickCandidate_ && e->button()==Qt::LeftButton &&
+        area_.rect().contains(e->position().toPoint()) && (e->position()-start_).manhattanLength()<8 &&
+        interactions_.testFlag(Select);
+    if(panning_){
+        panning_=false;
+        setCursor(Qt::CrossCursor);
+        if(click && area_.rect().contains(start_.toPoint()))selectAt(e->position());
+        return;
+    }
     if(!selecting_)return;
     selecting_=false;
     if(rubber_->isVisible()){auto r=rubber_->geometry();rubber_->hide();if(r.width()>=10&&r.height()>=10){xAxis->setRange(xAxis->pixelToCoord(r.left()),xAxis->pixelToCoord(r.right()));yAxis->setRange(yAxis->pixelToCoord(r.top()),yAxis->pixelToCoord(r.bottom()));replot();}}
-    else if(interactions_.testFlag(Select))selectAt(e->position());
+    else if(click)selectAt(e->position());
 }
 void Chart::keyPressEvent(QKeyEvent* e){if(e->key()==Qt::Key_Escape){panning_=selecting_=false;rubber_->hide();setCursor(Qt::CrossCursor);}else QWidget::keyPressEvent(e);}
 void Chart::selectAt(QPointF pixel){

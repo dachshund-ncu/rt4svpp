@@ -216,7 +216,8 @@ LightCurvePanels::Panel& LightCurvePanels::create(QString title)
     layout->addLayout(row);
     auto* chart=new Chart(card,&single_->resources(),nullptr,applicationPlotBackend());
     chart->setObjectName("curvePanelPlot");
-    chart->setInteractions(Chart::Zoom|Chart::Drag);
+    chart->setInteractions(Chart::Zoom|Chart::Drag|Chart::Select);
+    chart->setPointSelectionHandler([this,chart](QPointF p){ if (pickPoint) pickPoint(chart,p); });
     chart->axisRect()->setRangeDrag(Qt::Horizontal|Qt::Vertical);
     chart->axisRect()->setRangeZoom(Qt::Horizontal|Qt::Vertical);
     chart->setSelectionRectMode(Chart::BoxZoom);
@@ -358,6 +359,10 @@ static void copyTrace(Chart* chart,int index,const LightCurvePanels::Trace& t,bo
     }
     auto* g=chart->graph(index);
     auto* e=static_cast<ErrorSeries*>(chart->plottable(chart->graphCount()+index));
+    if (!white) {
+        g->observationAt = t.graph->observationAt;
+        g->setSelection(t.graph->selection());
+    }
     *g->data()=*t.graph->data();
     *e->data()=*t.errors->data();
     auto pen=t.graph->pen();
@@ -399,6 +404,23 @@ void LightCurvePanels::refresh(Panel& p)
     p.cursor->hide();
     p.chart->setToolTip({});
     c->replot(Chart::Queued);
+}
+
+void LightCurvePanels::updateSelection()
+{
+    for (auto& panel : panels_) {
+        bool changed = false;
+        int i = 0;
+        for (auto id : panel.ids) {
+            auto* graph = panel.chart->graph(i++);
+            const auto selection = trace(id).graph->selection();
+            if (graph && graph->selection().index != selection.index) {
+                graph->setSelection(selection);
+                changed = true;
+            }
+        }
+        if (changed) panel.chart->replot();
+    }
 }
 
 void LightCurvePanels::shareTime(Range range)

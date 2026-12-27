@@ -134,6 +134,7 @@ public:
     void firstPlotOnDynamicSpectrum();
     void clearDataset();
     std::optional<rt4plot::ObservationIdentity> selectedObservation() const;
+    void selectVelocity(double velocity);
     void selectObservation(rt4plot::ObservationIdentity);
     void setMapPressed(unsigned long int x, unsigned long int y);
     Polarization selectedPolarization() const;
@@ -218,7 +219,7 @@ private:
     void connectForAxis();
     void addGraphs();
     // klikanie widma dynamicznego
-    //void setMapPressed(unsigned long int x, unsigned long int y);
+    void selectMapPosition(unsigned long epoch, double velocity, int channel);
         void setCrosshair(unsigned long int x, unsigned long int y);
         void plotSingleSpectrum(unsigned long int x, unsigned long int y, bool refreshData, bool residentOnly);
         void plotLCS(unsigned long x, unsigned long y, bool refreshData);
@@ -233,8 +234,9 @@ private:
     struct PreviewFit {rt4plot::Id revision=0;rt4plot::Range x;std::optional<rt4plot::Range> y;};
     PreviewFit spectrumFit_,lightFit_;
     void applyBoundary(bool time, bool lower);
-    void refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged);
-    void selectVelocityAtEpoch(unsigned long epoch, bool force = false, bool fitPreviews = true);
+    void applyNativeSelection(unsigned long epoch, int channel, bool force);
+    bool refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged);
+    void selectVelocityAtEpoch(unsigned long epoch, bool force = false);
     bool showObservationGap(const QPoint& position, const QPoint& globalPosition);
     void paintObservationGaps(QPainter&, const rt4plot::Camera&, const rt4plot::Viewport&) const;
     double requestedVelocity_ = 0;

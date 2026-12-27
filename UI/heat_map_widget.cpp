@@ -4,6 +4,7 @@
 #include "data/velocity_grid.h"
 #include "export_destination.h"
 #include "heat_map_widget.h"
+#include "light_curve_plot.h"
 #include "action_icon.h"
 #include <iomanip>
 #include <sstream>
@@ -546,6 +547,12 @@ void heat_map_widget::managePlottables()
     errorBars->setPen(penerrory);
     spectrumVline->setPen(penkropka);
 
+    spectrumPlot->setPointSelectionHandler([this](QPointF pixel) {
+        selectVelocity(spectrumPlot->xAxis->pixelToCoord(pixel.x()));
+    });
+    lcsPlot->setPointSelectionHandler([this](QPointF pixel) {
+        if (const auto id = light_curve_plot::pick(*lcsPlot,pixel)) selectObservation(*id);
+    });
 }
 
 void heat_map_widget::setLabelTexts()
@@ -829,14 +836,12 @@ void heat_map_widget::pressMap(QMouseEvent* event)
     const auto coordinate = nativeCoordinate(event->position());
     const int epoch = nativeView_.epochAt(coordinate.x());
     const int channel = epoch<0 ? -1 : nativeView_.channelAt(epoch,coordinate.y());
-    if(epoch>=0 && channel>=0) setMapPressed(epoch,channel);
-    else if(epoch>=0) {
-        requestedVelocity_=coordinate.y();
-        referenceEpoch_=epoch;
-        referenceChannelAvailable_=false;
-        velocityChanged_=true;
-        selectVelocityAtEpoch(epoch);
-    } else showObservationGap(event->position().toPoint(), event->globalPosition().toPoint());
+    if (epoch < 0) {
+        showObservationGap(event->position().toPoint(), event->globalPosition().toPoint());
+        return;
+    }
+    const double velocity = channel < 0 ? coordinate.y() : nativeView_.record(epoch).velocityKmPerSecond[channel];
+    selectMapPosition(epoch,velocity,channel);
 }
 
 bool heat_map_widget::showObservationGap(const QPoint& position, const QPoint& globalPosition)
@@ -878,11 +883,19 @@ spectral_container::VelocityAverage heat_map_widget::selectedLightCurve() const
 void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
 {
     if (dataTable->empty() || x>=dataTable->size() || y>=dataTable->observation(x).channels.size()) return;
-    const double velocity=dataTable->observation(x).velocityKmPerSecond[y];
-    velocityChanged_=velocityChanged_ || requestedVelocity_!=velocity || !selectedChannelAvailable_;
-    requestedVelocity_=velocity;
-    referenceEpoch_=x; referenceChannel_=y; referenceChannelAvailable_=true;
-    selectVelocityAtEpoch(x);
+    selectMapPosition(x,dataTable->observation(x).velocityKmPerSecond[y],int(y));
+}
+
+void heat_map_widget::selectMapPosition(unsigned long epoch, double velocity, int channel)
+{
+    velocityChanged_ = velocityChanged_ || requestedVelocity_ != velocity;
+    requestedVelocity_ = velocity;
+    referenceEpoch_ = epoch;
+    // Keep the physical request between epochs. Only exact centers qualify
+    // as reference channels in exported provenance.
+    referenceChannelAvailable_ = channel >= 0 && nativeView_.record(epoch).velocityKmPerSecond[channel] == velocity;
+    referenceChannel_ = referenceChannelAvailable_ ? channel : 0;
+    applyNativeSelection(epoch,channel,false);
 }
 
 std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation() const
@@ -891,31 +904,44 @@ std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation
     return rt4plot::ObservationIdentity{nativeView_.generation(),xIndex};
 }
 
-void heat_map_widget::selectObservation(rt4plot::ObservationIdentity observation)
+void heat_map_widget::selectVelocity(double velocity)
 {
-    if(firstPlotDone && observation.validFor(nativeView_) && observation.epoch!=xIndex)
-        selectVelocityAtEpoch(observation.epoch,false,false);
+    if (!selectedObservation() || !std::isfinite(velocity)) return;
+    // A repeat restores both cameras without changing the reference epoch.
+    if (velocity == requestedVelocity_) return fitLinkedPreviews();
+    selectMapPosition(xIndex,velocity,nativeView_.channelAt(xIndex,velocity));
 }
 
-void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force,bool fitPreviews)
+void heat_map_widget::selectObservation(rt4plot::ObservationIdentity observation)
+{
+    if (!firstPlotDone || !observation.validFor(nativeView_)) return;
+    if (observation.epoch == xIndex) return fitLinkedPreviews();
+    selectVelocityAtEpoch(observation.epoch);
+}
+
+void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force)
 {
     if(dataTable->empty() || epoch>=dataTable->size()) return;
-    const int channel=nativeView_.channelAt(epoch,requestedVelocity_);
+    applyNativeSelection(epoch,nativeView_.channelAt(epoch,requestedVelocity_),force);
+}
+
+void heat_map_widget::applyNativeSelection(unsigned long epoch,int channel,bool force)
+{
     const bool available=channel>=0;
     const bool changed=available!=selectedChannelAvailable_;
     selectedChannelAvailable_=available;
-    refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force,changed);
-    if(fitPreviews)fitLinkedPreviews();
-    if(isVisible())requestMapFrame();
+    const bool updated = refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force,changed);
+    fitLinkedPreviews(); // Reuses cached amplitude bounds and queues both frames.
+    if (updated && isVisible()) requestMapFrame();
 }
 
-void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged)
+bool heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged)
 {
     QElapsedTimer elapsed;elapsed.start();const auto timing=qScopeGuard([&]{previewPreparationMs_+=elapsed.nsecsElapsed()/1e6;});
     const bool observationChanged=x!=xIndex;
     const bool epochChanged = refreshData || observationChanged;
     const bool channelChanged = refreshData || availabilityChanged || y != yIndex || velocityChanged_;
-    if (!epochChanged && !channelChanged) return;
+    if (!epochChanged && !channelChanged) return false;
     setCrosshair(x,y);
     plotSingleSpectrum(x,y,epochChanged,observationChanged && !refreshData);
     plotLCS(x,y,refreshData || velocityChanged_);
@@ -924,8 +950,7 @@ void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool re
     emit nativeSelectionChanged(int(x),selectedChannelAvailable_?int(y):-1);
     if (epochChanged) cv->setObservation(&dataTable->observation(x));
     if (observationChanged) emit observationSelectionChanged();
-    spectrumPlot->replot(rt4plot::Chart::Queued);
-    lcsPlot->replot(rt4plot::Chart::Queued);
+    return true;
 }
 
 // metody pomocnicze do klikałke
@@ -984,6 +1009,7 @@ void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData
         const bool normalized=normalizationB;
         // One nearest-native index per shared grid, not a flux/time copy.
         auto channels=std::make_shared<std::unordered_map<std::size_t,int>>();
+        channels->emplace(nativeView_.axisId(x),selectedChannelAvailable_ ? int(y) : -1);
         for(std::size_t i=0;i<count;++i){
             auto id=nativeView_.axisId(i);
             if(channels->find(id)==channels->end())channels->emplace(id,nativeView_.channelAt(i,requestedVelocity_));
@@ -993,7 +1019,13 @@ void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData
             const int channel=channels->at(nativeView_.axisId(i));
             return rt4plot::Point{nativeView_.record(i).mjd,channel<0?NAN:nativeView_.sample(i,channel,polarization,normalized)};
         };
-        lcsPlot->graph(0)->setStableSource(count,value);
+        // This provider retains every native epoch, including unavailable rows.
+        // Bind its generation here so neither the marker nor error bars are pickable.
+        auto* measurements = lcsPlot->graph(0);
+        measurements->setStableSource(count,value);
+        measurements->observationAt = [generation](std::size_t epoch) {
+            return rt4plot::ObservationIdentity{generation,epoch};
+        };
         errorBars->setStableSource(count,[this,generation,polarization](std::size_t i){
             double rms=generation==nativeView_.generation()&&i<nativeView_.size()?nativeView_.record(i).rms[polarization]:NAN;
             return rt4plot::ErrorPoint{rms,rms};
@@ -1232,6 +1264,7 @@ void heat_map_widget::clearDataset()
         for (int graph = 0; graph < plot->graphCount(); ++graph)
             plot->graph(graph)->data()->clear();
     }
+    lcsPlot->graph(0)->observationAt = {};
     errorBars->data()->clear();
     spectrumPlot->collectObsolete();lcsPlot->collectObsolete();
     spectrumPlot->replot();lcsPlot->replot();

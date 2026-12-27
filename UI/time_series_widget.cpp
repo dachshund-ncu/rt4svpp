@@ -1,6 +1,7 @@
 #include "scientific_stroke.h"
 #include "UI/plot_backend_choice.h"
 #include "time_series_widget.h"
+#include "heat_map_widget.h"
 #include "light_curve_plot.h"
 #include "export_destination.h"
 #include "custom_ui_elements.h"
@@ -371,6 +372,34 @@ void TimeSeriesWidget::manualPhaseReference()
     updateFold();
 }
 
+void TimeSeriesWidget::bindSelection(heat_map_widget* map)
+{
+    map_ = map;
+    connect(map, &heat_map_widget::observationSelectionChanged, this, &TimeSeriesWidget::updateSelection);
+    const auto& native = map->nativeView();
+    phasePlot->graph(0)->observationAt = [this,&native,generation=native.generation()](std::size_t i) {
+        const auto sample = plotted_[i % plotted_.size()].sampleIndex;
+        return light_curve_plot::identity(native, generation, source_->sample(result_->input.samples[sample].sourceIndex));
+    };
+}
+
+void TimeSeriesWidget::updateSelection()
+{
+    if (!map_) return;
+    const auto selected = map_->selectedObservation();
+    auto* graph = phasePlot->graph(0);
+    int index = selected ? phaseIndex_.value(selected->epoch,-1) : -1;
+    if (index >= graph->dataCount() || (index >= 0 && graph->observationAt(index) != selected)) index = -1;
+    // Highlight the repeated copy when only the second cycle is in view.
+    if (index >= 0 && graph->dataCount() > int(plotted_.size()) &&
+        graph->data()->at(index).key < phasePlot->xAxis->range().lower)
+        index += int(plotted_.size());
+    if (index != graph->selection().index) {
+        graph->setSelection({index});
+        phasePlot->replot();
+    }
+}
+
 void TimeSeriesWidget::updateFold()
 {
     if(!currentResult())return;
@@ -429,6 +458,12 @@ void TimeSeriesWidget::updateFold()
         errors_->setVisible(errorBars->isChecked());
         phasePlot->graph(1)->setStableSource(!normalized&&modelOverlay->isChecked()&&std::isfinite(model.power)?cycles*256+1:0,[this,reference](std::size_t i){
             const double x=i/256.;return rt4plot::Point{x,foldModel_.evaluatePhase(x,reference)};});
+        phaseIndex_.clear();
+        if (map_) {
+            for (std::size_t i=0; i<plotted_.size(); ++i)
+                if (const auto id=phasePlot->graph(0)->observationAt(i)) phaseIndex_.insert(id->epoch,int(i));
+            updateSelection();
+        }
         fitPhaseY(cyclesChanged || forcePhaseYFit_);
         forcePhaseYFit_=false;
         phasePlot->replot(rt4plot::Chart::Queued);
@@ -629,6 +664,13 @@ bool TimeSeriesWidget::eventFilter(QObject* watched,QEvent* event)
     if(gesture_==plot&&event->type()==QEvent::MouseButtonRelease){
         auto pos=static_cast<QMouseEvent*>(event)->position();
         if(rubber_&&rubber_->width()>=10&&rubber_->height()>=10){auto box=rubber_->geometry();plot->xAxis->setRange(plot->xAxis->pixelToCoord(box.left()),plot->xAxis->pixelToCoord(box.right()));plot->yAxis->setRange(plot->yAxis->pixelToCoord(box.bottom()),plot->yAxis->pixelToCoord(box.top()));plot->replot(rt4plot::Chart::Queued);}
+        else if (plot==phasePlot && map_ && !rubber_ && !panning_ && currentResult() && foldValid_ &&
+                 static_cast<QMouseEvent*>(event)->button()==Qt::LeftButton &&
+                 static_cast<QMouseEvent*>(event)->modifiers()==Qt::NoModifier &&
+                 (pos-gestureStart_).manhattanLength()<8) {
+            if (auto id=light_curve_plot::pick(*plot,pos))
+                map_->selectObservation(*id);
+        }
         else if(!rubber_&&!panning_&&currentResult()&&(plot==periodogram||plot==spectralWindow)){
             if(const auto* trial=nearestPeriodTrial(plot->xAxis->pixelToCoord(pos.x())))
                 selectFrequency(trial->frequency);

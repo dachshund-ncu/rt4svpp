@@ -13,12 +13,15 @@
 #include "time_series_widget.h"
 #include "light_curve_panels.h"
 
+class heat_map_widget;
+
 class light_curve_widget : public QWidget
 {
     Q_OBJECT
 public:
     explicit light_curve_widget(spectral_container* dataset,rt4plot::ResourceManager* resources=nullptr);
     ~light_curve_widget() override;
+    void bindSelection(heat_map_widget* map);
     void cancelAnalyses();
     TimeSeriesWidget* openAnalysis();
     QTabWidget* tabs;
@@ -45,6 +48,8 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    heat_map_widget* map_ = nullptr;
+    void updateSelection();
     bool panning = false;
     QPointF lastPan;
     struct Curve {
