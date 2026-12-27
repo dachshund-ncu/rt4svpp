@@ -6,7 +6,13 @@ The application provides both a graphical user interface (GUI) and a command-lin
 
 RT4SV++ is built using **Qt 6** and its in-tree **QPlotOverclocked (QPlotOC)** infrastructure for scientific plotting, with a shared OpenGL renderer and an independent software backend. FITS file handling is provided by [CCfits](https://heasarc.gsfc.nasa.gov/fitsio/CCfits/) and [CFITSIO](https://heasarc.gsfc.nasa.gov/docs/software/fitsio/fitsio.html).
 
-See the [2.20 Es ist gut release notes](docs/release-2.20-notes.md) for changes since 2.10.
+## RT4SV++ 2.24 — Unter der Kurve
+
+*Mehr als ein Peak.*
+
+Follow integrated flux density, centroid, linewidth and peak velocity across epochs.
+Read the [2.24 release notes](docs/release-2.24-notes.md) before comparing
+velocity windows and exported timestamps with [2.20 Es ist gut](docs/release-2.20-notes.md).
 
 ## Features
 
@@ -18,7 +24,8 @@ See the [2.20 Es ist gut release notes](docs/release-2.20-notes.md) for changes 
 - RMS, system temperature and integrated flux density analysis
 - Averaging over spectral channels and observation epochs
 - Spectral integration and variability analysis
-- Extraction and export of light curves
+- Multi-panel light curves, profile measurements and per-cycle phase normalization
+- Native Dynamic Spectrum tables across different velocity grids
 - Observation flagging and exclusion
 - Export of processed spectral data
 - Dark and light interface themes
@@ -186,6 +193,13 @@ Spectrum exports use the epochs represented in the plot. **Export all spectra**
 uses the complete loaded dataset.
 
 Open **Help → Shortcuts** for keyboard shortcuts or **Help → About** for the application version.
+
+### Comparing velocity coordinates across releases
+
+Version 2.24 places the full-band tuning reference at channel 1,025 for
+2,048 channels in increasing velocity order. Check previously saved physical
+bounds against the [native velocity convention](docs/rt4-014.md) before
+repeating an analysis. The same channel can have a different velocity in 2.20.
 
 ### Spectral feature diagnostics
 
@@ -387,7 +401,7 @@ descending or differently sized grids.
 * **Full native velocity range** writes every channel in each selected epoch.
 * **Legacy channels (matching grids)** requires identical velocity grids
   across the selected epochs. It retains relative epoch numbering and
-  seven-decimal formatting.
+  seven-decimal sample formatting. CSV time coordinates use round-trip precision.
 
 The two physical modes stream one row per actual sample in native order.
 The first field (`nr`) is the original one-based dataset epoch, followed by
