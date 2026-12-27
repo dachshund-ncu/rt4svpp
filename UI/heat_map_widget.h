@@ -219,7 +219,7 @@ private:
     void connectForAxis();
     void addGraphs();
     // klikanie widma dynamicznego
-    //void setMapPressed(unsigned long int x, unsigned long int y);
+    void selectMapPosition(unsigned long epoch, double velocity, int channel, bool fitPreviews);
         void setCrosshair(unsigned long int x, unsigned long int y);
         void plotSingleSpectrum(unsigned long int x, unsigned long int y, bool refreshData, bool residentOnly);
         void plotLCS(unsigned long x, unsigned long y, bool refreshData);

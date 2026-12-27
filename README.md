@@ -251,7 +251,30 @@ centroid leaves the other measurements intact. Blends can move an apparent
 peak or centroid without any physical acceleration. See the
 [measurement rules and validation report](docs/rt4-046-profile-light-curves.md).
 
-### Following an observation across plots
+### Navigate the three panels in Dynamic Spectrum
+
+Stay in **Dynamic Spectrum** for all three actions.
+
+1. Click the map to select a native cell. The upper right plot shows that
+   observation’s spectrum. The lower right plot shows the time series at
+   the selected velocity.
+2. Click a measurement in the lower right plot to change observation while
+   keeping the exact requested velocity. The map and time-series markers,
+   spectrum and readouts follow the observation. The nearest visible point
+   must be within eight logical pixels. Empty space and ties between
+   observations leave the selection unchanged.
+3. Click inside the upper right axes to choose a new velocity at the same
+   observation. The horizontal position sets the velocity, even between
+   channels. The map and spectrum lines show that request. The dot and
+   amplitude refer to the native sample covering it. Outside coverage,
+   **Unavailable** replaces the measurement.
+
+Clicks preserve manual zoom, polarization, normalization and analysis
+windows. A side-panel click takes effect after the system double-click
+interval or as soon as you press another panel. Dragging pans the preview.
+The wheel zooms it. Neither gesture changes the selected sample.
+
+### Additional synchronization with standalone workspaces
 
 Click a visible **Light Curve** measurement to select its observation while
 keeping the current radio velocity. This works in each panel, on profile

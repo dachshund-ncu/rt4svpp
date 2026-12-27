@@ -273,6 +273,8 @@ void Chart::mousePressEvent(QMouseEvent* e){
 void Chart::mouseMoveEvent(QMouseEvent* e){
     auto p=e->position();
     if ((p-start_).manhattanLength()>=8) clickCandidate_=false;
+    // A small left-button wobble is still a click. Do not pan the axes under it.
+    if(panning_ && clickCandidate_ && interactions_.testFlag(Select)) return;
     if(panning_){
         auto move=[&](ChartAxis* a,double old,double now){auto before=a->pixelToCoord(old),after=a->pixelToCoord(now);auto r=a->range();if(a->scaleType()==ChartAxis::Logarithmic)a->setRange(r.lower*before/after,r.upper*before/after);else a->moveRange(before-after);};
         if(dragAxes_.testFlag(Qt::Horizontal))move(xAxis,last_.x(),p.x());

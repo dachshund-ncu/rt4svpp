@@ -309,6 +309,7 @@ public:
     // A custom picker owns point selection for this chart.
     // Resolve the hit now, but commit shared navigation only after a single click.
     void confirmSingleClick(std::function<void()> action);
+    void finishClick();
     void setPointSelectionHandler(std::function<void(QPointF)> handler){pointSelectionHandler_=std::move(handler);}
     void replot(RefreshPriority=Queued);
     void collectObsolete();
@@ -344,7 +345,6 @@ private:
     std::shared_ptr<QList<QPointer<Chart>>> marginGroup_;
     void rebuildScene();
     void selectAt(QPointF);
-    void finishClick();
     QTimer* clickTimer_;
     std::function<void()> pendingClick_;
     bool clickCandidate_ = false;
