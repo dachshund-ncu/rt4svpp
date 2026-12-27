@@ -109,8 +109,9 @@ void testIntegration(spectral_container& data)
         expectNear(row.at(3 + 2 * pol), (pol + 1) * std::sqrt(9.5), "integral uncertainty");
     }
     expectNear(data.getIntegrate(2, 3).at(0).at(1), 18.0, "integration subrange");
-    expectNear(data.getIntegrate(2, 2).at(0).at(1), 0.0, "single-channel trapezoidal integral");
-    expectNear(spectral_analysis::integrationNoise({0}, 2, 1, 1), 0.0, "single-channel uncertainty");
+    if (!std::isnan(data.getIntegrate(2, 2).at(0).at(1)) ||
+        !std::isnan(spectral_analysis::integrationNoise({0}, 2, 1, 1)))
+        throw std::runtime_error("Single-channel area and error must be unavailable");
     const SampleRow negative{0.,-4.,-4.};
     expectNear(spectral_analysis::integrate({0.,1.,3.},negative,1,3),-10.,
                "masked zero edge retains its trapezoid weight for a negative spectrum");
@@ -121,6 +122,19 @@ void testIntegration(spectral_container& data)
 
 void testFeatureDiagnostics()
 {
+    for (double peak : {0., 2., 4.99, 5., 5.01}) {
+        const auto f = spectral_analysis::measuredFeature({2,1,0}, {0,peak,0}, 1,3,peak,1.,false);
+        if (f.peakFlux != peak || std::isfinite(f.centroid) != (peak >= 5.) ||
+            std::isfinite(f.fwhm) != (peak >= 5.) || std::isfinite(f.peakVelocity) != (peak >= 5.))
+            throw std::runtime_error("Emission threshold");
+    }
+    if (std::isfinite(spectral_analysis::measuredFeature({1}, {2}, 1,1,NAN,NAN,false).peakVelocity) ||
+        std::isfinite(spectral_analysis::measuredFeature({1}, {0}, 1,1,NAN,0,false).peakVelocity) ||
+        spectral_analysis::measuredFeature({0,1,2}, {0,-2,0}, 1,3,-2,3,true).centroid != 1.)
+        throw std::runtime_error("Missing RMS, zero signal or signed V");
+    const auto single = spectral_analysis::measuredFeature({10}, {5}, 1,1,NAN,1.,false);
+    if (single.peakVelocity != 10. || !std::isnan(single.centroid) || !std::isnan(single.fwhm))
+        throw std::runtime_error("One native peak at threshold must pass without a width or area");
     auto check = [](const std::vector<double>& axis, const SampleRow& flux,
                     double area, double peak, double velocity, double width, double centroid) {
         const int n = static_cast<int>(axis.size());
@@ -146,7 +160,7 @@ void testFeatureDiagnostics()
     check({0,1,3,6}, {0,1,4,0}, 11.5,4,3,17./6.,31.5/11.5);
     check({6,3,1,0}, {0,4,1,0}, 11.5,4,3,17./6.,31.5/11.5);
     check({0,1,2}, {0,2,1.5}, 2.75,2,1,NAN,3.5/2.75);
-    check({3}, {-2}, 0,-2,3,NAN,NAN);
+    check({3}, {-2}, NAN,-2,3,NAN,NAN);
     check({}, {}, NAN,NAN,NAN,NAN,NAN);
     check(axis, {0,0,0,0,0}, 0,0,-2,NAN,NAN);
     check(axis, {-4,-2,-1,-2,-4}, -9,-1,0,NAN,0);
@@ -202,15 +216,15 @@ void testNativeIntegration(const std::filesystem::path& directory)
         if(i==5&&pol==2){if(!std::isnan((*full->flux)[pol][i])||!std::isnan((*selected->flux)[pol][i]))throw std::runtime_error("Missing amplitude not propagated");}
         else{
             expectNear((*full->flux)[pol][i],analytic(fullLow[i],fullHigh[i]),"native full analytical");
-            if(i!=3)expectNear((*selected->flux)[pol][i],analytic(low[i],high[i]),"native interval analytical");
+            if(i!=3 && i!=4)expectNear((*selected->flux)[pol][i],analytic(low[i],high[i]),"native interval analytical");
         }
         expectNear((*full->errors)[pol][i],(pol+1)*std::sqrt(fullWeight2[i]),"native full uncertainty");
-        if(i!=3)expectNear((*selected->errors)[pol][i],(pol+1)*std::sqrt(weight2[i]),"native interval uncertainty");
+        if(i!=3 && i!=4 && !(i==5 && pol==2))expectNear((*selected->errors)[pol][i],(pol+1)*std::sqrt(weight2[i]),"native interval uncertainty");
         else if(!std::isnan((*selected->flux)[pol][i])||!std::isnan((*selected->errors)[pol][i]))throw std::runtime_error("Missing velocity coverage must be NaN");
     }
     const auto singleton=data.integrationResult(Selection::velocity(2,2));
-    expectNear((*singleton->flux)[0][0],0,"singleton integral");
-    expectNear((*singleton->errors)[0][0],0,"singleton uncertainty");
+    if (!std::isnan((*singleton->flux)[0][0]) || !std::isnan((*singleton->errors)[0][0]))
+        throw std::runtime_error("Singleton selected by velocity");
     if(!std::isnan((*singleton->flux)[0][2]))throw std::runtime_error("Singleton no coverage");
     expectInvalid([&]{data.integrationResult(Selection::velocity(5,1));});
     expectInvalid([&]{data.integrationResult(Selection::velocity(NAN,1));});

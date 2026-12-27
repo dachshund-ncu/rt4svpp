@@ -15,7 +15,7 @@ struct CliOptions {
 
     std::vector<std::string> inputFiles;
     std::string flaggedFile = "flagged_obs.dat";
-    NoiseEstimator noiseEstimator = NoiseEstimator::Pooled;
+    NoiseEstimator noiseEstimator = NoiseEstimator::Clipped;
     std::optional<StoragePreference> storageMode;
 
     std::vector<Range> aovOperations;

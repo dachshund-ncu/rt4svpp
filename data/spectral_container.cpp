@@ -34,9 +34,16 @@ spectral_container::RmsWindows defaultRmsWindows(std::size_t channelCount)
     return {first, last, count + 1 - last, count + 1 - first};
 }
 
-double checkedNoise(const SampleRow& row, const spectral_container::RmsWindows& windows,
-                    NoiseEstimator estimator)
+spectral_container::RmsWindows nativeWindows(int n)
 {
+    return {26, std::min(n, 300), std::max(1, n - 299), n - 25};
+}
+
+double checkedNoise(const SampleRow& row, const spectral_container::RmsWindows& windows,
+                    NoiseEstimator estimator, ClipDiagnostics& diagnostics)
+{
+    if (estimator == NoiseEstimator::Clipped)
+        return spectral_analysis::clippedNoise(row, windows, diagnostics);
     if (!spectral_analysis::hasNoiseDegreesOfFreedom(windows, estimator)) {
         // Preserve selected-sample admission even when two singleton
         // regions cannot estimate a residual variance.
@@ -112,13 +119,24 @@ std::pair<std::size_t, std::size_t> loadingPolicy(
 void decodeObservations(const std::vector<fs::path>& paths,
                         const std::vector<std::size_t>& admitted,
                         std::vector<Observation>& loaded,
-                        spectral_container::LoadMetrics& metrics, ExactStorage mode,
+                        spectral_container::LoadMetrics& metrics, ExactStorage mode, bool nativeNoise,
                         const spectral_container::ProgressCallback& progress,
                         const spectral_container::CancelCallback& cancelled)
 {
     const auto start = Clock::now();
     const auto flagged = paths.size() - admitted.size();
     std::size_t reported = 0;
+    // Native windows depend only on this record. Compute before publication
+    // using the existing bounded decoder pool, including its failure handling.
+    auto read = [&](const fs::path& path) {
+        auto record = observation_io::read(path, mode);
+        if (nativeNoise) {
+            const auto local = nativeWindows(record.channels.size());
+            for (std::size_t p = 0; p < polarizationCount; ++p)
+                record.rms[p] = spectral_analysis::clippedNoise(record.flux[p], local, record.clipping[p]);
+        }
+        return record;
+    };
     auto report = [&](std::size_t completed) {
         // Reserve the final progress value for successful validation.
         const auto count = std::min(flagged + completed, paths.size() - 1);
@@ -134,7 +152,7 @@ void decodeObservations(const std::vector<fs::path>& paths,
         for (std::size_t i = 0; i < paths.size(); ++i) {
             checkCancelled(cancelled);
             if (recordIndex < admitted.size() && admitted[recordIndex] == i) {
-                auto record = observation_io::read(paths[i], mode);
+                auto record = read(paths[i]);
                 axes.intern(record);
                 loaded[recordIndex++] = std::move(record);
             }
@@ -179,7 +197,7 @@ void decodeObservations(const std::vector<fs::path>& paths,
                     for (auto index = first; index < end; ++index) {
                         if (stop.load() || index >= earliestFailure.load()) break;
                         try {
-                            auto record = observation_io::read(paths[admitted[index]], mode);
+                            auto record = read(paths[admitted[index]]);
                             axes.intern(record);
                             loaded[index] = std::move(record);
                             ++completed;
@@ -452,18 +470,20 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
     std::string source;
     const auto prepare = [&] {
         std::vector<Observation> records(admitted.size());
-        decodeObservations(paths, admitted, records, metrics, decision.effective, report, cancelled);
+        const bool nativeNoise = !customWindows && estimator == NoiseEstimator::Clipped;
+        decodeObservations(paths, admitted, records, metrics, decision.effective, nativeNoise, report, cancelled);
         checkCancelled(cancelled);
         const auto finalizeStart = Clock::now();
         source = records.back().source;
         width = sortAndFindCommonWidth(records);
-        windows = customWindows.value_or(defaultRmsWindows(width));
+        windows = customWindows.value_or(estimator == NoiseEstimator::Clipped ? nativeWindows(width) : defaultRmsWindows(width));
         for (auto& observation : records) {
             checkCancelled(cancelled);
+            if (nativeNoise) continue;
             try {
                 spectral_analysis::validateRmsWindows(windows, observation.channels.size());
                 for (std::size_t pol = 0; pol < polarizationCount; ++pol)
-                    observation.rms[pol] = checkedNoise(observation.flux[pol], windows, estimator);
+                    observation.rms[pol] = checkedNoise(observation.flux[pol], windows, estimator, observation.clipping[pol]);
             } catch (const std::bad_alloc&) {
                 throw;
             } catch (const std::exception& error) {
@@ -592,7 +612,10 @@ void spectral_container::validateCommonGrid(int first, int last) const
 void spectral_container::refreshDerived(Observation& observation) const
 {
     for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-        observation.rms[pol] = spectral_analysis::rms(observation.flux[pol], rmsWindows_, noiseEstimator_);
+        observation.rms[pol] = noiseEstimator_ == NoiseEstimator::Clipped
+            ? spectral_analysis::clippedNoise(observation.flux[pol],
+                customRmsWindows_.value_or(nativeWindows(observation.channels.size())), observation.clipping[pol])
+            : spectral_analysis::rms(observation.flux[pol], rmsWindows_, noiseEstimator_);
         if (normalizationRange_) {
             const auto& [first, last] = *normalizationRange_;
             observation.normalization[pol] = spectral_analysis::mean(observation.flux[pol], first, last);
@@ -600,21 +623,25 @@ void spectral_container::refreshDerived(Observation& observation) const
     }
 }
 
-void spectral_container::setNoiseConfiguration(const RmsWindows& windows, NoiseEstimator estimator,
+void spectral_container::setNoiseConfiguration(const RmsWindows& requested, NoiseEstimator estimator,
                                                bool customWindows)
 {
-    const auto custom = customWindows ? std::optional<RmsWindows>(windows) : customRmsWindows_;
-    if (noiseComputed_ && windows == rmsWindows_ && estimator == noiseEstimator_) {
+    const auto custom = customWindows ? std::optional<RmsWindows>(requested) : customRmsWindows_;
+    const bool native = !custom && estimator == NoiseEstimator::Clipped;
+    const auto windows = custom.value_or(native ? nativeWindows(commonChannelCount_) : defaultRmsWindows(commonChannelCount_));
+    if (noiseComputed_ && custom == customRmsWindows_ && estimator == noiseEstimator_) {
         customRmsWindows_ = custom;
         return;
     }
-    spectral_analysis::validateRmsWindows(windows, commonChannelCount_);
+    if (!native) spectral_analysis::validateRmsWindows(windows, commonChannelCount_);
+    std::vector<decltype(Observation::clipping)> stats(size());
 
     std::vector<std::array<double, polarizationCount>> errors(size());
     for (std::size_t index = 0; index < size(); ++index) {
         for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
             try {
-                errors[index][pol] = checkedNoise(observation(index).flux[pol], windows, estimator);
+                errors[index][pol] = checkedNoise(observation(index).flux[pol],
+                    native ? nativeWindows(observation(index).channels.size()) : windows, estimator, stats[index][pol]);
             } catch (const std::invalid_argument& error) {
                 throw std::invalid_argument(observation(index).filename + ": " + error.what());
             }
@@ -625,8 +652,10 @@ void spectral_container::setNoiseConfiguration(const RmsWindows& windows, NoiseE
     customRmsWindows_ = custom;
     noiseEstimator_ = estimator;
     noiseComputed_ = true;
-    for (std::size_t index = 0; index < size(); ++index)
+    for (std::size_t index = 0; index < size(); ++index) {
         observations_[index].rms = errors[index];
+        observations_[index].clipping = stats[index];
+    }
 }
 
 void spectral_container::setNormalizationCoeffs(int first, int last)

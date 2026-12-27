@@ -71,7 +71,66 @@ void compareExports(const Data& data, const Data::IntegrationResult& result,
             require(row.at(1)==c.sample(i).observationPath && row.at(6)==c.unit(),"CSV source and unit");
             near(std::stod(row.at(5)),std::stod(ref.at(column)),c.hasUncertainty()?5.01e-8:0);
             near(std::stod(row.at(7)),c.hasUncertainty()?std::stod(ref.at(5)):NAN,5.01e-8);
-            require(row.at(8)==(c.hasUncertainty()?"yes":"no"),"uncertainty availability");
+            require(row.at(8)==(std::isfinite(c.sample(i).uncertainty)?"yes":"no"),"uncertainty availability");
+        }
+    }
+}
+
+void eligibility()
+{
+    struct Case { std::vector<double> y; double rms; const char* status; };
+    const Case cases[] = {
+        {{0,0,0},0,"zero_signal"}, {{-1,0,-2},0,"zero_signal"},
+        {{-1,0,-2},1,"below_5sigma"}, {{-2,-1,-2},0,"below_5sigma"},
+        {{0,1,0},0,"detected"}, {{0,5,0},1,"detected"},
+        {{0,4.99,0},1,"below_5sigma"}, {{0,5.01,0},1,"detected"},
+
+        {{NAN,NAN,NAN},0,"unavailable"}
+    };
+    for (double rms : {double(NAN),-1.}) {
+        auto f=spectral_analysis::measuredFeature({0,1,2},{0,1,0},1,3,1,rms,false);
+        require(std::string(f.status)=="missing_rms","invalid noise status");
+        near(f.peakFlux,1);
+        near(f.centroid,NAN);
+        near(f.fwhm,NAN);
+        near(f.peakVelocity,NAN);
+    }
+    std::vector<Observation> rows;
+    for (const auto& test : cases) {
+        rows.push_back(observation(rows.size()+1,{0,1,2},test.y));
+        rows.back().rms.fill(test.rms);
+    }
+    Data data(std::move(rows));
+    data.setExportFormat(Data::ExportFormat::Csv,';');
+    const auto full=data.integrationResult(Selection::full());
+    for (auto pol : {StokesI,Lhc,Rhc,StokesV}) {
+        const auto curves=collect(data,*full,1,data.size(),pol,all);
+        for (const auto& c : curves) {
+            c.write(data,"eligibility.csv");
+            std::ifstream in("eligibility.csv");
+            std::string line;
+            std::getline(in,line);
+            for (std::size_t i=0;i<c.size();++i) {
+                const auto& test=cases[i];
+                const auto& y=test.y;
+                std::string status=test.status;
+                if (pol==StokesV && i>0 && std::isfinite(y[1])) status="signed_v";
+                const auto& f=c.profile->epochs[i].diagnostics;
+                require(status==f.status && c.sample(i).observationNumber==i+1,"profile status or ID");
+                near(f.peakFlux,y[1]);
+                near(curves[0].sample(i).value,y[0]/2+y[1]+y[2]/2);
+                const bool valid=status=="signed_v" || status=="detected";
+                near(f.centroid,valid ? (y[1]==0 ? 4./3 : 1.) : NAN);
+                near(f.fwhm,valid && y[1]>0 ? 1. : NAN);
+                near(f.peakVelocity,valid ? 1. : NAN);
+                require(bool(std::getline(in,line)) && line.find(status)!=std::string::npos,"CSV status");
+                if (!c.hasUncertainty())
+                    require(line.find(pol==StokesV ? "signed_v" : "native_positive_peak_ge_5sigma")!=std::string::npos,"CSV detector");
+                std::istringstream input(line);
+                std::string field;
+                for(int j=0;j<=5;++j) std::getline(input,field,';');
+                near(std::stod(field),c.sample(i).value);
+            }
         }
     }
 }
@@ -120,8 +179,8 @@ void analytical()
     const auto subset=collect(data,*interval,6,10,StokesV,all);
     require(subset[0].size()==5 && subset[0].sample(0).observationNumber==6,"original ordinal");
     require(subset[0].profile->epochs[0].coverage==Selection::Coverage::Partial,"partial coverage");
-    near(subset[0].sample(3).value,0);
-    near(subset[0].sample(3).uncertainty,0);
+    near(subset[0].sample(3).value,NAN);
+    near(subset[0].sample(3).uncertainty,NAN);
     near(subset[1].sample(3).value,NAN);
     near(subset[3].sample(3).value,3);
     for (const auto& c:subset) near(c.sample(4).value,NAN);
@@ -139,7 +198,7 @@ void analytical()
             near(m.mjd,s.mjd);
             near(s.effective,curve.hasUncertainty()?std::hypot(m.uncertainty,.12*m.value):NAN);
         }
-        if (curve.kind==Kind::PeakVelocity) require(prepared.samples.size()==10,"peak availability");
+        if (curve.kind==Kind::PeakVelocity) require(prepared.samples.size()==9,"peak availability");
         if (curve.kind==Kind::Fwhm) require(prepared.samples.size()==4,"width availability");
     }
     auto reject=[](auto operation) {
@@ -176,6 +235,7 @@ void drifting()
             flux.push_back(4*std::exp(-.5*std::pow((v-center)/.4,2)));
         }
         rows.push_back(observation(i,axis,flux));
+        rows.back().rms.fill(.5);
     }
     Data data(std::move(rows));
     const auto curves=collect(data,*data.integrationResult(Selection::full()),1,32,StokesI,all);
@@ -250,6 +310,7 @@ int main(int argc,char** argv)
     try {
         require(argc>=2 && fs::create_directory(argv[1]),"Supply a fresh output directory");
         fs::current_path(argv[1]);
+        eligibility();
         analytical();
         drifting();
         if (argc>2) monitor({argv+2,argv+argc});

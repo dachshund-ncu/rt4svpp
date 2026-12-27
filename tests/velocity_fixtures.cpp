@@ -24,7 +24,8 @@ struct Grid { std::string name; int count; double spacing, centre; std::string d
 int main(int argc, char** argv)
 {
     if (argc != 2 && argc != 3 && argc != 4) return 2;
-    const bool benchmark=argc>=3;
+    const bool edges=argc==3 && std::string(argv[2])=="edges";
+    const bool benchmark=argc>=3 && !edges;
     const bool stress=argc==4&&std::string(argv[3])=="stress";
     const fs::path dir = fs::absolute(argv[1]);
     fs::create_directories(dir);
@@ -38,6 +39,11 @@ int main(int argc, char** argv)
         {"disjoint", 80, .1, 30, "2024-02-03T00:00:00", false},
         {"missing", 128, .1, 0, "2024-02-04T00:00:00", false}
     };
+    if (edges) {
+        grids.clear();
+        for (int n : {49, 1024, 2048, 4096})
+            grids.push_back({"mask-"+std::to_string(n), n, .01, 0, "2024-01-01T00:00:00", true});
+    }
     if(benchmark) {
         grids.clear();
         for(int i=0;i<std::stoi(argv[2]);++i) {
@@ -99,6 +105,9 @@ int main(int argc, char** argv)
                 (null ? !std::isnan(obs.flux[Lhc][j]) : obs.flux[Lhc][j]!=(edge?0:l[g.count-1-j])) ||
                 obs.flux[Rhc][j]!=(edge?0:r[g.count-1-j]))
                 throw std::runtime_error("Native sample/coordinate mismatch: "+path.string());
+            if (edges && (obs.flux[StokesI][j] != (edge ? 0. : (l[g.count-1-j]+r[g.count-1-j])/2) ||
+                          obs.flux[StokesV][j] != (edge ? 0. : (r[g.count-1-j]-l[g.count-1-j])/2)))
+                throw std::runtime_error("Derived Stokes mask mismatch");
             if(!benchmark) expected << g.name << '\t' << j+1 << '\t' << obs.velocityKmPerSecond[j] << '\t'
                      << obs.flux[Lhc][j] << '\t' << obs.flux[Rhc][j] << '\n';
         }

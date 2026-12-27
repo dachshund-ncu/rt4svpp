@@ -329,7 +329,7 @@ private:
     observation_io::SelectionKind selectionKind_ = observation_io::SelectionKind::Automatic;
     std::string flaggedFilename_ = "flagged_obs.dat";
     std::filesystem::path activeFlagFile_;
-    NoiseEstimator noiseEstimator_ = NoiseEstimator::Pooled;
+    NoiseEstimator noiseEstimator_ = NoiseEstimator::Clipped;
     bool noiseComputed_ = false;
     RmsWindows rmsWindows_{100, 400, 1648, 1948};
     std::optional<RmsWindows> customRmsWindows_;

@@ -1305,7 +1305,18 @@ void Rms_sec_widget::setLabelOnPopupWindow(int index)
     const auto unit = dataTable->observation(index).unitSummary();
     spectrumOnPopupWindow->yAxis->setLabel(tr("Amplitude (%1)").arg(QString::fromStdString(unit.empty()?"undeclared":unit)));
     const auto& observation = dataTable->observation(index);
-    const auto& windows = dataTable->rmsWindows();
+    auto windows = dataTable->rmsWindows();
+    if (dataTable->noiseEstimator() == NoiseEstimator::Clipped) {
+        const auto& c = observation.clipping[0];
+        windows = {c[0].first, c[0].last, c[1].first, c[1].last};
+        if (!windows[0]) {
+            labelOnPopupWindow->setText(QString::fromStdString(label_to_popup_window) +
+                tr("RMS unavailable. Select two disjoint noise windows."));
+            return;
+        }
+        label_to_popup_window += "Channels " + std::to_string(windows[0]) + "-" + std::to_string(windows[1]) +
+            ", " + std::to_string(windows[2]) + "-" + std::to_string(windows[3]) + "\n";
+    }
     label_to_popup_window += std::string(noiseEstimatorLabel(dataTable->noiseEstimator())) + "\n";
     const char* names[] = {"I", "V", "LHC", "RHC"};
     for (std::size_t p = 0; p < polarizationCount; ++p) {

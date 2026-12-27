@@ -13,6 +13,11 @@
 #include <variant>
 #include <vector>
 
+struct ClipRegion {
+    int first = 0, last = 0, nonfinite = 0, retained = 0, iterations = 0;
+};
+using ClipDiagnostics = std::array<ClipRegion, 2>;
+
 enum class ObservationFormat { Fits, Avr };
 // Qt 6.2 streams this signal argument through its unsigned int overload.
 enum Polarization : unsigned int { StokesI, StokesV, Lhc, Rhc };
@@ -119,6 +124,7 @@ struct Observation
         return {displayUnit(StokesI), displayUnit(StokesV), displayUnit(Lhc), displayUnit(Rhc)};
     }
     std::array<double, polarizationCount> rms{};
+    std::array<ClipDiagnostics, polarizationCount> clipping{};
     std::array<double, polarizationCount> normalization{1., 1., 1., 1.};
 
     std::array<double, 6> dateTime{};

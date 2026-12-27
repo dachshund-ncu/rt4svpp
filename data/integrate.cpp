@@ -30,12 +30,14 @@ void featureHeadings(ExportTable& table, std::ostream& out, const std::string& u
             table.text(prefix + "peak_velocity_km_s");
             table.text(prefix + "fwhm_km_s");
             table.text(prefix + "centroid_km_s");
+            table.text(prefix + "profile_status");
         } else {
-            for (const auto* field : {"peak_flux", "peak_velocity_km_s", "fwhm_km_s", "centroid_km_s"})
+            for (const auto* field : {"peak_flux", "peak_velocity_km_s", "fwhm_km_s", "centroid_km_s", "profile_status"})
                 out << ' ' << prefix << field;
         }
     }
-    if (!table.isCsv()) out << '\n';
+    if (table.isCsv()) table.text("emission_threshold_sigma");
+    else out << " emission_threshold_sigma (positive native I/LHC/RHC peaks only, signed V exempt)\n";
 }
 
 struct IntegrationCancelled:std::exception {const char* what()const noexcept override{return "Integration cancelled";}};
@@ -190,7 +192,18 @@ void spectral_container::requestIntegration(IntegrationSelection selection)const
                             const auto [first,last]=result.selection.channelsFor(epoch);
                             it=factors.emplace(axis,first?spectral_analysis::integrationNoise(*axis,1.,first,last):NAN).first;
                         }
-                        for(std::size_t pol=0;pol<polarizationCount;++pol)(*errors)[pol][i]=epoch.rms[pol]*it->second;}
+                        for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+                            double error = epoch.rms[pol] * it->second;
+                            if (std::isfinite(error) && !std::isfinite((*result.flux)[pol][i])) {
+                                const auto [first,last] = result.selection.channelsFor(epoch);
+                                int valid = 0;
+                                for (int k = first-1; k < last && valid < 2; ++k)
+                                    valid += std::isfinite(epoch.flux[pol][k]);
+                                if (valid < 2) error = NAN;
+                            }
+                            (*errors)[pol][i] = error;
+                        }
+                    }
                 });
                 result.errors=std::move(errors);s.workMetrics.noiseComputations=1;s.workMetrics.noiseEpochs=work;s.workMetrics.noiseMs=ms(t);
             }
@@ -319,13 +332,15 @@ void spectral_container::saveIntegrationToFile(IntegrationSelection selection, c
             }
             if (diagnostics) {
                 for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
-                    const auto feature = spectral_analysis::featureDiagnostics(
-                        axis, epoch.flux[pol], first, last, integrationResults[pol][i]);
+                    const auto feature = spectral_analysis::measuredFeature(
+                        axis, epoch.flux[pol], first, last, integrationResults[pol][i], epoch.rms[pol], pol == StokesV);
                     for (double value : {feature.peakFlux, feature.peakVelocity, feature.fwhm, feature.centroid}) {
                         if (std::isfinite(value)) table.number(value, 24);
                         else table.text("NaN", 24);
                     }
+                    table.text(feature.status, 20);
                 }
+                table.number(spectral_analysis::emissionThresholdSigma, 8);
             }
             integ << std::fixed << std::setprecision(7);
         }

@@ -30,6 +30,8 @@ struct ProfileEpoch {
     std::string leftUnit, rightUnit;
     double integral, uncertainty;
     spectral_analysis::FeatureDiagnostics diagnostics;
+    double noise = NAN;
+    spectral_container::RmsWindows windows{};
 };
 struct Profile {
     Selection selection;

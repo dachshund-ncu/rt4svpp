@@ -39,8 +39,15 @@ std::vector<Snapshot> collect(const spectral_container& data, const spectral_con
         profile->epochs.push_back({obs.mjd,std::size_t(i+1),obs.absolutePath.empty() ? obs.filename : obs.absolutePath,obs.isoTime,native,
             result.selection.coverage(obs,first),obs.unitDiagnostic(pol),obs.displayUnit(Lhc),obs.displayUnit(Rhc),
             integral,(*result.errors)[pol][i],{}});
+        auto& e = profile->epochs.back();
+        e.noise = obs.rms[pol];
+        e.windows = profile->windows;
+        if (profile->estimator == NoiseEstimator::Clipped) {
+            const auto& c = obs.clipping[pol];
+            e.windows = {c[0].first,c[0].last,c[1].first,c[1].last};
+        }
         if (diagnostics)
-            profile->epochs.back().diagnostics = spectral_analysis::featureDiagnostics(axis,obs.flux[pol],first,last,integral);
+            e.diagnostics = spectral_analysis::measuredFeature(axis,obs.flux[pol],first,last,integral,e.noise,pol==StokesV);
     }
     if (progress) progress(count,count);
     return curves;
@@ -79,7 +86,7 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
                    "requested_lower_km_s","requested_upper_km_s","native_first_channel","native_last_channel",
                    "native_channel_count","sampled_min_km_s","sampled_max_km_s","coverage","first_epoch","last_epoch",
                    "curve_id","dataset_revision","flux_revision","rms_revision","LHC_unit","RHC_unit",
-                   "noise_estimator","noise_first_start","noise_first_end","noise_second_start","noise_second_end"});
+                   "noise_estimator","noise_first_start","noise_first_end","noise_second_start","noise_second_end","rms","peak_flux","profile_status","profile_method"});
     if (units.mixed() && table.isCsv()) table.text("amplitude_unit_status");
     table.endRow();
     auto text = [&](const std::string& s) {
@@ -118,11 +125,12 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
         for (auto n : {revision.dataset,revision.flux,revision.rms}) table.number(n,8);
         text(e.leftUnit);
         text(e.rightUnit);
-        table.text(hasUncertainty() ? noiseEstimatorId(profile->estimator) : "not_applicable");
-        for (int n : profile->windows) {
-            if (hasUncertainty()) table.number(n,8);
-            else table.text("NA",8);
-        }
+        table.text(noiseEstimatorId(profile->estimator));
+        for (int n : e.windows) table.number(n,8);
+        number(e.noise);
+        number(e.diagnostics.peakFlux);
+        table.text(e.diagnostics.status);
+        table.text(hasUncertainty() ? "not_applicable" : spectral_analysis::profileMethod(polarization == StokesV));
         if (units.mixed() && table.isCsv()) table.text(units.warning());
         table.endRow();
     }

@@ -271,6 +271,66 @@ double pooledNoise(const SampleRow& samples, const ChannelRange* regions, std::s
     return samples.visit([&](const auto& row) { return calculate(row, regions); });
 }
 
+static double median(std::vector<double>& values)
+{
+    auto mid = values.begin() + values.size() / 2;
+    std::nth_element(values.begin(), mid, values.end());
+    if (values.size() % 2) return *mid;
+    return (*mid + *std::max_element(values.begin(), mid)) / 2.;
+}
+
+double clippedNoise(const SampleRow& samples, const RmsWindows& w, ClipDiagnostics& stats)
+{
+    stats = {};
+    if (w[0] < 1 || w[0] > w[1] || w[1] >= w[2] || w[2] > w[3] ||
+        w[3] > static_cast<int>(samples.size())) return NAN;
+    ChannelRange packed[2];
+    std::vector<double> accepted, scratch;
+    const auto left = w[1] - w[0] + 1, right = w[3] - w[2] + 1;
+    accepted.reserve(left + right);
+    scratch.reserve(std::max(left, right));
+    for (int r = 0; r < 2; ++r) {
+        auto& region = stats[r];
+        region.first = w[2*r];
+        region.last = w[2*r+1];
+        const int start = static_cast<int>(accepted.size());
+        for (int i = region.first - 1; i < region.last; ++i) {
+            double x = samples[i];
+            if (std::isfinite(x)) accepted.push_back(x);
+            else ++region.nonfinite;
+        }
+        // Recompute median/MAD on survivors. Preserve the original order
+        // and amplitudes for the final independent-region variance.
+        while (int(accepted.size()) > start && region.iterations < 5) {
+            ++region.iterations;
+            auto begin = accepted.begin() + start;
+            double magnitude = 0.;
+            for (auto i = begin; i != accepted.end(); ++i)
+                magnitude = std::max(magnitude, std::abs(*i));
+            int exponent;
+            std::frexp(magnitude, &exponent);
+            // Exact power-of-two multiplication for normal scale factors.
+            // Retain ldexp for extremes where the factor itself may underflow or overflow.
+            const bool normal = exponent >= -1023 && exponent <= 1022;
+            const double factor = normal ? std::ldexp(1., -exponent) : 1.;
+            auto scaled = [=](double x) { return normal ? x * factor : std::ldexp(x, -exponent); };
+            scratch.resize(accepted.size() - start);
+            std::transform(begin, accepted.end(), scratch.begin(), scaled);
+            const double center = median(scratch);
+            for (auto& x : scratch) x = std::abs(x - center);
+            const double limit = 3. * (1.482602218505602 * median(scratch));
+            auto end = std::remove_if(begin, accepted.end(), [&](double x) {
+                return std::abs(scaled(x) - center) > limit;
+            });
+            if (end == accepted.end()) break;
+            accepted.erase(end, accepted.end());
+        }
+        region.retained = int(accepted.size()) - start;
+        packed[r] = {start, int(accepted.size())};
+    }
+    return pooledNoise(SampleRow(std::move(accepted)), packed, 2);
+}
+
 bool hasNoiseDegreesOfFreedom(const RmsWindows& windows, NoiseEstimator estimator)
 {
     return estimator == NoiseEstimator::LegacyRms || windows[0] != windows[1] || windows[2] != windows[3];
@@ -278,6 +338,10 @@ bool hasNoiseDegreesOfFreedom(const RmsWindows& windows, NoiseEstimator estimato
 
 double rms(const SampleRow& samples, const RmsWindows& windows, NoiseEstimator estimator)
 {
+    if (estimator == NoiseEstimator::Clipped) {
+        ClipDiagnostics stats;
+        return clippedNoise(samples, windows, stats);
+    }
     if (estimator == NoiseEstimator::Pooled) {
         const ChannelRange regions[]{{windows[0] - 1, windows[1]}, {windows[2] - 1, windows[3]}};
         return pooledNoise(samples, regions, 2);
@@ -328,7 +392,7 @@ double integrate(const std::vector<double>& axis, const SampleRow& flux, int fir
         throw std::invalid_argument("Spectrum and velocity axis have different channel counts.");
     validateChannels(first, last, axis.size());
     if (first == last)
-        return 0.;
+        return NAN;
     return flux.visit([&](const auto& row) {
         double result = 0.;
         double previous = row[first - 1];
@@ -396,9 +460,29 @@ FeatureDiagnostics featureDiagnostics(const std::vector<double>& axis, const Sam
     });
 }
 
+FeatureDiagnostics measuredFeature(const std::vector<double>& axis, const SampleRow& flux,
+                                   int first, int last, double integral, double noise, bool signedStokes)
+{
+    auto f = featureDiagnostics(axis, flux, first, last, integral);
+    if (!std::isfinite(f.peakFlux)) return f;
+    if (!std::isfinite(noise) || noise < 0.) f.status = "missing_rms";
+    else if (!signedStokes && f.peakFlux < emissionThresholdSigma * noise) f.status = "below_5sigma";
+    else if (f.peakFlux == 0. && (!signedStokes || flux.visit([&](const auto& y) {
+        for (int i = first-1; i < last; ++i) if (y[i] < 0.) return false;
+        return true;
+    }))) f.status = "zero_signal";
+    else {
+        f.status = signedStokes ? "signed_v" : "detected";
+        return f;
+    }
+    f.peakVelocity = f.fwhm = f.centroid = NAN;
+    return f;
+}
+
 double integrationNoise(const std::vector<double>& axis, double rms, int first, int last)
 {
     validateChannels(first, last, axis.size());
+    if (first == last) return NAN;
     double previousHalfWidth = 0.;
     double sumSquaredWeights = 0.;
     for (int channel = first; channel < last; ++channel) {

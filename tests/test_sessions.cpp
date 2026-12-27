@@ -3198,9 +3198,9 @@ private slots:
         session.options.inputFiles = {QDir(fixtures_).absoluteFilePath(earlyFixture).toStdString()};
         spectral_container data;
         session.load(data);
-        QCOMPARE(data.noiseEstimator(), NoiseEstimator::Pooled);
+        QCOMPARE(data.noiseEstimator(), NoiseEstimator::Clipped);
         const auto snapshot = data.averageOverVelocity(100, 105);
-        QCOMPARE(snapshot.noiseEstimator, NoiseEstimator::Pooled);
+        QCOMPARE(snapshot.noiseEstimator, NoiseEstimator::Clipped);
         const auto before = data.integrationResult(100, 105);
         const auto beforeRev = data.dataRevision();
         const auto sample = data.observation(0).flux[StokesI][101];
@@ -3210,7 +3210,7 @@ private slots:
         QVERIFY(legacy->errors != before->errors);
         QCOMPARE(data.dataRevision().flux, beforeRev.flux);
         QVERIFY(data.dataRevision().rms != beforeRev.rms);
-        QCOMPARE(snapshot.noiseEstimator, NoiseEstimator::Pooled);
+        QCOMPARE(snapshot.noiseEstimator, NoiseEstimator::Clipped);
         data.setNoiseConfiguration({100, 100, 400, 400}, NoiseEstimator::Pooled);
         QVERIFY(std::isnan(data.observation(0).rms[StokesI]));
         QCOMPARE(data.observation(0).flux[StokesI][101], sample);
