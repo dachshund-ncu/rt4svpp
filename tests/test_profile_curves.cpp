@@ -76,6 +76,62 @@ void compareExports(const Data& data, const Data::IntegrationResult& result,
     }
 }
 
+void eligibility()
+{
+    struct Case { std::vector<double> y; double rms; const char* status; };
+    const Case cases[] = {
+        {{0,0,0},0,"zero_signal"}, {{-1,0,-2},0,"zero_signal"},
+        {{-1,0,-2},1,"below_2sigma"}, {{-2,-1,-2},0,"below_2sigma"},
+        {{0,1,0},0,"detected"}, {{0,2,0},1,"detected"},
+
+        {{NAN,NAN,NAN},0,"unavailable"}
+    };
+    for (double rms : {double(NAN),-1.}) {
+        auto f=spectral_analysis::measuredFeature({0,1,2},{0,1,0},1,3,1,rms,false);
+        require(std::string(f.status)=="missing_rms","invalid noise status");
+        near(f.peakFlux,1);
+        near(f.centroid,NAN);
+        near(f.fwhm,NAN);
+        near(f.peakVelocity,NAN);
+    }
+    std::vector<Observation> rows;
+    for (const auto& test : cases) {
+        rows.push_back(observation(rows.size()+1,{0,1,2},test.y));
+        rows.back().rms.fill(test.rms);
+    }
+    Data data(std::move(rows));
+    data.setExportFormat(Data::ExportFormat::Csv,';');
+    const auto full=data.integrationResult(Selection::full());
+    for (auto pol : {StokesI,Lhc,Rhc,StokesV}) {
+        const auto curves=collect(data,*full,1,data.size(),pol,all);
+        for (const auto& c : curves) {
+            c.write(data,"eligibility.csv");
+            std::ifstream in("eligibility.csv");
+            std::string line;
+            std::getline(in,line);
+            for (std::size_t i=0;i<c.size();++i) {
+                const auto& test=cases[i];
+                const auto& y=test.y;
+                std::string status=test.status;
+                if (pol==StokesV && i>0 && i<6) status="signed_v";
+                const auto& f=c.profile->epochs[i].diagnostics;
+                require(status==f.status && c.sample(i).observationNumber==i+1,"profile status or ID");
+                near(f.peakFlux,y[1]);
+                near(curves[0].sample(i).value,y[0]/2+y[1]+y[2]/2);
+                const bool valid=status=="signed_v" || status=="detected";
+                near(f.centroid,valid ? (y[1]==0 ? 4./3 : 1.) : NAN);
+                near(f.fwhm,valid && y[1]>0 ? 1. : NAN);
+                near(f.peakVelocity,valid ? 1. : NAN);
+                require(bool(std::getline(in,line)) && line.find(status)!=std::string::npos,"CSV status");
+                std::istringstream input(line);
+                std::string field;
+                for(int j=0;j<=5;++j) std::getline(input,field,';');
+                near(std::stod(field),c.sample(i).value);
+            }
+        }
+    }
+}
+
 void analytical()
 {
     Data data({observation(1,{0,1,2,3},{2,2,2,2}),
@@ -250,6 +306,7 @@ int main(int argc,char** argv)
     try {
         require(argc>=2 && fs::create_directory(argv[1]),"Supply a fresh output directory");
         fs::current_path(argv[1]);
+        eligibility();
         analytical();
         drifting();
         if (argc>2) monitor({argv+2,argv+argc});

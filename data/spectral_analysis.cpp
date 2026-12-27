@@ -286,6 +286,9 @@ double clippedNoise(const SampleRow& samples, const RmsWindows& w, ClipDiagnosti
         w[3] > static_cast<int>(samples.size())) return NAN;
     ChannelRange packed[2];
     std::vector<double> accepted, scratch;
+    const auto left = w[1] - w[0] + 1, right = w[3] - w[2] + 1;
+    accepted.reserve(left + right);
+    scratch.reserve(std::max(left, right));
     for (int r = 0; r < 2; ++r) {
         auto& region = stats[r];
         region.first = w[2*r];
@@ -306,7 +309,11 @@ double clippedNoise(const SampleRow& samples, const RmsWindows& w, ClipDiagnosti
                 magnitude = std::max(magnitude, std::abs(*i));
             int exponent;
             std::frexp(magnitude, &exponent);
-            auto scaled = [=](double x) { return std::ldexp(x, -exponent); };
+            // Exact power-of-two multiplication for normal scale factors.
+            // Retain ldexp for extremes where the factor itself may underflow or overflow.
+            const bool normal = exponent >= -1023 && exponent <= 1022;
+            const double factor = normal ? std::ldexp(1., -exponent) : 1.;
+            auto scaled = [=](double x) { return normal ? x * factor : std::ldexp(x, -exponent); };
             scratch.resize(accepted.size() - start);
             std::transform(begin, accepted.end(), scratch.begin(), scaled);
             const double center = median(scratch);

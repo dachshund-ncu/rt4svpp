@@ -119,13 +119,24 @@ std::pair<std::size_t, std::size_t> loadingPolicy(
 void decodeObservations(const std::vector<fs::path>& paths,
                         const std::vector<std::size_t>& admitted,
                         std::vector<Observation>& loaded,
-                        spectral_container::LoadMetrics& metrics, ExactStorage mode,
+                        spectral_container::LoadMetrics& metrics, ExactStorage mode, bool nativeNoise,
                         const spectral_container::ProgressCallback& progress,
                         const spectral_container::CancelCallback& cancelled)
 {
     const auto start = Clock::now();
     const auto flagged = paths.size() - admitted.size();
     std::size_t reported = 0;
+    // Native windows depend only on this record. Compute before publication
+    // using the existing bounded decoder pool, including its failure handling.
+    auto read = [&](const fs::path& path) {
+        auto record = observation_io::read(path, mode);
+        if (nativeNoise) {
+            const auto local = nativeWindows(record.channels.size());
+            for (std::size_t p = 0; p < polarizationCount; ++p)
+                record.rms[p] = spectral_analysis::clippedNoise(record.flux[p], local, record.clipping[p]);
+        }
+        return record;
+    };
     auto report = [&](std::size_t completed) {
         // Reserve the final progress value for successful validation.
         const auto count = std::min(flagged + completed, paths.size() - 1);
@@ -141,7 +152,7 @@ void decodeObservations(const std::vector<fs::path>& paths,
         for (std::size_t i = 0; i < paths.size(); ++i) {
             checkCancelled(cancelled);
             if (recordIndex < admitted.size() && admitted[recordIndex] == i) {
-                auto record = observation_io::read(paths[i], mode);
+                auto record = read(paths[i]);
                 axes.intern(record);
                 loaded[recordIndex++] = std::move(record);
             }
@@ -186,7 +197,7 @@ void decodeObservations(const std::vector<fs::path>& paths,
                     for (auto index = first; index < end; ++index) {
                         if (stop.load() || index >= earliestFailure.load()) break;
                         try {
-                            auto record = observation_io::read(paths[admitted[index]], mode);
+                            auto record = read(paths[admitted[index]]);
                             axes.intern(record);
                             loaded[index] = std::move(record);
                             ++completed;
@@ -459,7 +470,8 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
     std::string source;
     const auto prepare = [&] {
         std::vector<Observation> records(admitted.size());
-        decodeObservations(paths, admitted, records, metrics, decision.effective, report, cancelled);
+        const bool nativeNoise = !customWindows && estimator == NoiseEstimator::Clipped;
+        decodeObservations(paths, admitted, records, metrics, decision.effective, nativeNoise, report, cancelled);
         checkCancelled(cancelled);
         const auto finalizeStart = Clock::now();
         source = records.back().source;
@@ -467,13 +479,11 @@ void spectral_container::loadSelection(std::vector<fs::path> selection, std::str
         windows = customWindows.value_or(estimator == NoiseEstimator::Clipped ? nativeWindows(width) : defaultRmsWindows(width));
         for (auto& observation : records) {
             checkCancelled(cancelled);
+            if (nativeNoise) continue;
             try {
-                const auto local = !customWindows && estimator == NoiseEstimator::Clipped
-                    ? nativeWindows(observation.channels.size()) : windows;
-                if (customWindows || estimator != NoiseEstimator::Clipped)
-                    spectral_analysis::validateRmsWindows(local, observation.channels.size());
+                spectral_analysis::validateRmsWindows(windows, observation.channels.size());
                 for (std::size_t pol = 0; pol < polarizationCount; ++pol)
-                    observation.rms[pol] = checkedNoise(observation.flux[pol], local, estimator, observation.clipping[pol]);
+                    observation.rms[pol] = checkedNoise(observation.flux[pol], windows, estimator, observation.clipping[pol]);
             } catch (const std::bad_alloc&) {
                 throw;
             } catch (const std::exception& error) {

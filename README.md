@@ -229,6 +229,9 @@ the total survivor count minus two before taking the square root. Empty
 regions or nonpositive degrees of freedom give NaN. RMS CSV includes window
 bounds, counts, passes, threshold and estimator. Custom windows survive an
 estimator change. Selecting pooled or legacy preserves the old estimators.
+Native clipping runs in the bounded FITS decoder pool before publication.
+The four stored results per observation are reused across views. Custom
+windows and historical policies retain validation against the collection.
 
 For an isolated feature, enabling the checkbox appends four values and a status each for
 I, V, LHC and RHC, after any unit and velocity metadata. Existing integrated
@@ -239,7 +242,9 @@ fluxes and uncertainties are unchanged. Each polarization uses its own samples.
   maxima select the lowest physical velocity. No smoothing, fitting, baseline
   correction or unit conversion is applied. I, LHC and RHC need a positive
   maximum at least twice the same polarization's RMS for any profile
-  velocities or width. V uses signed diagnostics without an emission test.
+  velocities or width. With zero noise, a positive peak still qualifies.
+  A zero maximum over negative samples at zero noise yields `zero_signal`.
+  V uses signed diagnostics without an emission test.
   Missing RMS and all-zero signals suppress all three diagnostics. Peak
   flux and signed area remain separately available.
 * **FWHM** uses the nearest half-peak crossing on each side of a positive
