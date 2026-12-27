@@ -1,5 +1,5 @@
 #include "chart.h"
-#include <QApplication>
+#include <QCoreApplication>
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QHideEvent>
@@ -125,10 +125,6 @@ Chart::Chart(QWidget* parent,ResourceManager* resources,Scene* scene,BackendChoi
         default:break;
         }return false;
     };
-    clickTimer_=new QTimer(this);
-    clickTimer_->setSingleShot(true);
-    clickTimer_->setTimerType(Qt::PreciseTimer);
-    connect(clickTimer_, &QTimer::timeout, this, &Chart::finishClick);
     rubber_=new QRubberBand(QRubberBand::Rectangle,this);
     setFocusPolicy(Qt::StrongFocus);setMouseTracking(true);setCursor(Qt::CrossCursor);
     setMinimumSize(60,60);
@@ -213,7 +209,6 @@ void Chart::showEvent(QShowEvent* e){
     if(dirty_||scene_.map)replot();else host_->requestFrame();
 }
 void Chart::hideEvent(QHideEvent* e){
-    finishClick();
     QWidget::hideEvent(e);
     // Primary workspace views retain resident resources subject to the
     // manager's activation pressure trim. Independent analysis tabs retain
@@ -234,28 +229,13 @@ void Chart::wheelEvent(QWheelEvent* e){
     if(area_.rangeZoom().testFlag(Qt::Vertical)&&pos.y()>=r.top()&&pos.y()<=r.bottom())yAxis->scaleRange(factor,yAxis->pixelToCoord(pos.y()));
     replot();e->accept();
 }
-void Chart::confirmSingleClick(std::function<void()> action)
-{
-    pendingClick_ = std::move(action);
-    clickTimer_->start(QApplication::doubleClickInterval());
-}
-
-void Chart::finishClick()
-{
-    clickTimer_->stop();
-    if (auto action = std::exchange(pendingClick_, {})) action();
-}
-
 void Chart::mouseDoubleClickEvent(QMouseEvent*)
 {
-    pendingClick_ = {};
-    clickTimer_->stop();
     clickCandidate_ = selecting_ = panning_ = false;
     rubber_->hide();
 }
 
 void Chart::mousePressEvent(QMouseEvent* e){
-    finishClick();
     clickCandidate_ = e->button()==Qt::LeftButton && e->modifiers()==Qt::NoModifier;
     const auto rect=area_.rect();const auto pos=e->position();
     const bool inside=rect.contains(pos.toPoint());

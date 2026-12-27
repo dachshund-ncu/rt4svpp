@@ -509,9 +509,7 @@ void single_spec_widget::plotClicked(QPointF coordinate)
     if (!std::isfinite(coordinate.x())) return;
     reference_->setText(QString::number(coordinate.x(),'g',17));
     setReference(coordinate.x());
-    if (map_) SingleSpectrumWidget->confirmSingleClick([this,generation=native_.generation(),velocity=coordinate.x()] {
-        if (native_.generation()==generation) map_->selectVelocity(velocity);
-    });
+    if (map_) map_->selectVelocity(coordinate.x());
     // Chart publishes the combined selection and annotation immediately after the click.
     refreshPending_ = false;
 }

@@ -234,7 +234,8 @@ private:
     struct PreviewFit {rt4plot::Id revision=0;rt4plot::Range x;std::optional<rt4plot::Range> y;};
     PreviewFit spectrumFit_,lightFit_;
     void applyBoundary(bool time, bool lower);
-    void refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged);
+    void applyNativeSelection(unsigned long epoch, int channel, bool force, bool fitPreviews);
+    bool refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged);
     void selectVelocityAtEpoch(unsigned long epoch, bool force = false, bool fitPreviews = true);
     bool showObservationGap(const QPoint& position, const QPoint& globalPosition);
     void paintObservationGaps(QPainter&, const rt4plot::Camera&, const rt4plot::Viewport&) const;

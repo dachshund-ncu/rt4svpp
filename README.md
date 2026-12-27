@@ -265,14 +265,16 @@ Stay in **Dynamic Spectrum** for all three actions.
    observations leave the selection unchanged.
 3. Click inside the upper right axes to choose a new velocity at the same
    observation. The horizontal position sets the velocity, even between
-   channels. The map and spectrum lines show that request. The dot and
-   amplitude refer to the native sample covering it. Outside coverage,
-   **Unavailable** replaces the measurement.
+   channels. The vertical line passes through the pink dot at the native
+   channel center. The map crosshair, channel, velocity and amplitude
+   describe that same sample. **ref** shows the requested velocity when
+   it differs. Outside coverage the line stays at the requested velocity,
+   the dot disappears and the readout shows **Unavailable**.
 
-Clicks preserve manual zoom, polarization, normalization and analysis
-windows. A side-panel click takes effect after the system double-click
-interval or as soon as you press another panel. Dragging pans the preview.
-The wheel zooms it. Neither gesture changes the selected sample.
+Selection changes on left-button release. The first click of a double-click
+can select a sample before the double-click action runs. Clicks preserve
+manual zoom, polarization, normalization and analysis windows. Dragging
+pans the preview. The wheel zooms it. Neither gesture selects a sample.
 
 ### Additional synchronization with standalone workspaces
 
@@ -291,11 +293,11 @@ Compare. A click on a collected trace can select that trace locally while
 keeping the shared observation.
 
 Return to **Dynamic Spectrum** to see both markers and the updated channel
-light curve. The crosshair keeps the exact requested velocity across epochs.
-The cell outline and sample readout use each observation’s own channel.
-Outside coverage the readout shows **Unavailable**. A click keeps the active
-tab, manual zoom, saved curves and measurement windows. Shared navigation
-waits for the system double-click interval or a view switch.
+light curve. Each epoch resolves its own native channel from the same
+requested velocity, so changing grids cannot accumulate rounding errors.
+Outside coverage the readout shows **Unavailable**. A click updates the
+selection on release and keeps the active tab, manual zoom, saved curves
+and measurement windows.
 
 ### Comparing light curves on a shared MJD axis
 

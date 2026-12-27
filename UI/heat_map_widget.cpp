@@ -548,18 +548,11 @@ void heat_map_widget::managePlottables()
     spectrumVline->setPen(penkropka);
 
     spectrumPlot->setPointSelectionHandler([this](QPointF pixel) {
-        const double velocity = spectrumPlot->xAxis->pixelToCoord(pixel.x());
-        spectrumPlot->confirmSingleClick([this,velocity,generation=nativeView_.generation()] {
-            if (generation == nativeView_.generation()) selectVelocity(velocity);
-        });
+        selectVelocity(spectrumPlot->xAxis->pixelToCoord(pixel.x()));
     });
     lcsPlot->setPointSelectionHandler([this](QPointF pixel) {
-        if (const auto id = light_curve_plot::pick(*lcsPlot,pixel))
-            lcsPlot->confirmSingleClick([this,id]{ selectObservation(*id); });
+        if (const auto id = light_curve_plot::pick(*lcsPlot,pixel)) selectObservation(*id);
     });
-    spectrumPlot->installEventFilter(this);
-    lcsPlot->installEventFilter(this);
-
 }
 
 void heat_map_widget::setLabelTexts()
@@ -696,13 +689,6 @@ void heat_map_widget::setPhysicalViewport(rt4plot::Range velocity,rt4plot::Range
 
 bool heat_map_widget::eventFilter(QObject* watched, QEvent* event)
 {
-    // A press on another panel rules out a double click on the previous one.
-    // Commit in input order before resolving the next position.
-    if (firstPlotDone && event->type() == QEvent::MouseButtonPress &&
-        (watched == activeCanvas() || watched == spectrumPlot || watched == lcsPlot)) {
-        if (watched != spectrumPlot) spectrumPlot->finishClick();
-        if (watched != lcsPlot) lcsPlot->finishClick();
-    }
     if (watched != activeCanvas() || !firstPlotDone)
         return QWidget::eventFilter(watched, event);
     const QRect rect = activePlotRect();
@@ -909,9 +895,11 @@ void heat_map_widget::selectMapPosition(unsigned long epoch, double velocity, in
     velocityChanged_ = velocityChanged_ || requestedVelocity_ != velocity || !selectedChannelAvailable_;
     requestedVelocity_ = velocity;
     referenceEpoch_ = epoch;
-    referenceChannelAvailable_ = channel >= 0;
+    // Keep the physical request between epochs. Only exact centers qualify
+    // as reference channels in exported provenance.
+    referenceChannelAvailable_ = channel >= 0 && nativeView_.record(epoch).velocityKmPerSecond[channel] == velocity;
     referenceChannel_ = referenceChannelAvailable_ ? channel : 0;
-    selectVelocityAtEpoch(epoch,false,fitPreviews);
+    applyNativeSelection(epoch,channel,false,fitPreviews);
 }
 
 std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation() const
@@ -923,10 +911,7 @@ std::optional<rt4plot::ObservationIdentity> heat_map_widget::selectedObservation
 void heat_map_widget::selectVelocity(double velocity)
 {
     if (!selectedObservation() || !std::isfinite(velocity) || velocity == requestedVelocity_) return;
-    const int channel = nativeView_.channelAt(xIndex, velocity);
-    // Only a center request can claim an exact reference channel on export.
-    const bool exact = channel >= 0 && nativeView_.record(xIndex).velocityKmPerSecond[channel] == velocity;
-    selectMapPosition(xIndex,velocity,exact ? channel : -1,false);
+    selectMapPosition(xIndex,velocity,nativeView_.channelAt(xIndex,velocity),false);
 }
 
 void heat_map_widget::selectObservation(rt4plot::ObservationIdentity observation)
@@ -938,22 +923,30 @@ void heat_map_widget::selectObservation(rt4plot::ObservationIdentity observation
 void heat_map_widget::selectVelocityAtEpoch(unsigned long epoch,bool force,bool fitPreviews)
 {
     if(dataTable->empty() || epoch>=dataTable->size()) return;
-    const int channel=nativeView_.channelAt(epoch,requestedVelocity_);
+    applyNativeSelection(epoch,nativeView_.channelAt(epoch,requestedVelocity_),force,fitPreviews);
+}
+
+void heat_map_widget::applyNativeSelection(unsigned long epoch,int channel,bool force,bool fitPreviews)
+{
     const bool available=channel>=0;
     const bool changed=available!=selectedChannelAvailable_;
     selectedChannelAvailable_=available;
-    refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force,changed);
-    if(fitPreviews)fitLinkedPreviews();
+    const bool updated = refreshSelection(epoch,available ? static_cast<unsigned long>(channel) : 0,force,changed);
+    if (fitPreviews) fitLinkedPreviews(); // Also queues both preview frames.
+    else if (updated) {
+        spectrumPlot->replot();
+        lcsPlot->replot();
+    }
     if(isVisible())requestMapFrame();
 }
 
-void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged)
+bool heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool refreshData, bool availabilityChanged)
 {
     QElapsedTimer elapsed;elapsed.start();const auto timing=qScopeGuard([&]{previewPreparationMs_+=elapsed.nsecsElapsed()/1e6;});
     const bool observationChanged=x!=xIndex;
     const bool epochChanged = refreshData || observationChanged;
     const bool channelChanged = refreshData || availabilityChanged || y != yIndex || velocityChanged_;
-    if (!epochChanged && !channelChanged) return;
+    if (!epochChanged && !channelChanged) return false;
     setCrosshair(x,y);
     plotSingleSpectrum(x,y,epochChanged,observationChanged && !refreshData);
     plotLCS(x,y,refreshData || velocityChanged_);
@@ -962,8 +955,7 @@ void heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool re
     emit nativeSelectionChanged(int(x),selectedChannelAvailable_?int(y):-1);
     if (epochChanged) cv->setObservation(&dataTable->observation(x));
     if (observationChanged) emit observationSelectionChanged();
-    spectrumPlot->replot(rt4plot::Chart::Queued);
-    lcsPlot->replot(rt4plot::Chart::Queued);
+    return true;
 }
 
 // metody pomocnicze do klikałke
@@ -986,8 +978,6 @@ void heat_map_widget::setCrosshair(unsigned long x, unsigned long y)
         scene_.segments.clear();
         if (selectedChannelAvailable_) {
             scene_.interaction.selectNative(nativeView_,x,y,selectedPolarization(),normalizationB);
-            // Keep the cell outline native and the crosshair at the physical request.
-            if (scene_.interaction.selection) scene_.interaction.selection->velocity = requestedVelocity_;
         } else {
             scene_.interaction.selection.reset();
             if (nativeView_.temporalCoverage().hasMaskedCoverage()) {
@@ -1011,8 +1001,8 @@ void heat_map_widget::plotSingleSpectrum(unsigned long x, unsigned long y, bool 
     const double marker=selectedChannelAvailable_ ? velocity[y] : requestedVelocity_;
     if(selectedChannelAvailable_) spectrumPlot->graph(1)->setData({marker},{displayedSample(x,y)},true);
     else spectrumPlot->graph(1)->data()->clear();
-    spectrumVline->start->setCoords(requestedVelocity_,-rt4plot::Range::maxRange);
-    spectrumVline->end->setCoords(requestedVelocity_,rt4plot::Range::maxRange);
+    spectrumVline->start->setCoords(marker,-rt4plot::Range::maxRange);
+    spectrumVline->end->setCoords(marker,rt4plot::Range::maxRange);
 }
 
 void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData)
@@ -1024,6 +1014,7 @@ void heat_map_widget::plotLCS(unsigned long x, unsigned long y, bool refreshData
         const bool normalized=normalizationB;
         // One nearest-native index per shared grid, not a flux/time copy.
         auto channels=std::make_shared<std::unordered_map<std::size_t,int>>();
+        channels->emplace(nativeView_.axisId(x),selectedChannelAvailable_ ? int(y) : -1);
         for(std::size_t i=0;i<count;++i){
             auto id=nativeView_.axisId(i);
             if(channels->find(id)==channels->end())channels->emplace(id,nativeView_.channelAt(i,requestedVelocity_));

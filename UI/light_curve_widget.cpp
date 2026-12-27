@@ -128,7 +128,7 @@ void light_curve_widget::bindSelection(heat_map_widget* map)
     connect(map, &heat_map_widget::observationSelectionChanged, this, &light_curve_widget::updateSelection);
     panels->pickPoint = [map](rt4plot::Chart* chart, QPointF pixel) {
         if (auto id = light_curve_plot::pick(*chart, pixel))
-            chart->confirmSingleClick([map,id]{ map->selectObservation(*id); });
+            map->selectObservation(*id);
     };
     plot->setInteractions(plot->interactions() | rt4plot::Chart::Select);
     plot->setPointSelectionHandler([this](QPointF pixel){ panels->pickPoint(plot, pixel); });

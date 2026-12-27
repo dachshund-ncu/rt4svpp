@@ -669,7 +669,7 @@ bool TimeSeriesWidget::eventFilter(QObject* watched,QEvent* event)
                  static_cast<QMouseEvent*>(event)->modifiers()==Qt::NoModifier &&
                  (pos-gestureStart_).manhattanLength()<8) {
             if (auto id=light_curve_plot::pick(*plot,pos))
-                plot->confirmSingleClick([map=map_,id]{ map->selectObservation(*id); });
+                map_->selectObservation(*id);
         }
         else if(!rubber_&&!panning_&&currentResult()&&(plot==periodogram||plot==spectralWindow)){
             if(const auto* trial=nearestPeriodTrial(plot->xAxis->pixelToCoord(pos.x())))
