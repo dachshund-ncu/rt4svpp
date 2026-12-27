@@ -397,7 +397,7 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
         meta("first_epoch",profile->epochs.front().observationNumber);
         meta("last_epoch",profile->epochs.back().observationNumber);
         meta("uncertainty_method",source.hasUncertainty() ? "independent trapezoid weights" : "unavailable");
-        if (source.hasUncertainty()) table.noiseProvenance(profile->estimator,profile->windows,true);
+        table.noiseProvenance(profile->estimator,profile->windows,true);
         const bool full = profile->selection.mode == light_curve::Selection::Mode::FullNative;
         meta("integration_mode",full ? "full_native" : "velocity_interval");
         if (!full) {

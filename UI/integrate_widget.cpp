@@ -91,7 +91,7 @@ ProfileControls::ProfileControls(QWidget* parent) : QWidget(parent)
     layout->addLayout(interval,3,1);
     for (auto* spin : {first,last})
         connect(spin,qOverload<int>(&QSpinBox::valueChanged),this,&ProfileControls::refresh);
-    auto* warning=new QLabel(tr("Blended components can affect centroid, linewidth and peak velocity. A single peak does not establish isolation."),this);
+    auto* warning=new QLabel(tr("Emission profiles require a positive peak ≥ 2 RMS. Stokes V retains signed diagnostics. Missing RMS leaves profile velocities and widths undefined. Blends can shift these measurements."),this);
     warning->setWordWrap(true);
     warning->setMinimumHeight(3*warning->fontMetrics().lineSpacing());
     warning->setProperty("textRole","secondary");

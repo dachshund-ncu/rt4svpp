@@ -699,7 +699,10 @@ void testGrids(const fs::path& root, const fs::path& early, const fs::path& late
     expectError([&] { data.averOverTime4Pols(1, 2); }, "shifted.fits");
     expectError([&] { data.spectralIndex4Pol(1, 2); }, "shifted.fits");
     expectError([&] { data.load({invalidDate.u8string()}); }, "DATE-OBS in spectral extension (HDU 1): invalid UTC timestamp");
-    expectError([&] { data.load({missingSample.u8string()}); }, "Invalid polarization samples");
+    spectral_container clipped;
+    clipped.load({missingSample.u8string()});
+    require(clipped.observation(0).clipping[Lhc][1].nonfinite==1 &&
+            std::isfinite(clipped.observation(0).rms[Lhc]), "Missing noise sample handling");
     require(data.size() == 2 && data.observation(1).filename == shifted.filename().u8string(),
             "A malformed date replaced the active dataset");
 
@@ -713,7 +716,8 @@ void testGrids(const fs::path& root, const fs::path& early, const fs::path& late
     spectral_container mixed;
     mixed.load({early.u8string(), shorter.u8string()});
     require(mixed.commonChannelCount() == 64 && mixed.observation(0).channels.size() == 2048 &&
-            mixed.observation(1).channels.size() == 64 && mixed.rmsWindows().back() <= 64,
+            mixed.observation(1).channels.size() == 64 && std::isnan(mixed.observation(1).rms[Lhc]) &&
+            mixed.observation(0).clipping[Lhc][1].last == 2023,
             "Mixed widths or short default RMS windows are invalid");
     expectError([&] { mixed.averOverTime4Pols(1, 2); }, "channel counts");
     expectError([&] { mixed.averageOverVelocity4Pols(1, 65, false); }, "Channel range");
@@ -852,7 +856,7 @@ void compareRecords(const Observation& a, const Observation& b)
             a.systemicVelocityKmPerSecond == b.systemicVelocityKmPerSecond &&
             a.dopplerTotalKmPerSecond == b.dopplerTotalKmPerSecond &&
             a.channels == b.channels && a.velocityKmPerSecond == b.velocityKmPerSecond &&
-            a.flux == b.flux && a.rms == b.rms && a.normalization == b.normalization,
+            a.flux == b.flux && std::equal(a.rms.begin(), a.rms.end(), b.rms.begin(), sameSample) && a.normalization == b.normalization,
             "Parallel decode changed scientific record or ordering");
     for (std::size_t pol = 0; pol < polarizationCount; ++pol)
         require(a.flux[pol].compact() == b.flux[pol].compact(), "Parallel storage precision changed");

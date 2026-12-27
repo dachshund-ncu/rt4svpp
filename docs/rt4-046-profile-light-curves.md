@@ -35,7 +35,14 @@ the sampled span, with no interpolation at the requested limits or grid
 alignment. Absolute native step lengths preserve orientation on descending
 axes. The integral uncertainty is the polarization RMS times the Euclidean
 norm of the trapezoid weights. No centers give missing area and error.
-One center gives zero area and error under Desktop's existing convention.
+RT4-063 also makes area and error unavailable for a single valid center.
+A signed integral of zero over two or more valid centers remains zero.
+
+RT4-065 retains peak amplitude but suppresses all three profile diagnostics
+for missing RMS, zero signals and emission peaks below 2 RMS. Equality
+passes for positive emission. Signed V has no emission threshold.
+The profile CSV records the decision and the same epoch RMS as the plot.
+The validation numbers below refer to the original RT4-046 implementation.
 
 The centroid uses unrounded signed M0. A zero or nonfinite denominator,
 or an invalid moment, leaves it undefined. Near cancellation can put

@@ -211,14 +211,37 @@ channels. The latter take their physical endpoints from the chosen epoch.
 warning **(useless if multiple features integrated)** applies especially to
 blends, whose linewidth and centroid can describe different components.
 
-For an isolated feature, enabling the checkbox appends four values each for
+### Reduced spectra and noise
+
+FITS and AVR ingestion preserve the native interior and zero exactly 24
+channels at either edge. AOV and trapezoids use closed intervals on each
+native grid. For 1205–1252 on one grid this gives 48 samples. A singleton
+supports an arithmetic mean, with the original epoch noise.
+
+The default `clipped` estimator (`mad3x5_pooled_within_region_std_v1`) uses
+one-based channels 26–300 and N−299 through N−25 separately on every row.
+Below 600 channels choose disjoint custom windows for a usable RMS. In each
+window remove nonfinite samples, then retain values within three Gaussian
+MAD scales of the median (factor 1.482602218505602). Recompute both on
+survivors until stable or after five passes. At zero MAD keep the median.
+Pool squared residuals from the two final regional means and divide by
+the total survivor count minus two before taking the square root. Empty
+regions or nonpositive degrees of freedom give NaN. RMS CSV includes window
+bounds, counts, passes, threshold and estimator. Custom windows survive an
+estimator change. Selecting pooled or legacy preserves the old estimators.
+
+For an isolated feature, enabling the checkbox appends four values and a status each for
 I, V, LHC and RHC, after any unit and velocity metadata. Existing integrated
 fluxes and uncertainties are unchanged. Each polarization uses its own samples.
 
 * **Peak flux** is the largest finite signed sample, in its declared amplitude
   unit (such as K or Jy). **Peak velocity** is that channel center. Equal
   maxima select the lowest physical velocity. No smoothing, fitting, baseline
-  correction, significance cut or unit conversion is applied.
+  correction or unit conversion is applied. I, LHC and RHC need a positive
+  maximum at least twice the same polarization's RMS for any profile
+  velocities or width. V uses signed diagnostics without an emission test.
+  Missing RMS and all-zero signals suppress all three diagnostics. Peak
+  flux and signed area remain separately available.
 * **FWHM** uses the nearest half-peak crossing on each side of a positive
   maximum. A crossing between centers uses linear interpolation. An exact
   half-height plateau uses its edge nearest the peak. A missing sample ends
@@ -230,8 +253,8 @@ fluxes and uncertainties are unchanged. Each polarization uses its own samples.
   denominator or nonfinite result gives `NaN`. Signed Stokes V can cancel.
 
 Velocities and widths are in km/s. The four diagnostics have no associated
-error estimates. A single finite channel has a peak and peak velocity, zero
-integral and uncertainty, and undefined width and centroid. With no centers,
+error estimates. A single finite channel can have a peak and peak velocity. Its
+integral, uncertainty, width and centroid are undefined. With no centers,
 all diagnostics, the integral and its uncertainty are undefined. A truncated
 profile can still have a peak and centroid over the available samples.
 
@@ -443,7 +466,7 @@ rt4sv++ --input FILE [FILE ...] [OPTIONS]
 | `--delimiter comma\|semicolon` | CSV separator (default: comma; CSV only) |
 | `--include-isotime` | Include observation ISO timestamps where applicable (TXT/CSV only) |
 | `--include-velocity-info` | Include native channel and velocity provenance where applicable (TXT/CSV only) |
-| `--noise-estimator pooled\|legacy` | Use pooled within-region noise (default) or historical RMS about zero |
+| `--noise-estimator clipped\|pooled\|legacy` | Use clipped noise (default), unclipped pooled noise or historical RMS about zero |
 | `--storage-mode auto\|exact-lazy\|exact-full` | Select the lossless spectral storage policy for this load |
 | `-h`, `--help` | Display command-line help |
 | `-v`, `--version` | Display the application version |

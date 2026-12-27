@@ -138,6 +138,11 @@ void CliRunner::process(spectral_container& data, const CliOptions& options, std
     if (!warning.empty()) output << "Warning: " << warning << '\n';
 
     const BatchExportSettings settings(data, options);
+    if (data.noiseEstimator() == NoiseEstimator::Clipped) {
+        output << "Noise estimator: " << noiseEstimatorId(data.noiseEstimator())
+               << (data.customRmsWindows() ? " (custom windows)" : " (native FITS windows)")
+               << ", see RMS CSV for accepted counts and bounds.\n";
+    }
     if (data.noiseEstimator() == NoiseEstimator::Pooled) {
         const auto& w = data.rmsWindows();
         output << "Noise estimator: " << noiseEstimatorId(data.noiseEstimator())

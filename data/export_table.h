@@ -129,6 +129,11 @@ public:
     void noiseProvenance(NoiseEstimator estimator, const std::array<int, 4>& windows,
                          bool commentPreamble = false)
     {
+        if (estimator == NoiseEstimator::Clipped && (!isCsv() || commentPreamble)) {
+            output << "# noise_estimator = " << noiseEstimatorId(estimator)
+                   << "\n# Regional median/MAD, 3 sigma, up to 5 passes. See RMS CSV for per-epoch windows.\n";
+            return;
+        }
         if (estimator != NoiseEstimator::Pooled || (isCsv() && !commentPreamble))
             return;
         output << "# noise_estimator = " << noiseEstimatorId(estimator)

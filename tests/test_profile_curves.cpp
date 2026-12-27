@@ -71,7 +71,7 @@ void compareExports(const Data& data, const Data::IntegrationResult& result,
             require(row.at(1)==c.sample(i).observationPath && row.at(6)==c.unit(),"CSV source and unit");
             near(std::stod(row.at(5)),std::stod(ref.at(column)),c.hasUncertainty()?5.01e-8:0);
             near(std::stod(row.at(7)),c.hasUncertainty()?std::stod(ref.at(5)):NAN,5.01e-8);
-            require(row.at(8)==(c.hasUncertainty()?"yes":"no"),"uncertainty availability");
+            require(row.at(8)==(std::isfinite(c.sample(i).uncertainty)?"yes":"no"),"uncertainty availability");
         }
     }
 }
@@ -120,8 +120,8 @@ void analytical()
     const auto subset=collect(data,*interval,6,10,StokesV,all);
     require(subset[0].size()==5 && subset[0].sample(0).observationNumber==6,"original ordinal");
     require(subset[0].profile->epochs[0].coverage==Selection::Coverage::Partial,"partial coverage");
-    near(subset[0].sample(3).value,0);
-    near(subset[0].sample(3).uncertainty,0);
+    near(subset[0].sample(3).value,NAN);
+    near(subset[0].sample(3).uncertainty,NAN);
     near(subset[1].sample(3).value,NAN);
     near(subset[3].sample(3).value,3);
     for (const auto& c:subset) near(c.sample(4).value,NAN);
@@ -139,7 +139,7 @@ void analytical()
             near(m.mjd,s.mjd);
             near(s.effective,curve.hasUncertainty()?std::hypot(m.uncertainty,.12*m.value):NAN);
         }
-        if (curve.kind==Kind::PeakVelocity) require(prepared.samples.size()==10,"peak availability");
+        if (curve.kind==Kind::PeakVelocity) require(prepared.samples.size()==9,"peak availability");
         if (curve.kind==Kind::Fwhm) require(prepared.samples.size()==4,"width availability");
     }
     auto reject=[](auto operation) {

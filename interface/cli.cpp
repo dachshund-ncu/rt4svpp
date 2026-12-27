@@ -129,7 +129,7 @@ CliOptions CliParser::parse(int argc, char* argv[]) const {
             options.storageMode = preference;
         } else if (arg == "--noise-estimator") {
             if (i + 1 >= argc || argv[i + 1] == nullptr)
-                throw std::invalid_argument("--noise-estimator requires pooled or legacy");
+                throw std::invalid_argument("--noise-estimator requires clipped, pooled or legacy");
             const auto estimator = parseNoiseEstimator(argv[++i]);
             if (estimatorSpecified && options.noiseEstimator != estimator)
                 throw std::invalid_argument("Conflicting repeated --noise-estimator options");
@@ -258,7 +258,7 @@ void CliParser::printHelp(const std::string& programName) {
         << "  --format dat|txt|csv    Scientific export format (default: dat)\n"
         << "  --delimiter comma|semicolon  CSV separator (default: comma; CSV only)\n"
         << "  --include-isotime       Include observation ISO timestamps where applicable\n"
-        << "  --noise-estimator MODE   pooled (default) or legacy\n"
+        << "  --noise-estimator MODE   clipped (default), pooled or legacy\n"
         << "  --storage-mode MODE      auto, exact-lazy or exact-full\n"
         << "  --include-velocity-info  Include native velocity/channel provenance where applicable\n"
         << "  -v, --version           Show the application version\n"

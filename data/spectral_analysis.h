@@ -17,6 +17,7 @@ bool hasMissingSamples(const Observation& observation);
 // Generic pooled standard deviation over zero-based, half-open regions.
 double pooledNoise(const SampleRow& flux, const ChannelRange* regions, std::size_t regionCount);
 // Dataset windows are inclusive and one-based.
+double clippedNoise(const SampleRow&, const RmsWindows&, ClipDiagnostics&);
 double rms(const SampleRow& flux, const RmsWindows& windows,
            NoiseEstimator estimator = NoiseEstimator::LegacyRms);
 bool hasNoiseDegreesOfFreedom(const RmsWindows& windows, NoiseEstimator estimator);
@@ -25,6 +26,7 @@ double mean(const SampleRow& flux, int first, int last);
 double integrate(const std::vector<double>& axis, const SampleRow& flux,
                  int first, int last);
 struct FeatureDiagnostics {
+    const char* status = "unavailable";
     double peakFlux = std::numeric_limits<double>::quiet_NaN();
     double peakVelocity = std::numeric_limits<double>::quiet_NaN();
     double fwhm = std::numeric_limits<double>::quiet_NaN();
@@ -35,6 +37,8 @@ struct FeatureDiagnostics {
 // integral is the signed trapezoidal sum for this same row and interval.
 FeatureDiagnostics featureDiagnostics(const std::vector<double>& axis, const SampleRow& flux,
                                       int first, int last, double integral);
+FeatureDiagnostics measuredFeature(const std::vector<double>& axis, const SampleRow& flux,
+                                   int first, int last, double integral, double noise, bool signedStokes);
 double integrationNoise(const std::vector<double>& axis, double rms, int first, int last);
 void deriveStokes(Observation& observation);
 bool compatibleVelocityGrids(const Observation& first, const Observation& second);

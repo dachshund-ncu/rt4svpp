@@ -22,6 +22,13 @@ void spectral_container::exportRmsData(const std::string& path) const
         for (const auto* column : {"RMS_I", "RMS_V", "RMS_LHC", "RMS_RHC"})
             table.text(mixed || unit.empty() ? column : std::string(column) + " (" + unit + ")");
         if (mixed) table.unitColumns(false);
+        if (noiseEstimator() == NoiseEstimator::Clipped) {
+            table.columns({"noise_estimator", "sigma_threshold"});
+            for (std::string pol : {"I", "V", "LHC", "RHC"})
+                for (std::string window : {"_1_", "_2_"})
+                    for (auto key : {"first", "last", "initial", "nonfinite", "retained", "rejected", "passes"})
+                        table.text(pol + window + key);
+        }
         table.endRow();
     } else {
         rmsValues << "# ----------------------------------------------" << std::endl;
@@ -34,7 +41,9 @@ void spectral_container::exportRmsData(const std::string& path) const
         rmsValues << "# ----------------------------------------------" << std::endl;
     }
 
-    rmsValues << std::right << std::fixed << std::setprecision(7);
+    if (noiseEstimator() == NoiseEstimator::Clipped && table.isCsv())
+        rmsValues << std::defaultfloat << std::setprecision(17);
+    else rmsValues << std::right << std::fixed << std::setprecision(7);
     for (std::size_t i = 0; i < size(); ++i)
     {
         table.timeCoordinate(observation(i).mjd, columnw);
@@ -43,6 +52,16 @@ void spectral_container::exportRmsData(const std::string& path) const
         table.number(observation(i).rms[Lhc], columnw);
         table.number(observation(i).rms[Rhc], columnw);
         if (mixed) table.rowUnits(observation(i).displayUnits(), false);
+        if (noiseEstimator() == NoiseEstimator::Clipped && table.isCsv()) {
+            table.text(noiseEstimatorId(noiseEstimator()));
+            table.number(3, 1);
+            for (const auto& pol : observation(i).clipping)
+                for (const auto& r : pol) {
+                    const int count = r.first ? r.last - r.first + 1 : 0;
+                    for (auto x : {r.first, r.last, count, r.nonfinite, r.retained, count-r.retained, r.iterations})
+                        table.number(x, 1);
+                }
+        }
         table.endRow();
     }
     rmsValues.finish();

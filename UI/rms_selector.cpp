@@ -34,6 +34,7 @@ void rms_selector::setUpWidgets()
     grid->addWidget(rmsRange2Stop, 1, 3);
 
     estimatorBox->setAccessibleName(tr("Noise estimator"));
+    estimatorBox->addItem(tr("3 sigma clipped pooled noise"), static_cast<int>(NoiseEstimator::Clipped));
     estimatorBox->addItem(tr("Pooled noise standard deviation"), static_cast<int>(NoiseEstimator::Pooled));
     estimatorBox->addItem(tr("Legacy RMS about zero"), static_cast<int>(NoiseEstimator::LegacyRms));
     grid->addWidget(new QLabel(tr("Estimator"), this), 2, 0);

@@ -80,8 +80,8 @@ int main(int argc,char** argv)
             require(row.observationPath==obs.absolutePath && row.observationNumber==i+1 && row.mjd==obs.mjd,"Identity lost");
             require(row.native.first==channel+1 && row.native.count==(channel>=0?1:0),"Nearest channel mismatch");
             for(std::size_t pol=0;pol<polarizationCount;++pol)
-                if(channel<0) require(std::isnan(row.flux[pol])&&row.rms[pol]==obs.rms[pol],"Missing coverage clamped");
-                else require(equal(row.flux[pol],obs.flux[pol][channel]) && row.rms[pol]==obs.rms[pol] && row.native.mean==axis[channel],"Native sample mismatch");
+                if(channel<0) require(std::isnan(row.flux[pol])&&equal(row.rms[pol],obs.rms[pol]),"Missing coverage clamped");
+                else require(equal(row.flux[pol],obs.flux[pol][channel]) && equal(row.rms[pol],obs.rms[pol]) && row.native.mean==axis[channel],"Native sample mismatch");
         }
     };
     checkCurve(1.2);
@@ -104,7 +104,7 @@ int main(int argc,char** argv)
             if(count) {
                 require(row.native.minimum==obs.velocityKmPerSecond[first-1] && row.native.maximum==obs.velocityKmPerSecond[last-1] && row.native.mean==sum/count,"Native interval velocities");
                 for(std::size_t pol=0;pol<polarizationCount;++pol)
-                    require(equal(row.flux[pol],flux[pol]/count)&&row.rms[pol]==obs.rms[pol],"Native interval arithmetic/RMS");
+                    require(equal(row.flux[pol],flux[pol]/count)&&equal(row.rms[pol],obs.rms[pol]),"Native interval arithmetic/RMS");
             } else {
                 for(auto value:row.flux) require(std::isnan(value),"Empty interval clamped");
             }
