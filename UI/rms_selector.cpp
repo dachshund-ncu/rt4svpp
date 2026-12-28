@@ -41,7 +41,7 @@ void rms_selector::setUpWidgets()
     grid->addWidget(estimatorBox, 2, 1, 1, 3);
     modelBox->addItems({tr("Auto"), tr("Independent"), tr("Hanning ×1")});
     modelBox->setAccessibleName(tr("Integrated uncertainty"));
-    modelBox->setToolTip(tr("Auto uses confirmed full-rate Hanning. Hanning assumes one pass for missing history. Conflicts always use independent weights."));
+    modelBox->setToolTip(tr("Auto uses confirmed full-rate Hanning, including native historical RT4 and AVR. Hanning assumes one pass for missing history. Conflicts always use independent weights."));
     grid->addWidget(new QLabel(tr("Integral errors"), this), 3, 0);
     grid->addWidget(modelBox, 3, 1, 1, 3);
     grid->addWidget(cancel, 4, 0, 1, 2);

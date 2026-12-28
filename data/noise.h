@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 enum class IntegralModel { Auto, Independent, Hanning };
-enum class Smoothing { Unknown, SingleFullRate, Unsupported, Conflict };
+enum class Smoothing { Unknown, SingleFullRate, NativeRT4, Unsupported, Conflict };
 
 inline constexpr const char* integralId(IntegralModel model)
 {
@@ -26,6 +26,7 @@ inline const char* smoothingId(Smoothing s)
 {
     switch (s) {
     case Smoothing::SingleFullRate: return "hanning_single_full_rate";
+    case Smoothing::NativeRT4: return "rt4_native_pi_hanning_v1";
     case Smoothing::Unknown: return "unknown";
     case Smoothing::Conflict: return "conflict";
     default: return "unsupported";
@@ -38,6 +39,7 @@ inline IntegralChoice chooseIntegral(IntegralModel mode, Smoothing s)
     using M = IntegralModel;
     if (mode == M::Independent) return {mode, "explicit_independent"};
     if (s == Smoothing::SingleFullRate) return {M::Hanning, "confirmed"};
+    if (s == Smoothing::NativeRT4) return {M::Hanning, "pi_confirmed_rt4_history"};
     if (s == Smoothing::Conflict) return {M::Independent, "fallback_conflict"};
     if (s == Smoothing::Unsupported) return {M::Independent, "fallback_unsupported"};
     if (mode == M::Hanning) return {mode, "explicit_assumption"};

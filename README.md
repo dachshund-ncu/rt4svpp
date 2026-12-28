@@ -237,9 +237,15 @@ windows and historical policies retain validation against the collection.
 
 Choose **Noise estimation → Integral errors**. New sessions use **Auto**.
 A single spectral HDU 1 card `RT4SMTH=HANN1FULL` confirms one Hanning pass
-without decimation. Auto falls back to independent errors for absent,
-duplicate or unsupported declarations. **Hanning ×1** explicitly assumes
-this history for missing cards only. **Independent** reproduces the old
+without decimation. Auto also applies the PI-confirmed historical RT4
+convention to native AVR and the original RT4 2048-row Pol 1/Pol 2 tables
+(including AVR conversions, MYLOVE if specified, full-band axis).
+Exports identify this source as `rt4_native_pi_hanning_v1` with reason
+`pi_confirmed_rt4_history`. No header edits or dataset settings are needed.
+Conflicting declarations and incompatible smoothing, decimation or resampling
+in either header block Hanning. Unknown history falls back to independent
+errors in Auto. **Hanning ×1** assumes a single pass on such inputs.
+**Independent** reproduces the old
 calculation. Sessions saved before this setting existed load as Independent.
 
 The integration dashboard and collected integrals reuse their stored errors
@@ -247,7 +253,7 @@ on a model change. Hover the dashboard with the crosshair on or inspect
 the curve tooltip. Affected periodogram tabs close to avoid showing stale
 weights. Reopen from the updated curve to refit and fold. Exports retain
 their leading columns and append the model, per-epoch decision, channel
-RMS and both errors. The Hanning alternative on unmarked inputs is
+RMS and both errors. The Hanning alternative on inputs with unknown history is
 conditional. Channel RMS keeps the amplitude unit. Both errors use
 amplitude times km/s.
 
