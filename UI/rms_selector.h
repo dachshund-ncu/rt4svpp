@@ -19,6 +19,9 @@ class rms_selector : public customPopupWidget
 {
     Q_OBJECT
 public:
+    IntegralModel model() const { return static_cast<IntegralModel>(modelBox->currentIndex()); }
+    void setModel(IntegralModel m) { modelBox->setCurrentIndex(static_cast<int>(m)); }
+    QComboBox* modelBox = new QComboBox(this);
     explicit rms_selector(QWidget* parent = nullptr);
     // layout
     QGridLayout * grid = new QGridLayout(this);

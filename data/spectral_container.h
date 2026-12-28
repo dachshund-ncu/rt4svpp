@@ -47,8 +47,8 @@ public:
     spectral_container(spectral_container&&) = default;
     spectral_container& operator=(spectral_container&&) = default;
     struct DataRevision {
-        std::uint64_t dataset=0,flux=0,rms=0;
-        bool operator==(const DataRevision& b) const {return dataset==b.dataset&&flux==b.flux&&rms==b.rms;}
+        std::uint64_t dataset=0,flux=0,rms=0,model=0;
+        bool operator==(const DataRevision& b) const {return dataset==b.dataset&&flux==b.flux&&rms==b.rms&&model==b.model;}
         bool operator!=(const DataRevision& b) const {return !(*this==b);}
     };
     struct IntegrationSelection {
@@ -82,6 +82,7 @@ public:
         DataRevision revision;
         IntegrationSelection selection;
         std::shared_ptr<const PolarizationSeries> flux,errors;
+        std::shared_ptr<const PolarizationSeries> independent, hanning;
     };
     struct IntegrationMetrics {
         std::uint64_t started=0,completed=0,cancelled=0,hits=0,fluxComputations=0,noiseComputations=0,fluxEpochs=0,noiseEpochs=0;
@@ -126,6 +127,8 @@ public:
     }
     const RmsWindows& rmsWindows() const { return rmsWindows_; }
     const std::optional<RmsWindows>& customRmsWindows() const { return customRmsWindows_; }
+    void setIntegralModel(IntegralModel);
+    IntegralModel integralModel() const { return integralModel_; }
     NoiseEstimator noiseEstimator() const { return noiseEstimator_; }
     bool canReload() const { return !inputSelection_.empty(); }
 
@@ -288,8 +291,7 @@ private:
 
     void writeDynamicSpectrum(int firstEpoch, int lastEpoch, IntegrationSelection selection,
                               bool includeIsoTime, const std::string& path, const ProgressCallback& progress) const;
-    void saveIntegrationToFile(IntegrationSelection selection, const PolarizationSeries& results,
-                               const PolarizationSeries& errors, bool includeIsoTime, const std::string& path,
+    void saveIntegrationToFile(const IntegrationResult& result, bool includeIsoTime, const std::string& path,
                                bool diagnostics, const ProgressCallback& progress) const;
     void saveAverOverTime(int first, int last, const PolarizationSeries& results,
                           const std::array<double, polarizationCount>& errors, const std::string& path) const;
@@ -329,6 +331,7 @@ private:
     observation_io::SelectionKind selectionKind_ = observation_io::SelectionKind::Automatic;
     std::string flaggedFilename_ = "flagged_obs.dat";
     std::filesystem::path activeFlagFile_;
+    IntegralModel integralModel_ = IntegralModel::Auto;
     NoiseEstimator noiseEstimator_ = NoiseEstimator::Clipped;
     bool noiseComputed_ = false;
     RmsWindows rmsWindows_{100, 400, 1648, 1948};

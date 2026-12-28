@@ -1736,6 +1736,12 @@ private slots:
         QCOMPARE(lc->curveCount(),std::size_t(2));
         QCOMPARE(data.integrationMetrics().started,started);
         QCOMPARE(lc->plot->graph(0)->data()->at(1)->value,(*full->flux)[Lhc][1]);
+        data.setIntegralModel(IntegralModel::Hanning);
+        lc->changeIntegralModel(IntegralModel::Hanning);
+        QCOMPARE(data.integrationResult(full->selection)->flux.get(),full->flux.get());
+        QCOMPARE(lc->plot->graph(0)->data()->at(1)->value,(*full->flux)[Lhc][1]);
+        data.setIntegralModel(IntegralModel::Auto);
+        lc->changeIntegralModel(IntegralModel::Auto);
         rms->integrationMode->setCurrentIndex(1);
         rms->integrationLower->setText("-4");
         rms->integrationUpper->setText("4");
@@ -3215,12 +3221,15 @@ private slots:
         QVERIFY(std::isnan(data.observation(0).rms[StokesI]));
         QCOMPARE(data.observation(0).flux[StokesI][101], sample);
 
+        session.options.integralModel = IntegralModel::Hanning;
         session_history::record(session);
         QSettings settings("NCU", "RT4SV++");
         auto root = QJsonDocument::fromJson(settings.value("Sessions/history").toByteArray()).object();
         auto entries = root.value("entries").toArray();
         QVERIFY(!entries.isEmpty());
         auto entry = entries[0].toObject();
+        QCOMPARE(session_history::read().front().options.integralModel, IntegralModel::Hanning);
+        entry.remove("integralModel");
         entry.remove("noiseEstimator");
         entries[0] = entry;
         root.insert("entries", entries);
@@ -3231,6 +3240,7 @@ private slots:
         spectral_container restoredData;
         auto historical = restored.front();
         historical.load(restoredData);
+        QCOMPARE(restoredData.integralModel(), IntegralModel::Independent);
         QCOMPARE(restoredData.observation(0).rms[StokesI],
                  spectral_analysis::rms(restoredData.observation(0).flux[StokesI], restoredData.rmsWindows(),
                                         NoiseEstimator::LegacyRms));

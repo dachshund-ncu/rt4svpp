@@ -629,6 +629,15 @@ void readFitsMetadata(fitsfile* file, Observation& observation, int hdu)
         const auto last = key.find_last_not_of(' ');
         if (last == std::string_view::npos) continue;
         key.remove_suffix(key.size() - last - 1);
+        if (hdu == 1 && key == "RT4SMTH") {
+            if (observation.smoothing != Smoothing::Unknown) observation.smoothing = Smoothing::Conflict;
+            else {
+                const auto declaration = readFitsValue(file, "RT4SMTH", MetadataType::Text);
+                const auto* text = std::get_if<std::string>(&declaration);
+                observation.smoothing = text && *text == "HANN1FULL" ?
+                    Smoothing::SingleFullRate : Smoothing::Unsupported;
+            }
+        }
         const auto* field = observationMetadataField(key, hdu);
         if (!field || key == "ELEVATION" ||
             (hdu == 1 && (field->hdu != hdu || axisOrTimeKeyword(key)))) continue;
@@ -1029,6 +1038,7 @@ Observation read(const std::filesystem::path& path, ExactStorage mode)
     try {
         Observation observation;
         observation.stokesStorage = mode;
+        observation.zeroedEdges = maskedEdgeChannels;
         observation.absolutePath = path.u8string();
         observation.filename = path.filename().u8string();
         observation.fileTime = fs::last_write_time(path);

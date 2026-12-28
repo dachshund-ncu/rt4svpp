@@ -13,6 +13,7 @@ std::vector<Snapshot> collect(const spectral_container& data, const spectral_con
     if (pol >= polarizationCount || kinds.empty() || result.selection.mode == Selection::Mode::LegacyChannels)
         throw std::invalid_argument("Choose a polarization, observable and physical integration selection.");
     auto profile = std::make_shared<Profile>();
+    profile->model = data.integralModel();
     profile->selection = result.selection;
     profile->estimator = data.noiseEstimator();
     profile->windows = data.rmsWindows();
@@ -40,6 +41,9 @@ std::vector<Snapshot> collect(const spectral_container& data, const spectral_con
             result.selection.coverage(obs,first),obs.unitDiagnostic(pol),obs.displayUnit(Lhc),obs.displayUnit(Rhc),
             integral,(*result.errors)[pol][i],{}});
         auto& e = profile->epochs.back();
+        e.smoothing = obs.smoothing;
+        e.independent = (*result.independent)[pol][i];
+        e.hanning = (*result.hanning)[pol][i];
         e.noise = obs.rms[pol];
         e.windows = profile->windows;
         if (profile->estimator == NoiseEstimator::Clipped) {
@@ -87,6 +91,7 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
                    "native_channel_count","sampled_min_km_s","sampled_max_km_s","coverage","first_epoch","last_epoch",
                    "curve_id","dataset_revision","flux_revision","rms_revision","LHC_unit","RHC_unit",
                    "noise_estimator","noise_first_start","noise_first_end","noise_second_start","noise_second_end","rms","peak_flux","profile_status","profile_method"});
+    if (hasUncertainty()) table.columns({"requested_model","effective_model","smoothing","model_reason","independent_error","hanning_error"});
     if (units.mixed() && table.isCsv()) table.text("amplitude_unit_status");
     table.endRow();
     auto text = [&](const std::string& s) {
@@ -110,7 +115,9 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
         text(unit(e.amplitudeUnit));
         number(m.uncertainty);
         table.text(std::isfinite(m.uncertainty) ? "yes" : "no");
-        table.text(hasUncertainty() ? "independent_trapezoid_weights" : "unavailable");
+        const auto choice = chooseIntegral(profile->model, e.smoothing);
+        table.text(!hasUncertainty() ? "unavailable" : choice.effective == IntegralModel::Independent ?
+                   "independent_trapezoid_weights" : integralId(choice.effective));
         text(observable().method);
         table.text(full ? "full_native" : "velocity_interval");
         number(full ? e.native.minimum : selection.lower);
@@ -131,6 +138,14 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
         number(e.diagnostics.peakFlux);
         table.text(e.diagnostics.status);
         table.text(hasUncertainty() ? "not_applicable" : spectral_analysis::profileMethod(polarization == StokesV));
+        if (hasUncertainty()) {
+            table.text(integralId(profile->model));
+            table.text(integralId(choice.effective));
+            table.text(smoothingId(e.smoothing));
+            table.text(choice.reason);
+            number(e.independent);
+            number(e.hanning);
+        }
         if (units.mixed() && table.isCsv()) table.text(units.warning());
         table.endRow();
     }

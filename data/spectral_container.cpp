@@ -402,6 +402,7 @@ spectral_container spectral_container::emptyWithCurrentSettings(bool keepRmsWind
     spectral_container result;
     if (keepRmsWindows)
         result.customRmsWindows_ = customRmsWindows_;
+    result.integralModel_ = integralModel_;
     result.noiseEstimator_ = noiseEstimator_;
     result.calibration_ = calibration_;
     result.loadConfiguration_ = loadConfiguration_;

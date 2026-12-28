@@ -30,10 +30,13 @@ struct ProfileEpoch {
     std::string leftUnit, rightUnit;
     double integral, uncertainty;
     spectral_analysis::FeatureDiagnostics diagnostics;
+    double independent = NAN, hanning = NAN;
+    Smoothing smoothing = Smoothing::Unknown;
     double noise = NAN;
     spectral_container::RmsWindows windows{};
 };
 struct Profile {
+    IntegralModel model = IntegralModel::Auto;
     Selection selection;
     std::vector<ProfileEpoch> epochs;
     NoiseEstimator estimator;

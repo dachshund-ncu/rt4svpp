@@ -479,20 +479,34 @@ FeatureDiagnostics measuredFeature(const std::vector<double>& axis, const Sample
     return f;
 }
 
-double integrationNoise(const std::vector<double>& axis, double rms, int first, int last)
+IntegralFactors integralFactors(const std::vector<double>& axis, int first, int last,
+                                int edges, const std::vector<bool>& deterministic)
 {
     validateChannels(first, last, axis.size());
-    if (first == last) return NAN;
-    double previousHalfWidth = 0.;
-    double sumSquaredWeights = 0.;
-    for (int channel = first; channel < last; ++channel) {
-        const double halfWidth = std::abs(axis[channel] - axis[channel - 1]) / 2.;
-        const double weight = previousHalfWidth + halfWidth;
-        sumSquaredWeights += weight * weight;
-        previousHalfWidth = halfWidth;
+    if (edges < 0 || (!deterministic.empty() && deterministic.size() != axis.size()))
+        throw std::invalid_argument("Invalid native noise mask.");
+    if (first == last) return {NAN, NAN};
+    double previousHalf = 0., previous = 0., previous2 = 0.;
+    double historical = 0., g0 = 0., g1 = 0., g2 = 0.;
+    for (int i = first-1; i < last; ++i) {
+        const double half = i+1 == last ? 0. : std::abs(axis[i+1]-axis[i])/2.;
+        double w = previousHalf + half;
+        previousHalf = half;
+        historical += w*w;
+        if (i < edges || i >= int(axis.size())-edges || (!deterministic.empty() && deterministic[i]))
+            w = 0.;
+        g0 += w*w;
+        g1 += previous*w;
+        g2 += previous2*w;
+        previous2 = previous;
+        previous = w;
     }
-    sumSquaredWeights += previousHalfWidth * previousHalfWidth;
-    return rms * std::sqrt(sumSquaredWeights);
+    return {std::sqrt(historical), std::sqrt(g0 + (4*g1+g2)/3)};
+}
+
+double integrationNoise(const std::vector<double>& axis, double rms, int first, int last)
+{
+    return integralFactors(axis, first, last).independent * rms;
 }
 
 void deriveStokes(Observation& observation)

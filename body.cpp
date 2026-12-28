@@ -1089,20 +1089,28 @@ void body::connectButtonsOnRmsSelection()
 
 void body::setNewRMSChannels()
 {
+    const bool noiseChanged = selectorOfRMS->estimator() != dataTable.noiseEstimator() ||
+                              selectorOfRMS->getValuesFromBoxes() != dataTable.rmsWindows();
     if (!runDataAction(this, "Noise estimation error", [this] {
             const auto windows = selectorOfRMS->getValuesFromBoxes();
             dataTable.setNoiseConfiguration(windows, selectorOfRMS->estimator(), windows != dataTable.rmsWindows());
         }))
         return;
+    if (selectorOfRMS->model() != dataTable.integralModel()) {
+        dataTable.setIntegralModel(selectorOfRMS->model());
+        lightCurveWidget->changeIntegralModel(dataTable.integralModel());
+    }
     selectorOfRMS->setVisible(false);
     if (currentSession) {
+        currentSession->options.integralModel = dataTable.integralModel();
         currentSession->options.noiseEstimator = dataTable.noiseEstimator();
         currentSession->noiseWindows = dataTable.customRmsWindows();
         session_history::update(*currentSession);
     }
-    // ----------
-    dynspecWidget->displayMetadataChanged();
-    dynspecWidget->updateHeatMap();
+    if (noiseChanged) {
+        dynspecWidget->displayMetadataChanged();
+        dynspecWidget->updateHeatMap();
+    }
     if (displayedView == rms_sec_w)
     {
         rms_sec_w->fillWithData();
@@ -1119,6 +1127,7 @@ void body::showRmsSelector()
     }
     selectorOfRMS->setValuesOfBoxes(dataTable.rmsWindows());
     selectorOfRMS->setEstimator(dataTable.noiseEstimator());
+    selectorOfRMS->setModel(dataTable.integralModel());
     selectorOfRMS->show();
 }
 
