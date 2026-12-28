@@ -233,6 +233,38 @@ Native clipping runs in the bounded FITS decoder pool before publication.
 The four stored results per observation are reused across views. Custom
 windows and historical policies retain validation against the collection.
 
+### Integrated errors (RT4-068, unreleased)
+
+Choose **Noise estimation → Integral errors**. New sessions use **Auto**.
+A single spectral HDU 1 card `RT4SMTH=HANN1FULL` confirms one Hanning pass
+without decimation. Auto also applies the PI-confirmed historical RT4
+convention to native AVR and the original RT4 2048-row Pol 1/Pol 2 tables
+(including AVR conversions, MYLOVE if specified, full-band axis).
+Exports identify this source as `rt4_native_pi_hanning_v1` with reason
+`pi_confirmed_rt4_history`. No header edits or dataset settings are needed.
+Conflicting declarations and incompatible smoothing, decimation or resampling
+in either header block Hanning. Unknown history falls back to independent
+errors in Auto. **Hanning ×1** assumes a single pass on such inputs.
+**Independent** reproduces the old
+calculation. Sessions saved before this setting existed load as Independent.
+
+The integration dashboard and collected integrals reuse their stored errors
+on a model change. Hover the dashboard with the crosshair on or inspect
+the curve tooltip. Affected periodogram tabs close to avoid showing stale
+weights. Reopen from the updated curve to refit and fold. Exports retain
+their leading columns and append the model, per-epoch decision, channel
+RMS and both errors. The Hanning alternative on inputs with unknown history is
+conditional. Channel RMS keeps the amplitude unit. Both errors use
+amplitude times km/s.
+
+Single-pass covariance uses the measured channel variance and native
+correlations 2/3 and 1/6 at lags one and two. The analytical model gives
+zero noise weight to deterministic edges. The historical model keeps them.
+Both include their samples in the flux. These statistical errors condition on
+the fitted baseline and exclude calibration and profile errors.
+
+### Spectral feature diagnostics
+
 For an isolated feature, enabling the checkbox appends the emission threshold in RMS units and four values and a status each for
 I, V, LHC and RHC, after any unit and velocity metadata. Existing integrated
 fluxes and uncertainties are unchanged. Each polarization uses its own samples.

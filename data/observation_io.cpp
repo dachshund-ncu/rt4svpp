@@ -408,6 +408,7 @@ void readAvr(Observation& observation)
         throw std::runtime_error("Unsupported AVR channel count");
 
     observation.format = ObservationFormat::Avr;
+    observation.smoothing = Smoothing::NativeRT4;
     observation.systemicVelocityKmPerSecond = tuningValue(3, "tracking velocity");
     observation.restFrequencyMHz = tuningValue(4, "rest frequency");
     observation.bandwidthMHz = tuningValue(1, "bandwidth");
@@ -597,10 +598,90 @@ bool axisOrTimeKeyword(std::string_view key)
            key == "DOPP_VTO" || key == "DATE-OBS";
 }
 
+// Keep the two-HDU decision in sync with SALSA integration_noise.fits_taper.
+// Only RT4SMTH positively declares smoothing. HISTORY can veto a default.
+struct SmoothingEvidence {
+    bool telescopeSeen = false, conflict = false, incompatible = false;
+    bool native = true, left = false, right = false, declared = false;
+    std::string telescope;
+
+    void inspect(std::string_view key, std::string_view card, int hdu)
+    {
+        const auto among = [&](std::initializer_list<std::string_view> names) {
+            return std::find(names.begin(), names.end(), key) != names.end();
+        };
+        const bool factor = among({"DECIM", "DECIMAT", "DECIMATE", "DECIMATED", "DECIMATION",
+                                   "RT4DECIM", "REBIN", "REBINNED", "BINNING", "CHANBIN"});
+        const bool transform = factor || among({"RESAMP", "RESAMPLE", "RESAMPLED", "RT4RSMP",
+                                                "REGRID", "REGRIDDED"});
+        if (!transform && !among({"TELESCOP", "INSTRUME", "RT4AXIS", "TTYPE1", "TTYPE2", "RT4SMTH",
+                                  "SMOOTH", "SMOOTHED", "SMOOTHING", "HANNING", "HANN", "NSMOOTH",
+                                  "HISTORY"})) return;
+        std::string value;
+        if (key == "HISTORY") value = card.substr(8);
+        else {
+            int status = 0;
+            char record[FLEN_CARD]{}, raw[FLEN_VALUE]{}, comment[FLEN_COMMENT]{};
+            std::copy(card.begin(), card.end(), record);
+            fits_parse_value(record, raw, comment, &status);
+            if (status) fits_clear_errmsg();
+            else value = trimmed(raw);
+            if (value.size() >= 2 && value.front() == '\'' && value.back() == '\'')
+                value = trimmed(value.substr(1, value.size()-2));
+        }
+        if (key == "RT4SMTH") {
+            conflict |= declared;
+            declared = true;
+            incompatible |= hdu != 1 || value != "HANN1FULL";
+        } else if (key == "TTYPE1" || key == "TTYPE2") {
+            if (hdu == 1) {
+                if (key == "TTYPE1") left = value == "Pol 1";
+                else right = value == "Pol 2";
+            }
+        } else if (key == "RT4AXIS") native &= value == "rt4-full-band-v2";
+        else {
+            std::transform(value.begin(), value.end(), value.begin(),
+                           [](unsigned char ch) { return std::toupper(ch); });
+            if (key == "TELESCOP") {
+                conflict |= telescopeSeen && telescope != value;
+                telescopeSeen = true;
+                telescope = value;
+            } else if (key == "INSTRUME") native &= value == "MYLOVE";
+            else if (key == "HISTORY") {
+                for (std::string_view text : {"NO RECALIBRATION OR RESAMPLING", "NO SPECTRAL ALIGNMENT OR RESAMPLING",
+                                              "NO RESAMPLING", "NO DECIMATION", "NO REGRIDDING"}) {
+                    auto pos = value.find(text);
+                    if (pos != std::string::npos) value.erase(pos, text.size());
+                }
+                for (const char* word : {"RESAMPL", "DECIMAT", "REGRID", "REBIN", "UNSMOOTH", "NO SMOOTH",
+                                         "NO HANN", "GAUSSIAN SMOOTH", "BOXCAR", "TWICE", "SECOND PASS",
+                                         "DOUBLE HANN", "TWO PASS", "TWO-PASS"})
+                    incompatible |= value.find(word) != std::string::npos;
+            } else if (transform) {
+                incompatible |= value != "F" && value != "FALSE" && value != "NO" && value != "NONE" &&
+                    value != "0" && value != "0.0" && !(factor && (value == "1" || value == "1.0"));
+            } else if (key == "NSMOOTH") incompatible |= value != "1" && value != "1.0";
+            else if (!among({"HANNING", "HANN"}) ||
+                     (value != "T" && value != "TRUE" && value != "YES" && value != "1"))
+                incompatible |= value != "HANN1FULL" && value != "HANN" && value != "HANNING" &&
+                                value != "HANNING SINGLE PASS";
+        }
+    }
+
+    Smoothing resolve(int count) const
+    {
+        if (conflict) return Smoothing::Conflict;
+        if (incompatible) return Smoothing::Unsupported;
+        if (declared) return Smoothing::SingleFullRate;
+        if (native && telescope == "RT4" && left && right && count == 2048) return Smoothing::NativeRT4;
+        return Smoothing::Unknown;
+    }
+};
+
 // Scan only the two known HDUs, with a temporary header local to this handle.
 // Check card names before parsing values so absent optional fields require no
 // CFITSIO lookup, and unrelated cards never become observation storage.
-void readFitsMetadata(fitsfile* file, Observation& observation, int hdu)
+void readFitsMetadata(fitsfile* file, Observation& observation, int hdu, SmoothingEvidence& evidence)
 {
     int status = 0, count = 0;
     char* header = nullptr;
@@ -618,6 +699,7 @@ void readFitsMetadata(fitsfile* file, Observation& observation, int hdu)
     selected.reserve(std::min(fields.size(), static_cast<std::size_t>(count)));
     for (int i = 0; i < count; ++i) {
         const std::string_view card(header + 80 * i, 80);
+        if (card.substr(0, 8) == "HISTORY ") evidence.inspect("HISTORY", card, hdu);
         if (card[8] != '=' && card.substr(0, 9) != "HIERARCH ") continue;
         auto key = card.substr(0, 8);
         if (key == "HIERARCH") {
@@ -629,6 +711,7 @@ void readFitsMetadata(fitsfile* file, Observation& observation, int hdu)
         const auto last = key.find_last_not_of(' ');
         if (last == std::string_view::npos) continue;
         key.remove_suffix(key.size() - last - 1);
+        evidence.inspect(key, card, hdu);
         const auto* field = observationMetadataField(key, hdu);
         if (!field || key == "ELEVATION" ||
             (hdu == 1 && (field->hdu != hdu || axisOrTimeKeyword(key)))) continue;
@@ -697,7 +780,8 @@ void readFits(Observation& observation)
     const double tracking = observation.systemicVelocityKmPerSecond + observation.dopplerTotalKmPerSecond;
     if (!std::isfinite(tracking) || std::abs(tracking) >= 299792.458)
         requiredFitsError("VSYS / DOPP_VTO", "combined tracking speed must be below the speed of light");
-    readFitsMetadata(handle, observation, 1);
+    SmoothingEvidence evidence;
+    readFitsMetadata(handle, observation, 1, evidence);
     setAxes(observation, tracking, count, handle);
     if (const auto* source = observation.metadataValue("OBJECT")) setSource(observation, *source);
     const double first = numberOrNaN(observation.metadataValue("TSYS1"));
@@ -778,7 +862,8 @@ void readFits(Observation& observation)
 
     fits_movabs_hdu(handle, 1, nullptr, &status);
     checkFits(status);
-    readFitsMetadata(handle, observation, 0);
+    readFitsMetadata(handle, observation, 0, evidence);
+    observation.smoothing = evidence.resolve(count);
     fits_close_file(opened.release(), &status);
     checkFits(status);
 }
@@ -1029,6 +1114,7 @@ Observation read(const std::filesystem::path& path, ExactStorage mode)
     try {
         Observation observation;
         observation.stokesStorage = mode;
+        observation.zeroedEdges = maskedEdgeChannels;
         observation.absolutePath = path.u8string();
         observation.filename = path.filename().u8string();
         observation.fileTime = fs::last_write_time(path);

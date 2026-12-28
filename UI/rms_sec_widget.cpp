@@ -270,6 +270,10 @@ void Rms_sec_widget::setUpPlottables()
         // -- adding graphs --
         RmsVsTime->addGraph();
         intVsTime->addGraph();
+        integralErrors_[i] = new rt4plot::ErrorSeries(intVsTime);
+        integralErrors_[i]->setDataPlottable(intVsTime->graph(i));
+        integralErrors_[i]->setPen(QPen(pensForGraphs[i].color()));
+        integralErrors_[i]->setVisible(i == 0);
         spectrumOnPopupWindow->addGraph();
         // -- setting properties --
         RmsVsTime->graph(i)->setLineStyle(rt4plot::Series::Disconnected);
@@ -517,6 +521,7 @@ void Rms_sec_widget::showIVLR()
     {
         RmsVsTime->graph(i)->setVisible(vis[i]);
         intVsTime->graph(i)->setVisible(vis[i]);
+        integralErrors_[i]->setVisible(vis[i]);
         spectrumOnPopupWindow->graph(i)->setVisible(vis[i]);
     }
 replotGraphs();
@@ -695,9 +700,27 @@ void Rms_sec_widget::publishIntegration(std::shared_ptr<const IntegrationResult>
     const auto selection=result->selection;
     const auto description=selection.mode==Selection::Mode::FullNative?tr("Full native velocity range"):
         tr("%1 to %2 km/s (native centers)").arg(selection.lower,0,'g',12).arg(selection.upper,0,'g',12);
-    activeIntegration->setText(description);activeIntegration->setToolTip(description);
+    int corrected = 0, fallback = 0, assumed = 0;
+    for (const auto& obs : dataTable->observations()) {
+        const auto choice = chooseIntegral(dataTable->integralModel(),obs.smoothing);
+        corrected += choice.effective == IntegralModel::Hanning;
+        assumed += std::string_view(choice.reason) == "explicit_assumption";
+        fallback += choice.effective == IntegralModel::Independent && dataTable->integralModel()!=IntegralModel::Independent;
+    }
+    activeIntegration->setText(description + (fallback ? tr(" · Independent fallback %1").arg(fallback) :
+        assumed ? tr(" · Assumed Hanning") : corrected ? tr(" · Hanning") : tr(" · Independent")));
+    activeIntegration->setToolTip(tr("%1 · Hanning %2 (%3 assumed) · Independent %4. Fallback means absent or incompatible history.")
+        .arg(description).arg(corrected).arg(assumed).arg(dataTable->size()-corrected));
     const bool fluxChanged=!displayedIntegration_||displayedIntegration_->flux!=result->flux;
     displayedIntegration_=std::move(result);
+    for (int pol=0; pol<4; ++pol) {
+        const auto errors = displayedIntegration_->errors;
+        integralErrors_[pol]->setStableSource(dataTable->size(),[errors,pol](std::size_t i) {
+            const double e = (*errors)[pol][i];
+            return rt4plot::ErrorPoint{e,e};
+        });
+    }
+    if (!fluxChanged) intVsTime->replot();
     if(fluxChanged){
         intVsTime->yAxis->setLabel(integralLabel_);
         const auto warning = dataTable->unitDiagnostic().warning();
@@ -1019,6 +1042,21 @@ void Rms_sec_widget::crossHairTintVsTime(QMouseEvent* event)
     tintCshLabel->setPositionAlignment(Qt::AlignTop|Qt::AlignLeft);
 std::string tekst;
     tekst = "X: " + std::to_string(x) + "\n" + "Y: " + std::to_string(y) + "\n\n";
+    if (displayedIntegration_ && displayedIntegration_->revision == dataTable->dataRevision() && dataTable->size()) {
+        const auto& obs = dataTable->observations();
+        auto nearest = std::lower_bound(obs.begin(),obs.end(),x,[](const auto& row, double key){
+            return row.mjd < key;
+        });
+        if (nearest == obs.end() || (nearest != obs.begin() && x-(nearest-1)->mjd <= nearest->mjd-x))
+            --nearest;
+        const auto i = std::size_t(nearest-obs.begin());
+        tekst += chooseIntegral(dataTable->integralModel(),nearest->smoothing).reason;
+        for (int p=0; p<4; ++p) if (intVsTime->graph(p)->visible()) {
+            const auto v = (*displayedIntegration_->flux)[p][i], e = (*displayedIntegration_->errors)[p][i];
+            tekst += "\n" + std::to_string(v) + " ± " + std::to_string(e);
+            if (e>0 && std::isfinite(v)) tekst += " S/N " + std::to_string(v/e);
+        }
+    }
     tintCshLabel->setText(tekst.c_str());
     // -- reploty --
     if (wasVisible_RmsVsTime)

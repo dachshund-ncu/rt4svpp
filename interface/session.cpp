@@ -165,6 +165,7 @@ QJsonObject encode(const Session& session)
         {"delimiter", QString::fromStdString(session.options.delimiter)},
         {"includeIsoTime", session.options.includeIsoTime},
         {"includeVelocityInfo", session.options.includeVelocityInfo},
+        {"integralModel", QString::fromLatin1(integralId(session.options.integralModel))},
         {"noiseEstimator", QString::fromLatin1(noiseEstimatorId(session.options.noiseEstimator).data())},
         {"lastOpened", session.lastOpened.toString(Qt::ISODateWithMs)}, {"observationCount", session.observationCount}
     };
@@ -213,6 +214,9 @@ Session decode(const QJsonObject& object)
     readBool("includeIsoTime", session.options.includeIsoTime);
     readBool("includeVelocityInfo", session.options.includeVelocityInfo);
     std::string estimator(noiseEstimatorId(NoiseEstimator::LegacyRms));
+    std::string integral(integralId(IntegralModel::Independent));
+    readString("integralModel", integral);
+    session.options.integralModel = parseIntegralModel(integral);
     readString("noiseEstimator", estimator);
     session.options.noiseEstimator = parseNoiseEstimator(estimator);
     if (object.contains("noiseWindows")) {
@@ -272,6 +276,7 @@ bool sameDefinition(const Session& left, const Session& right)
            left.options.csvSeparator() == right.options.csvSeparator() &&
            left.options.includeIsoTime == right.options.includeIsoTime &&
            left.options.includeVelocityInfo == right.options.includeVelocityInfo &&
+           left.options.integralModel == right.options.integralModel &&
            left.options.noiseEstimator == right.options.noiseEstimator && left.noiseWindows == right.noiseWindows &&
            effectiveInputs(left) == effectiveInputs(right);
 }
@@ -349,6 +354,7 @@ void Session::load(spectral_container& data, const spectral_container::ProgressC
     data.load(paths, cwd, options.flaggedFile,
               type == InputType::List ? SelectionKind::List : SelectionKind::Files, progress, cancelled,
               options.noiseEstimator, noiseWindows, storageNotice);
+    data.setIntegralModel(options.integralModel);
     noiseWindows = data.customRmsWindows();
     QStringList resolved;
     for (const auto& path : data.resolvedInputs())

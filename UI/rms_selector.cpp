@@ -39,8 +39,13 @@ void rms_selector::setUpWidgets()
     estimatorBox->addItem(tr("Legacy RMS about zero"), static_cast<int>(NoiseEstimator::LegacyRms));
     grid->addWidget(new QLabel(tr("Estimator"), this), 2, 0);
     grid->addWidget(estimatorBox, 2, 1, 1, 3);
-    grid->addWidget(cancel, 3, 0, 1, 2);
-    grid->addWidget(perform, 3, 2, 1, 2);
+    modelBox->addItems({tr("Auto"), tr("Independent"), tr("Hanning ×1")});
+    modelBox->setAccessibleName(tr("Integrated uncertainty"));
+    modelBox->setToolTip(tr("Auto uses confirmed full-rate Hanning, including native historical RT4 and AVR. Hanning assumes one pass for missing history. Conflicts always use independent weights."));
+    grid->addWidget(new QLabel(tr("Integral errors"), this), 3, 0);
+    grid->addWidget(modelBox, 3, 1, 1, 3);
+    grid->addWidget(cancel, 4, 0, 1, 2);
+    grid->addWidget(perform, 4, 2, 1, 2);
 
     rmsRange1Start->setMaximum(9999999);
     rmsRange1Start->setMinimum(1);

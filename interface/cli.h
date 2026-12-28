@@ -15,6 +15,7 @@ struct CliOptions {
 
     std::vector<std::string> inputFiles;
     std::string flaggedFile = "flagged_obs.dat";
+    IntegralModel integralModel = IntegralModel::Auto;
     NoiseEstimator noiseEstimator = NoiseEstimator::Clipped;
     std::optional<StoragePreference> storageMode;
 

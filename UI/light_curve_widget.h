@@ -27,6 +27,7 @@ public:
     QTabWidget* tabs;
     QListWidget* curveList;
     void addCurve(spectral_container::VelocityAverage result, Polarization polarization);
+    void changeIntegralModel(IntegralModel model);
     void addSnapshot(light_curve::Snapshot result);
     void reset();
     void darthMode(bool enabled);

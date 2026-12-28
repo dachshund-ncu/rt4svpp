@@ -132,8 +132,10 @@ void verify(spectral_container& data, Selection selection, bool iso, char delimi
     const auto names = delimiter ? next(integrals,delimiter) : Fields{};
     if (delimiter) {
         const auto old = next(plain,delimiter);
-        require(names.size() == old.size()+21 && std::equal(old.begin(),old.end(),names.begin()) &&
-                names[old.size()].find("I_peak_flux") == 0 && names.back() == "emission_threshold_sigma",
+        require(names.size() == old.size()+21 && std::equal(old.begin(),old.end()-21,names.begin()) &&
+                std::equal(old.end()-21,old.end(),names.end()-21) &&
+                names[old.size()-21].find("I_peak_flux") == 0 &&
+                names[old.size()-1] == "emission_threshold_sigma" && names[old.size()]=="requested_model",
                 "Appended CSV schema");
     }
     const std::size_t units = data.mixedUnits() ? (delimiter ? 5 : 4) : 0;
@@ -182,7 +184,9 @@ void verify(spectral_container& data, Selection selection, bool iso, char delimi
         const auto fields = next(integrals,delimiter);
         const auto original = next(plain,delimiter);
         const int offset = 10 + iso + units;
-        require(fields.size() == original.size()+21 && std::stod(fields.back()) == 5. && std::equal(original.begin(),original.end(),fields.begin())
+        require(fields.size() == original.size()+21 && std::stod(fields[original.size()-1]) == 5. &&
+                std::equal(original.begin(),original.end()-21,fields.begin()) &&
+                std::equal(original.end()-21,original.end(),fields.end()-21)
                 && (!delimiter || names.size() == fields.size()), "Integration prefix or column count");
         const auto bounds = std::minmax_element(axis.begin(),axis.end());
         const bool clipped = !full && (selection.lower < *bounds.first || selection.upper > *bounds.second);
@@ -290,7 +294,7 @@ void synthetic()
     require(next(legacy,',').at(5)=="I (K)" && next(legacy,',').at(0)=="1", "Legacy schema");
     homogeneous.exportIntegration(*homogeneous.integrationResult(interval),false,"known.csv",true);
     std::ifstream known("known.csv");
-    require(next(known,',').at(10)=="I_peak_flux (K)" && next(known,',').size()==31, "Peak unit");
+    require(next(known,',').at(10)=="I_peak_flux (K)" && next(known,',').size()==31+21, "Peak unit");
 }
 
 void monitoring(const Fields& inputs)

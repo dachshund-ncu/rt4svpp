@@ -1,6 +1,7 @@
 #ifndef RT4SV_OBSERVATION_H
 #define RT4SV_OBSERVATION_H
 
+#include "noise.h"
 #include "spectral_storage.h"
 #include "spectral_axis.h"
 #include <array>
@@ -149,6 +150,8 @@ struct Observation
 
     std::string filename;
     std::string absolutePath;
+    Smoothing smoothing = Smoothing::Unknown;
+    int zeroedEdges = 0;
     ObservationFormat format = ObservationFormat::Fits;
     bool samplesEdited = false;
     bool fitsStokesEdited = false;

@@ -39,7 +39,7 @@ std::vector<double> readCsvRow(const std::string& path, int rowIndex)
     }
     std::istringstream fields(row);
     std::vector<double> values;
-    while (std::getline(fields, row, ','))
+    while (values.size() < 10 && std::getline(fields, row, ','))
         values.push_back(std::stod(row));
     return values;
 }
@@ -246,6 +246,23 @@ void testNativeIntegration(const std::filesystem::path& directory)
     if(row.find(",full_native,0,5,0,5,3,full_native")==std::string::npos)throw std::runtime_error("Incorrect full native export provenance");
 }
 
+void testIntegralModels(spectral_container& data)
+{
+    const auto old=data.integrationResult(1,2);
+    data.setIntegralModel(IntegralModel::Hanning);
+    const auto corrected=data.integrationResult(1,2);
+    if (old->flux != corrected->flux || corrected->revision.rms != old->revision.rms)
+        throw std::runtime_error("Changing only the uncertainty recomputed native samples or RMS");
+    expectNear((*corrected->errors)[0][0],(*old->errors)[0][0]*std::sqrt(5./3.),"Hanning override");
+    data.setIntegralModel(IntegralModel::Auto);
+    for (int n : {2,3,5,10,20,50,160}) {
+        std::vector<double> axis;
+        for (int i=0; i<n; ++i) axis.push_back(-i);
+        const auto f=spectral_analysis::integralFactors(axis,1,n);
+        expectNear(f.hanning/f.independent,std::sqrt(n==2?5./3.:n==3?35./18.:(16.*n-31)/(6*n-9)),"exact ratio");
+    }
+}
+
 void testTimeAveraging(spectral_container& data)
 {
     data.averOverTime4Pols(2, 3);
@@ -351,6 +368,7 @@ int main(int argc, char** argv)
         observations[2].rms[StokesI] = 4.;
         spectral_container timeData(observations, argv[1]);
         timeData.setExportFormat(spectral_container::ExportFormat::Csv, ',');
+        testIntegralModels(timeData);
         testTimeAveraging(timeData);
         testVelocityExportMetadata(argv[1]);
 

@@ -398,7 +398,16 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
         meta("rms_revision",source.revision.rms);
         meta("first_epoch",profile->epochs.front().observationNumber);
         meta("last_epoch",profile->epochs.back().observationNumber);
-        meta("uncertainty_method",source.hasUncertainty() ? "independent trapezoid weights" : "unavailable");
+        meta("uncertainty_method",source.hasUncertainty() ? integralId(profile->model) : "unavailable");
+        if (source.hasUncertainty()) {
+            file << "# RT4-068 epoch effective_model smoothing reason channel_rms independent_error hanning_error\n";
+            for (const auto& e : profile->epochs) {
+                const auto choice = chooseIntegral(profile->model,e.smoothing);
+                file << "# integral " << e.observationNumber << ' ' << integralId(choice.effective)
+                     << ' ' << smoothingId(e.smoothing) << ' ' << choice.reason << ' ' << e.noise
+                     << ' ' << e.independent << ' ' << e.hanning << '\n';
+            }
+        }
         table.noiseProvenance(profile->estimator,profile->windows,true);
         const bool full = profile->selection.mode == light_curve::Selection::Mode::FullNative;
         meta("integration_mode",full ? "full_native" : "velocity_interval");

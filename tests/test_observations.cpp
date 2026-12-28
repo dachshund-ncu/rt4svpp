@@ -732,6 +732,7 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
     spectral_container avrData;
     avrData.load({avr.u8string()});
     const auto& original = avrData.observation(0);
+    require(original.smoothing == Smoothing::NativeRT4 && chooseIntegral(IntegralModel::Auto, original.smoothing).effective == IntegralModel::Hanning, "Native AVR lacks PI-confirmed Hanning");
     require(original.format == ObservationFormat::Avr && original.isoTime == "2009-06-24T17:11:29" &&
             original.dateTime[5] == 29.25 && original.flux[StokesV][24] == 2. &&
             original.flux[StokesI][23] == 0. && original.flux[Rhc][2023] == 5.999,

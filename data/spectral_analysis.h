@@ -46,6 +46,9 @@ FeatureDiagnostics featureDiagnostics(const std::vector<double>& axis, const Sam
                                       int first, int last, double integral);
 FeatureDiagnostics measuredFeature(const std::vector<double>& axis, const SampleRow& flux,
                                    int first, int last, double integral, double noise, bool signedStokes);
+struct IntegralFactors { double independent, hanning; };
+IntegralFactors integralFactors(const std::vector<double>& axis, int first, int last,
+                                int zeroedEdges = 0, const std::vector<bool>& deterministic = {});
 double integrationNoise(const std::vector<double>& axis, double rms, int first, int last);
 void deriveStokes(Observation& observation);
 bool compatibleVelocityGrids(const Observation& first, const Observation& second);

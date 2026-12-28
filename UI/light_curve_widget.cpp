@@ -268,6 +268,54 @@ void light_curve_widget::displayGroup(const QString& name)
     style();
 }
 
+static QString integralDescription(const light_curve::Profile& profile)
+{
+    QMap<QString,int> reasons;
+    for (const auto& e : profile.epochs)
+        ++reasons[QString::fromLatin1(chooseIntegral(profile.model,e.smoothing).reason)];
+    QString text = QString::fromLatin1(integralId(profile.model));
+    for (auto it=reasons.cbegin(); it!=reasons.cend(); ++it)
+        text += QString(" · %1 %2").arg(it.key()).arg(it.value());
+    return text;
+}
+
+void light_curve_widget::changeIntegralModel(IntegralModel model)
+{
+    using namespace light_curve;
+    // Invalidate only analyses of integral traces. Existing snapshots are immutable.
+    for (int i=tabs->count()-1; i>0; --i) {
+        auto* analysis = qobject_cast<TimeSeriesWidget*>(tabs->widget(i));
+        if (analysis && analysis->source()->kind == Kind::VelocityIntegral) {
+            analysis->cancelWork();
+            tabs->removeTab(i);
+            delete analysis;
+        }
+    }
+    for (std::size_t i=0; i<curves.size(); ++i) {
+        auto& curve = curves[i];
+        if (curve.result->kind != Kind::VelocityIntegral) continue;
+        auto updated = std::make_shared<Snapshot>(*curve.result);
+        auto profile = std::make_shared<Profile>(*updated->profile);
+        profile->model = model;
+        for (auto& e : profile->epochs)
+            e.uncertainty = chooseIntegral(model,e.smoothing).effective == IntegralModel::Hanning ?
+                e.hanning : e.independent;
+        updated->profile = profile;
+        updated->revision.model = dataset->dataRevision().model;
+        curve.result = updated;
+        auto order = curve.order;
+        curve.errors->setStableSource(order ? order->size() : updated->size(),[updated,order](std::size_t j){
+            const auto sample = updated->sample(order ? (*order)[j] : j);
+            const auto e = std::isfinite(sample.value) ? sample.uncertainty : NAN;
+            return rt4plot::ErrorPoint{e,e};
+        });
+        curve.bounds = {};
+        curve.bounds.add(curve.graph,curve.errors);
+        curveList->item(int(i))->setToolTip(integralDescription(*profile));
+    }
+    style();
+}
+
 void light_curve_widget::addSnapshot(light_curve::Snapshot result)
 {
     using namespace light_curve;
@@ -359,6 +407,7 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     auto tooltip=description+"\n"+QString::fromUtf8(snapshot->observable().method);
     if (!snapshot->hasUncertainty()) tooltip+=tr("\nUncertainty unavailable · unweighted analysis");
     if (units.mixed()) tooltip+="\n"+QString::fromStdString(units.warning());
+    if (snapshot->kind == Kind::VelocityIntegral) tooltip+="\n"+integralDescription(*snapshot->profile);
     item->setToolTip(tooltip);
     curveList->setCurrentRow(curveList->count()-1);
     style();

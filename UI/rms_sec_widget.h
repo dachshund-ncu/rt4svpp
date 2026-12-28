@@ -64,6 +64,7 @@ public:
     customWidget * intVsTime_w = new customWidget(this);
     QVBoxLayout * intVsTime_layout = new QVBoxLayout(intVsTime_w);
     rt4plot::Chart * intVsTime=nullptr;
+    std::array<rt4plot::ErrorSeries*,4> integralErrors_{};
     // -- crosshairs --
     rt4plot::LineAnnotation * RmsXAxisLine=nullptr;
     rt4plot::LineAnnotation * RmsYAxisLine=nullptr;
