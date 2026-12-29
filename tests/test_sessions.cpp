@@ -1,3 +1,4 @@
+#include "profile_probe.h"
 #include "body.h"
 #include "UI/spectrum_3d_widget.h"
 #include "UI/sidelobe_analysis_widget.h"
@@ -1517,6 +1518,266 @@ private:
     }
 
 private slots:
+    void profileZeroInnovations()
+    {
+        using namespace spectral_analysis;
+        using namespace profile_error;
+        const std::atomic<bool> cancel{false};
+        for (auto y : std::vector<std::vector<double>>{{0,5,0},{0,4.99,0},{0,8,7,9,7,6,0},
+                 {0,20,0,20,0},{0,6,8},{0,NAN,9,0},{0,-1,2,-3,0},{0,0,0}}) {
+            for (double step : {.02,-.04}) {
+                auto values = y;
+                values.insert(values.begin(),100);
+                values.push_back(101);
+                std::vector<double> v;
+                for (std::size_t i=0; i<values.size(); ++i) v.push_back(-4+i*step);
+                const int last = v.size()-1;
+                SampleRow full(values);
+                auto area=integrate(v,full,2,last);
+                std::vector<bool> fixed(y.size());
+                fixed.front()=true;
+                for (bool signedV : {false,true}) {
+                    auto f=measuredFeature(v,full,2,last,area,1.,signedV);
+                    for (auto parameter : {Parameter::Centroid,Parameter::Width,Parameter::Peak}) {
+                        ProfileProbe probe(f,true);
+                        auto result=estimate({v.begin()+1,v.end()-1},y,fixed,1.,signedV,step<0,parameter,
+                            {32,69,.9545},"zero",cancel,&probe);
+                        probe.verify(result,parameter==Parameter::Width ? f.fwhm :
+                            parameter==Parameter::Peak ? f.peakVelocity : f.centroid,32);
+                    }
+                }
+            }
+        }
+    }
+
+    void profileIntervalBinding()
+    {
+        using namespace light_curve;
+        spectral_container data;
+        data.setExportFormat(spectral_container::ExportFormat::Csv,';');
+        light_curve_widget view(&data);
+        view.resize(1050,650);
+        view.show();
+        auto profile=std::make_shared<Profile>();
+        profile->selection=Selection::velocity(-8,3);
+        auto batch=std::make_shared<profile_error::Batch>();
+        batch->options={1000,69,.6827};
+        auto append=[&](double mjd,double y,double low,double high) {
+            auto& e=profile->epochs.emplace_back();
+            e.mjd=mjd;
+            e.observationNumber=profile->epochs.size()*3;
+            e.observationPath="test"+std::to_string(e.observationNumber);
+            e.diagnostics.fwhm=y;
+            auto& r=batch->rows.emplace_back();
+            r.status="truncated";
+            r.lower=low;
+            r.upper=high;
+        };
+        append(13,10,9,17);
+        append(NAN,77,66,100);
+        append(11,4,1,6);
+        append(11,7,105,107);
+        append(12,9,.2,.3);
+        append(14,NAN,0,40);
+        append(15,8,9,7);
+        append(16,6,std::nextafter(6.,7.),9);
+        append(17,8,0,NAN);
+        view.addSnapshot({Kind::Fwhm,StokesI,data.dataRevision(),nullptr,profile});
+        view.applyIntervals(0,batch);
+        view.style();
+        view.resetZoom();
+        auto& curve=view.curves.front();
+        QCOMPARE(curve.bounds.y.lower,1.);
+        QCOMPARE(curve.bounds.y.upper,17.);
+        auto* errors=curve.errors->data();
+        QCOMPARE(errors->size(),std::size_t(8));
+        const auto initial=errors->revision();
+        const auto& snapshot=*curve.result;
+        const auto& points=*curve.graph->data();
+        for (int j : {0,3,6}) {
+            auto i=curve.order->at(j);
+            const auto& r=batch->rows.at(i);
+            QCOMPARE(points.at(j)->value-errors->at(j).errorMinus,r.lower);
+            QCOMPARE(points.at(j)->value+errors->at(j).errorPlus,r.upper);
+        }
+        for (int j : {1,2,4,5,7}) {
+            QVERIFY(std::isnan(errors->at(j).errorMinus));
+            QVERIFY(std::isnan(errors->at(j).errorPlus));
+        }
+        QTRY_VERIFY(view.plot->isVisible());
+        view.plot->replot(rt4plot::Chart::Immediate);
+        auto tip=[&](double x,double y){
+            return view.measurementTip({qRound(view.plot->xAxis->coordToPixel(x)),qRound(view.plot->yAxis->coordToPixel(y))});
+        };
+        QVERIFY(tip(11,4).contains("Observation 9"));
+        QVERIFY(tip(11,4).contains("[1, 6]"));
+        QVERIFY(tip(11,7).contains("Observation 12"));
+        QVERIFY(tip(11,7).contains("[105, 107]"));
+        QVERIFY(tip(11,7).contains("outside"));
+        QTemporaryDir tmp;
+        QFile file(tmp.filePath("intervals.csv"));
+        snapshot.write(data,file.fileName().toStdString());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto header=file.readLine().trimmed().split(';');
+        for (std::size_t i=0;i<snapshot.size();++i) {
+            const auto fields=file.readLine().trimmed().split(';');
+            QCOMPARE(fields.size(),header.size());
+            auto field=[&](const char* key){return fields.at(header.indexOf(key));};
+            QCOMPARE(field("observation_number").toUInt(),(i+1)*3);
+            QCOMPARE(field("measurement_outside_interval"),i==3||i==4?"true":"false");
+            QCOMPARE(field("interval_status"),"truncated");
+            if (i==3) {
+                QCOMPARE(field("MJD").toDouble(),11.);
+                QCOMPARE(field("value").toDouble(),7.);
+                QCOMPARE(field("lower_km_s").toDouble(),105.);
+                QCOMPARE(field("upper_km_s").toDouble(),107.);
+            }
+        }
+        auto changed=std::make_shared<profile_error::Batch>(*batch);
+        changed->rows[3].lower=5;
+        changed->rows[3].upper=10;
+        view.addSnapshot({Kind::Fwhm,Rhc,data.dataRevision(),nullptr,profile});
+        view.applyIntervals(1,changed);
+        QVERIFY(std::isnan(errors->at(1).errorPlus));
+        QCOMPARE(view.curves.back().errors->data()->at(1).errorPlus,3.);
+        view.applyIntervals(0,changed);
+        QVERIFY(initial!=errors->revision());
+        QCOMPARE(errors->at(1).errorMinus,2.);
+        view.changeIntegralModel(IntegralModel::Independent);
+        QVERIFY(!view.curves.front().result->intervals);
+        QCOMPARE(errors->size(),std::size_t(0));
+
+        // Optional archive replay. Keep the identity-bearing tables outside the checkout.
+        const auto directory=qEnvironmentVariable("RT4069_PRIVATE");
+        if (directory.isEmpty()) return;
+        for (auto mass : {68,95}) {
+            QFile input(QDir(directory).filePath(QString("desktop%1.tsv").arg(mass)));
+            QVERIFY(input.open(QIODevice::ReadOnly));
+            std::map<QByteArray,std::vector<QList<QByteArray>>> records;
+            while (!input.atEnd()) {
+                auto fields=input.readLine().trimmed().split('\t');
+                QCOMPARE(fields.size(),8);
+                records[fields[1]].push_back(fields);
+            }
+            for (auto pol : {StokesI,StokesV,Lhc,Rhc}) {
+                const auto& group=records.at(polarizationName(pol));
+                auto epochs=std::make_shared<Profile>();
+                auto intervals=std::make_shared<profile_error::Batch>();
+                intervals->options={1000,69,mass==68?.6827:.9545};
+                for (auto& fields : group) {
+                    auto& e=epochs->epochs.emplace_back();
+                    e.observationNumber=epochs->epochs.size();
+                    e.observationPath=fields[0].toStdString();
+                    e.mjd=fields[2].toDouble();
+                    e.diagnostics.fwhm=fields[3].toDouble();
+                    auto& r=intervals->rows.emplace_back();
+                    r.lower=fields[4].toDouble();
+                    r.upper=fields[5].toDouble();
+                    r.status=fields[6]=="truncated"?"truncated":"conditional";
+                }
+                view.addSnapshot({Kind::Fwhm,pol,data.dataRevision(),nullptr,epochs});
+                view.applyIntervals(int(view.curveCount()-1),intervals);
+                view.style();
+                view.plot->replot(rt4plot::Chart::Immediate);
+                const auto& trace=view.plot->scene().polylines.back();
+                const auto& bound=view.curves.back();
+                QCOMPARE(trace.count,group.size());
+                QVERIFY(trace.uncertainty);
+                for (std::size_t j=0;j<trace.count;++j) {
+                    const auto i=bound.order ? bound.order->at(j) : j;
+                    const auto& row=group[i];
+                    const auto point=trace.point(j);
+                    const auto error=trace.uncertainty(j);
+                    const bool outside=row[7]=="True";
+                    QVERIFY(point==QPointF(row[2].toDouble(),row[3].toDouble()));
+                    QVERIFY(bound.result->sample(i).observationPath==row[0].toStdString());
+                    QCOMPARE(bound.result->measurementOutsideInterval(i),outside);
+                    if (outside) {
+                        QVERIFY(std::isnan(error.x()) && std::isnan(error.y()));
+                    } else {
+                        QCOMPARE(point.y()-error.x(),row[4].toDouble());
+                        QCOMPARE(point.y()+error.y(),row[5].toDouble());
+                    }
+                }
+            }
+        }
+    }
+
+    void profileIntervalPixels()
+    {
+        using namespace rt4plot;
+        using namespace light_curve;
+        // The optional private replay supplies original MJD, width and both quantiles.
+        struct Sample { double mjd,y,lower,upper; };
+        std::vector<Sample> samples{{11,4,1,6},{12,10,9,17},{13,7,13,16},{14,11,3,6}};
+        auto path=qEnvironmentVariable("RT4SVPP_INTERVAL_ROWS");
+        if (!path.isEmpty()) {
+            std::ifstream input(path.toStdString());
+            Sample row;
+            while(input>>row.mjd>>row.y>>row.lower>>row.upper) samples.push_back(row);
+            QVERIFY(input.eof() && samples.size()>4);
+        }
+        ResourceManager manager;
+        Scene scene;
+        scene.map=false;
+        scene.axes=false;
+        scene.background=Qt::black;
+        const auto native=QApplication::platformName()!="offscreen"&&QApplication::platformName()!="minimal";
+        RenderHost host(scene,manager,native?BackendChoice::OpenGL:BackendChoice::Software);
+        host.resize(540,400);
+        host.show();
+        for (const auto& s : samples) {
+            auto profile=std::make_shared<Profile>();
+            auto& e=profile->epochs.emplace_back();
+            e.diagnostics.fwhm=s.y;
+            e.mjd=s.mjd;
+            auto batch=std::make_shared<profile_error::Batch>();
+            batch->options={1000,69,.6827};
+            auto& r=batch->rows.emplace_back();
+            r.status="conditional";
+            r.lower=s.lower;
+            r.upper=s.upper;
+            Snapshot source{Kind::Fwhm,StokesI,{},nullptr,profile,0,batch};
+            const double lo=std::min(s.y,s.lower),hi=std::max(s.y,s.upper),pad=(hi-lo)*.2;
+            const bool outside=s.y<s.lower || s.y>s.upper;
+            Polyline dots;
+            dots.revision=nextIdentity();
+            dots.count=1;
+            dots.point=[s](std::size_t){return QPointF(s.mjd,s.y);};
+            dots.color=Qt::green;
+            dots.markerRadius=4;
+            dots.errorColor=Qt::yellow;
+            dots.whisker=16;
+            dots.persistent=true;
+            for (bool connected : {false,true}) {
+                scene.camera={{Range{s.mjd-1,s.mjd+(connected?2:1)},false},{Range{lo-pad,hi+(connected?2:1)*pad},false}};
+                dots.connected=connected;
+                for (bool legacy : {true,false}) {
+                    auto error=legacy ? ErrorPoint{s.y-r.lower,r.upper-s.y} : light_curve_plot::intervalError(source,0);
+                    dots.uncertainty=[error](std::size_t){return QPointF(error.errorMinus,error.errorPlus);};
+                    dots.uncertaintyRevision=nextIdentity();
+                    scene.polylines={dots};
+                    host.requestFrame();
+                    QTRY_VERIFY(host.lastFrame().complete&&host.lastFrame().usable);
+                    QCOMPARE(host.lastFrame().gpu,native);
+                    auto image=host.capture();
+                    auto has=[&](double y,QColor color){
+                        auto pixel=host.viewport().pixel(scene.camera,{s.mjd,y})*host.viewport().dpr;
+                        for(int dy=-2;dy<=2;++dy)for(int dx=-2;dx<=2;++dx) {
+                            auto q=pixel.toPoint()+QPoint(dx,dy);
+                            if(image.rect().contains(q)&&image.pixelColor(q)==color)return true;
+                        }
+                        return false;
+                    };
+                    QVERIFY(has(s.y,Qt::green));
+                    QCOMPARE(has(s.lower,Qt::yellow),legacy||!outside);
+                    QCOMPARE(has(s.upper,Qt::yellow),legacy||!outside);
+                }
+            }
+        }
+    }
+
+
     void profileIntervalNumerics()
     {
         using namespace profile_error;

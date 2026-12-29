@@ -81,14 +81,24 @@ struct Extent {
     }
 };
 
+inline rt4plot::ErrorPoint intervalError(const light_curve::Snapshot& source, std::size_t i)
+{
+    const auto& r = source.intervals->rows.at(i);
+    const auto y = source.sample(i).value;
+    if (!std::isfinite(y) || !r.drawable() || source.measurementOutsideInterval(i))
+        return {NAN,NAN};
+    return {y - r.lower, r.upper - y};
+}
+
 struct Bounds {
     Extent x, y;
 
-    void add(const rt4plot::Series* graph, const rt4plot::ErrorSeries* errors = nullptr)
+    void add(const rt4plot::Series* graph, const rt4plot::ErrorSeries* errors = nullptr,
+             bool includeHidden = false)
     {
-        if (!graph || !graph->visible()) return;
+        if (!graph || (!includeHidden && !graph->visible())) return;
         const auto data = graph->data();
-        const auto uncertainty = errors && errors->visible() ? errors->data() : nullptr;
+        const auto uncertainty = errors && (includeHidden || errors->visible()) ? errors->data() : nullptr;
         for (auto i = 0; i < data->size(); ++i) {
             const auto it = data->at(i);
             if (!std::isfinite(it->key) || !std::isfinite(it->value)) continue;

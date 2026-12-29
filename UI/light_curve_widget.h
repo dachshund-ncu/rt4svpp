@@ -49,6 +49,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    friend class SessionTests;
     heat_map_widget* map_ = nullptr;
     void updateSelection();
     bool panning = false;

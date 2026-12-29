@@ -181,6 +181,8 @@ static QString intervalTip(const light_curve::Snapshot& source, std::size_t i)
     const auto choice = chooseIntegral(batch.model,source.profile->epochs.at(i).smoothing);
     QString text = QString("%1% · %2 · %3 · %4").arg(100*opt.level).arg(opt.method(),r.status,choice.reason);
     if (r.drawable()) text += QString(" · [%1, %2] km/s").arg(r.lower,0,'g',7).arg(r.upper,0,'g',7);
+    if (source.measurementOutsideInterval(i))
+        text += QObject::tr(" · Measured FWHM is outside the interval. Bar hidden.");
     if (std::isfinite(r.sigma)) text += QString(" · σΔ %1 km/s").arg(r.sigma,0,'g',6);
     if (opt.draws) text += QString(" · detected %1/%2 · valid %3/%2 · seed %4")
         .arg(r.detected).arg(opt.draws).arg(r.valid).arg(opt.seed);
@@ -337,7 +339,7 @@ void light_curve_widget::changeIntegralModel(IntegralModel model)
             return rt4plot::ErrorPoint{e,e};
         });
         curve.bounds = {};
-        curve.bounds.add(curve.graph,curve.errors);
+        curve.bounds.add(curve.graph,curve.errors,true);
         curveList->item(int(i))->setToolTip(integralDescription(*profile));
     }
     style();
@@ -575,7 +577,8 @@ void light_curve_widget::style()
         traces.append({curve.result->id,key,title,curve.group,unit,int(group),curve.graph,curve.errors,curve.bounds,checked});
         if (curve.result->intervals)
             traces.last().interval=[source=curve.result,order=curve.order](std::size_t j){
-                return intervalTip(*source,order ? order->at(j) : j);
+                const auto i = order ? order->at(j) : j;
+                return QObject::tr("Observation %1 · ").arg(source->sample(i).observationNumber) + intervalTip(*source,i);
             };
         curve.graph->setVisible(visible);
         curve.errors->setVisible(visible && (curve.result->hasUncertainty() || curve.result->intervals));
@@ -644,15 +647,12 @@ void light_curve_widget::applyIntervals(int index,std::shared_ptr<const profile_
     copy->intervals=batch;
     copy->revision.model=dataset->dataRevision().model;
     curve.result=copy;
-    curve.errors->setStableSource(batch ? copy->size() : 0,[copy,order=curve.order](std::size_t j){
-        auto i=order ? order->at(j) : j;
-        auto y=copy->sample(i).value;
-        const auto& r=copy->intervals->rows.at(i);
-        if (!r.drawable()) return rt4plot::ErrorPoint{NAN,NAN};
-        return rt4plot::ErrorPoint{y-r.lower,r.upper-y};
+    curve.errors->setStableSource(batch ? curve.graph->data()->size() : 0,[copy,order=curve.order](std::size_t j){
+        return light_curve_plot::intervalError(*copy,order ? order->at(j) : j);
     });
+    // The per-curve cache feeds stacked panels, even before style() sets visibility.
     curve.bounds={};
-    curve.bounds.add(curve.graph,curve.errors);
+    curve.bounds.add(curve.graph,curve.errors,true);
     auto* item=curveList->item(index);
     item->setToolTip(item->text()+"\n"+(batch ? QString::fromLatin1(batch->options.method()) :
         tr("Right-click for experimental intervals"))+tr(" · unweighted analysis"));
@@ -724,27 +724,16 @@ void light_curve_widget::requestIntervals()
     connect(&progress,&QProgressDialog::canceled,&dialog,[&]{stop=true;});
     const auto parameter=source->kind==Kind::VelocityCentroid ? profile_error::Parameter::Centroid :
         source->kind==Kind::Fwhm ? profile_error::Parameter::Width : profile_error::Parameter::Peak;
-    struct Slice {
-        std::vector<double> x,y;
-        std::vector<bool> fixed;
-    };
     // Hand only private native slices to the worker. Never publish a partial batch.
     try {
         for(std::size_t i=0;i<source->size();){
             progress.setValue(int(i));
             if(stop || !current())return;
-            std::vector<Slice> slices;
+            std::vector<NativeSlice> slices;
             std::size_t sampleCount=0;
             while(i+slices.size()<source->size() && slices.size()<32 && sampleCount<131072){
-                const auto& e=source->profile->epochs.at(i+slices.size());
-                const auto& obs=dataset->observation(e.observationNumber-1);
-                auto& s=slices.emplace_back();
-                for(int j=e.native.first-1;j>=0 && j<e.native.last;++j){
-                    s.x.push_back(obs.velocityKmPerSecond[j]);
-                    s.y.push_back(obs.flux[source->polarization][j]);
-                    s.fixed.push_back(j<obs.zeroedEdges || j>=int(obs.velocityKmPerSecond.size())-obs.zeroedEdges);
-                }
-                sampleCount+=s.x.size();
+                slices.push_back(intervalSlice(*dataset,*source,i+slices.size()));
+                sampleCount+=slices.back().x.size();
             }
             auto worker=std::async(std::launch::async,[&]{
                 for(const auto& s:slices){

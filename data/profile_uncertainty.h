@@ -7,6 +7,7 @@
 #include <cmath>
 #include <numeric>
 #include <random>
+#include <type_traits>
 
 // Conditional on post-reduction RMS and the fitted baseline. No weights for period searches.
 namespace profile_error {
@@ -25,7 +26,7 @@ struct Result {
     std::vector<int> peakSet;
     std::vector<std::pair<int, unsigned>> peakCounts;
     bool drawable() const {
-        return std::isfinite(lower) && std::isfinite(upper) &&
+        return std::isfinite(lower) && std::isfinite(upper) && lower <= upper &&
                (std::string_view(status) == "bounded" || std::string_view(status) == "conditional" ||
                 std::string_view(status) == "truncated");
     }
@@ -101,10 +102,12 @@ inline void analytical(Result &out, const std::vector<double> &x, const std::vec
     out.sigma = std::sqrt(vg) / std::abs(area);
 }
 
+// Optional compile-time test probe. The application instantiation has no probe or noise control.
+template<class Probe = std::nullptr_t>
 inline Result estimate(const std::vector<double> &x, const std::vector<double> &y,
                        const std::vector<bool> &fixed, double rms, bool signedV, bool hann,
                        Parameter parameter, Options options, const std::string &identity,
-                       const std::atomic<bool> &cancel) {
+                       const std::atomic<bool> &cancel, Probe probe = nullptr) {
     const int n = int(x.size());
     if (x.size() != y.size() || x.size() != fixed.size() || options.draws > 10000 ||
         (options.draws && options.draws < 32) || (options.level != .6827 && options.level != .9545))
@@ -120,6 +123,8 @@ inline Result estimate(const std::vector<double> &x, const std::vector<double> &
     SampleRow row(y);
     auto area = integrate(x, row, 1, n);
     const auto original = measuredFeature(x, row, 1, n, area, rms, signedV);
+    if constexpr (!std::is_same_v<Probe, std::nullptr_t>)
+        probe->original(original);
     double numerator = NAN;
     if (area == 0 && std::isfinite(original.peakVelocity)) {
         numerator = 0;
@@ -152,6 +157,8 @@ inline Result estimate(const std::vector<double> &x, const std::vector<double> &
             throw std::runtime_error("Cancelled");
         for (auto &z : eps)
             z = normal(gen);
+        if constexpr (!std::is_same_v<Probe, std::nullptr_t>)
+            probe->innovations(eps);
         auto draw = y;
         for (int i = 0; i < n; ++i)
             if (!fixed[i])
@@ -161,6 +168,8 @@ inline Result estimate(const std::vector<double> &x, const std::vector<double> &
         if (m * area < 0)
             ++result.reversals;
         auto f = measuredFeature(x, sample, 1, n, m, rms, signedV);
+        if constexpr (!std::is_same_v<Probe, std::nullptr_t>)
+            probe->replica(f);
         if (!std::isfinite(f.peakVelocity))
             continue;
         ++result.detected;
@@ -198,6 +207,8 @@ inline Result estimate(const std::vector<double> &x, const std::vector<double> &
         return result;
     }
     std::sort(samples.begin(), samples.end());
+    if constexpr (!std::is_same_v<Probe, std::nullptr_t>)
+        probe->quantiles(samples);
     auto quantile = [&](double p) {
         if (parameter == Parameter::Peak)
             return samples[std::size_t(std::ceil(samples.size() * p)) - 1];

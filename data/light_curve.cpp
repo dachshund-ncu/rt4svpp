@@ -95,7 +95,8 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
     if (intervals) table.columns({"interval_method","signal","coverage_level","condition","draws","seed",
         "requested_model","effective_model","smoothing","model_reason","lower_km_s","upper_km_s","interval_status",
         "detections","valid","missing_left","missing_right","invalid_samples","reversals","area","area_error",
-        "fieller","first_root","second_root","delta_km_s","retention","adjacent","mode_km_s","peak_set_channels","peak_channel_counts"});
+        "fieller","first_root","second_root","delta_km_s","retention","adjacent","mode_km_s","peak_set_channels","peak_channel_counts",
+        "measurement_outside_interval"});
     if (units.mixed() && table.isCsv()) table.text("amplitude_unit_status");
     table.endRow();
     auto text = [&](const std::string& s) {
@@ -190,6 +191,7 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
                 counts += std::to_string(j + e.native.first) + "=" + std::to_string(count);
             }
             text(counts);
+            table.text(measurementOutsideInterval(i) ? "true" : "false");
         }
         if (units.mixed() && table.isCsv()) table.text(units.warning());
         table.endRow();

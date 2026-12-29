@@ -327,6 +327,13 @@ intervals. Calculations run on a worker with progress and cancellation.
 Only completed results are retained on the current snapshot. Changing the
 model clears them. Restoring a session does not replay simulations.
 
+For Monte Carlo FWHM, the bar is hidden when the measured width falls
+outside the ordered interval beyond floating-point roundoff. The measured
+point stays in the plot and in automatic scaling. Hover to inspect the
+endpoints and the reason. The CSV keeps both endpoints, the estimator
+status and a separate `measurement_outside_interval` flag. Hidden endpoints
+do not expand the axes. Check for competing peaks and missing crossings.
+
 Bars show absolute bounds in km/s. Hover for status and use curve export
 for diagnostics. Percentiles condition on detection and validity. Adding
 noise to measured samples tests sensitivity and has no guarantee of
