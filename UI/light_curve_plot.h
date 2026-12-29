@@ -96,9 +96,9 @@ struct Bounds {
             y.add(it->value);
             if (uncertainty && i < uncertainty->size()) {
                 const auto& error = uncertainty->at(i);
-                if (std::isfinite(error.errorMinus) && error.errorMinus >= 0)
+                if (std::isfinite(error.errorMinus) && error.errorMinus >= -error.errorPlus)
                     y.add(it->value - error.errorMinus);
-                if (std::isfinite(error.errorPlus) && error.errorPlus >= 0)
+                if (std::isfinite(error.errorPlus) && error.errorPlus >= -error.errorMinus)
                     y.add(it->value + error.errorPlus);
             }
         }

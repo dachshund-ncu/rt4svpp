@@ -78,6 +78,8 @@ private:
     void removeSelected();
     void removeCurve(int index);
     void closeAnalyses();
+    void requestIntervals();
+    void applyIntervals(int row, std::shared_ptr<const profile_error::Batch> result);
     void showCurveMenu(const QPoint& global);
     void exportOne(std::shared_ptr<const light_curve::Snapshot> source);
     QString measurementTip(const QPoint& position) const;

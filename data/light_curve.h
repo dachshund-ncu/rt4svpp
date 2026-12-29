@@ -3,6 +3,7 @@
 
 #include "spectral_container.h"
 #include <cmath>
+#include "profile_uncertainty.h"
 
 namespace light_curve {
 using Selection = spectral_container::IntegrationSelection;
@@ -65,6 +66,8 @@ struct Snapshot {
     std::shared_ptr<const spectral_container::VelocityAverage> amplitude;
     std::shared_ptr<const Profile> profile;
     unsigned id = 0;
+    // In-memory display result. The ordinary measurement and analysis weights stay unchanged.
+    std::shared_ptr<const profile_error::Batch> intervals{};
     const Observable& observable() const { return describe(kind); }
     bool hasUncertainty() const { return observable().uncertainty != Uncertainty::Unavailable; }
     std::size_t size() const { return profile ? profile->epochs.size() : amplitude->epochs.size(); }

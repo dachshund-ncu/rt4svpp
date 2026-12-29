@@ -1046,7 +1046,7 @@ class GLCanvas final:public QOpenGLWidget{
                 radius*=dpr;whisker*=dpr/2;
                 int mask=0;double lo=0,hi=0;
                 if(radius>0&&p.x()>=-radius&&p.x()<=w+radius&&p.y()>=-radius&&p.y()<=h+radius)mask|=1;
-                if(finite(e)&&e.x()>=0&&e.y()>=0&&p.x()>=-whisker-dpr&&p.x()<=w+whisker+dpr){
+                if(finite(e)&&e.x() >= -e.y()&&p.x()>=-whisker-dpr&&p.x()<=w+whisker+dpr){
                     // Avoid extra X transformations and provider calls.
                     lo=projectY(q.y()-e.x());hi=projectY(q.y()+e.y());
                     if(std::isfinite(lo)&&std::isfinite(hi)){
@@ -1100,7 +1100,7 @@ class GLCanvas final:public QOpenGLWidget{
                             previous=q;have=true;}
                     }
                     const auto ink=line.errorColor.isValid()?line.errorColor:line.color;
-                    if(line.uncertainty)for(auto i=first;i<last;++i){auto p=line.point(i),e=line.uncertainty(i);if(!finite(p)||!finite(e)||e.x()<0||e.y()<0)continue;
+                    if(line.uncertainty)for(auto i=first;i<last;++i){auto p=line.point(i),e=line.uncertainty(i);if(!finite(p)||!finite(e)||e.x() < -e.y())continue;
                         auto a=project({p.x(),p.y()-e.x()}),z=project({p.x(),p.y()+e.y()});if(!finite(a)||!finite(z))continue;
                         const QPointF half(line.whisker*dpr/2,0);stroke(a,z,1,Qt::SolidLine,ink);stroke(a-half,a+half,1,Qt::SolidLine,ink);stroke(z-half,z+half,1,Qt::SolidLine,ink);
                     }

@@ -24,6 +24,7 @@ public:
         rt4plot::ErrorSeries* errors;
         light_curve_plot::Bounds bounds;
         bool visible;
+        std::function<QString(std::size_t)> interval{};
     };
     LightCurvePanels(Chart* single, QVBoxLayout* layout, QComboBox* groups);
     void sync(QList<Trace> traces, bool dark, bool legend);

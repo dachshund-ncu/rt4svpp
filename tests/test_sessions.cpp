@@ -1517,6 +1517,31 @@ private:
     }
 
 private slots:
+    void profileIntervalNumerics()
+    {
+        using namespace profile_error;
+        std::atomic<bool> stop=false;
+        const std::vector<double> x{0,1,2,3,4,5,6};
+        const std::vector<bool> fixed(7,false);
+        const auto run=[&](Parameter p, Options options){
+            return estimate(x,{0,20,0,0,0,20,0},fixed,1,false,true,p,options,"repeat",stop);
+        };
+        auto r=run(Parameter::Centroid,{});
+        QCOMPARE(QString(r.status),QString("bounded"));
+        QVERIFY(r.lower<3 && r.upper>3);
+        auto peaks=run(Parameter::Peak,{2000,69,.6827});
+        QCOMPARE(QString(peaks.status),QString("disconnected"));
+        QVERIFY(std::abs(peaks.retention-.5)<.05);
+        QCOMPARE(peaks.retention,run(Parameter::Peak,{2000,69,.6827}).retention);
+        QVERIFY(!peaks.drawable());
+        QCOMPARE(peaks.peakCounts.size(),std::size_t(2));
+        QCOMPARE(peaks.peakCounts.front().second+peaks.peakCounts.back().second,peaks.detected);
+        const auto unstable=estimate({0,1,2,3,4},{0,8,0,-7.95,0},std::vector<bool>(5,false),
+                                     1,true,false,Parameter::Centroid,{},"signed",stop);
+        QCOMPARE(QString(unstable.status),QString("disconnected"));
+        QVERIFY(!unstable.drawable());
+    }
+
     void profileCollection()
     {
         const auto archive=qEnvironmentVariable("RT4SVPP_PROFILE_ARCHIVE");
@@ -1655,6 +1680,29 @@ private slots:
         QCOMPARE(files.size(),1);
         QVERIFY(contents(output.filePath(files.front())).contains("unavailable"));
         data.setExportFormat(spectral_container::ExportFormat::Csv,';');
+        lc->curveList->setCurrentRow(3);
+        auto requestIntervals=[&]{
+            QTimer::singleShot(0,&window,[&window]{
+                auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!menu) return;
+                for (auto* action : menu->actions()) if (action->text().startsWith("Experimental")) {
+                    QTimer::singleShot(0,&window,[]{
+                        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        if (!dialog) return;
+                        dialog->findChild<QComboBox*>("profileIntervalMethod")->setCurrentIndex(1);
+                        dialog->accept();
+                    });
+                    menu->setActiveAction(action);
+                    QTest::keyClick(menu,Qt::Key_Return);
+                    return;
+                }
+                menu->close();
+            });
+            emit lc->curveList->customContextMenuRequested(lc->curveList->visualItemRect(lc->curveList->item(3)).center());
+        };
+        requestIntervals();
+        auto* bars=static_cast<rt4plot::ErrorSeries*>(plot->plottable(plot->graphCount()+3));
+        QCOMPARE(bars->data()->size(),std::size_t(98));
         std::vector<TimeSeriesWidget*> analyses;
         for (int i : {2,3,4,5}) {
             lc->curveList->setCurrentRow(i);
@@ -1663,6 +1711,12 @@ private slots:
             analyses.push_back(analysis);
             const auto& source=*analysis->source();
             QCOMPARE(source.profile,analyses.front()->source()->profile);
+            if(i==3) {
+                QVERIFY(source.intervals);
+                const auto csv=output.filePath("intervals.csv");
+                source.write(data,csv.toStdString());
+                QVERIFY(contents(csv).contains("delta_fieller_v1"));
+            }
             QCOMPARE(source.sample(0).observationNumber,std::size_t(2));
             QCOMPARE(analysis->weighted->isEnabled(),i==2);
             QCOMPARE(analysis->weighted->isChecked(),i==2);
@@ -1709,6 +1763,16 @@ private slots:
         QCOMPARE(analyses.back()->source()->kind,Kind::PeakVelocity);
         lc->reset();
         QCOMPARE(lc->tabs->count(),1);
+        for (auto snapshot : collect(data,*result,2,99,StokesI,
+                                     {Kind::VelocityIntegral,Kind::Fwhm,Kind::PeakVelocity,Kind::VelocityCentroid}))
+            lc->addSnapshot(snapshot);
+        requestIntervals();
+        auto* cached=static_cast<rt4plot::ErrorSeries*>(plot->plottable(plot->graphCount()+3));
+        QCOMPARE(cached->data()->size(),std::size_t(98));
+        data.setIntegralModel(IntegralModel::Independent);
+        lc->changeIntegralModel(IntegralModel::Independent);
+        QCOMPARE(cached->data()->size(),std::size_t(0));
+        QVERIFY(!cached->visible());
     }
 
     void dashboardProfileCollection()

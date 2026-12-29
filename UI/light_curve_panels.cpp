@@ -513,7 +513,8 @@ void LightCurvePanels::inspect(double mjd)
                 best=distance;
                 const double error=t.errors->data()->at(it-data->begin()).errorPlus;
                 sample=tr("MJD %1 · %2%3 %4").arg(QString::number(point.key,'g',17),
-                    QString::number(point.value,'g',9),std::isfinite(error)?tr(" ± %1").arg(error,0,'g',6):QString(),t.unit);
+                    QString::number(point.value,'g',9),!t.interval && std::isfinite(error)?tr(" ± %1").arg(error,0,'g',6):QString(),t.unit);
+                if (t.interval) sample += " · " + t.interval(it-data->begin());
             }
             if(sample.isEmpty()) sample=tr("MJD %1 · No nearby measurement").arg(mjd,0,'g',14);
             rows.append(tr("[%1] %2").arg(id).arg(sample));

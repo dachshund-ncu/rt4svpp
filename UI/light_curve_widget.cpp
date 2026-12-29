@@ -12,6 +12,13 @@
 #include <QToolButton>
 #include <QSignalBlocker>
 #include <QMenu>
+#include <QDialogButtonBox>
+#include <QProgressDialog>
+#include <QFormLayout>
+#include <QSpinBox>
+#include <QTimer>
+#include <future>
+#include <chrono>
 #include <QHelpEvent>
 #include <QToolTip>
 #include <QFileDialog>
@@ -166,6 +173,21 @@ void light_curve_widget::updateSelection()
     }
 }
 
+static QString intervalTip(const light_curve::Snapshot& source, std::size_t i)
+{
+    const auto& batch = *source.intervals;
+    const auto& r = batch.rows.at(i);
+    const auto& opt = batch.options;
+    const auto choice = chooseIntegral(batch.model,source.profile->epochs.at(i).smoothing);
+    QString text = QString("%1% · %2 · %3 · %4").arg(100*opt.level).arg(opt.method(),r.status,choice.reason);
+    if (r.drawable()) text += QString(" · [%1, %2] km/s").arg(r.lower,0,'g',7).arg(r.upper,0,'g',7);
+    if (std::isfinite(r.sigma)) text += QString(" · σΔ %1 km/s").arg(r.sigma,0,'g',6);
+    if (opt.draws) text += QString(" · detected %1/%2 · valid %3/%2 · seed %4")
+        .arg(r.detected).arg(opt.draws).arg(r.valid).arg(opt.seed);
+    if (std::isfinite(r.retention)) text += QString(" · retained %1%").arg(r.retention*100,0,'f',1);
+    return text;
+}
+
 QString light_curve_widget::measurementTip(const QPoint& position) const
 {
     const auto left=plot->xAxis->pixelToCoord(position.x()-8);
@@ -196,7 +218,8 @@ QString light_curve_widget::measurementTip(const QPoint& position) const
         .arg(source.id).arg(closest->graph->name()).arg(m.observationNumber).arg(m.mjd,0,'g',17)
         .arg(m.value,0,'g',12).arg(error,QString::fromStdString(source.unit(source.amplitudeUnits(index))))
         .arg(m.native.count).arg(m.native.minimum,0,'g',12).arg(m.native.maximum,0,'g',12);
-    if (!std::isfinite(m.uncertainty)) tip+=tr("\nMeasurement uncertainty unavailable");
+    if (source.intervals) tip+="\n"+intervalTip(source,index);
+    else if (!std::isfinite(m.uncertainty)) tip+=tr("\nMeasurement uncertainty unavailable");
     return tip;
 }
 
@@ -293,6 +316,10 @@ void light_curve_widget::changeIntegralModel(IntegralModel model)
     }
     for (std::size_t i=0; i<curves.size(); ++i) {
         auto& curve = curves[i];
+        if (curve.result->kind >= Kind::VelocityCentroid) {
+            applyIntervals(int(i),nullptr);
+            continue;
+        }
         if (curve.result->kind != Kind::VelocityIntegral) continue;
         auto updated = std::make_shared<Snapshot>(*curve.result);
         auto profile = std::make_shared<Profile>(*updated->profile);
@@ -405,7 +432,7 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     item->setFlags(item->flags()|Qt::ItemIsUserCheckable);
     item->setCheckState(Qt::Checked);
     auto tooltip=description+"\n"+QString::fromUtf8(snapshot->observable().method);
-    if (!snapshot->hasUncertainty()) tooltip+=tr("\nUncertainty unavailable · unweighted analysis");
+    if (!snapshot->hasUncertainty()) tooltip+=tr("\nRight-click for experimental intervals · unweighted analysis");
     if (units.mixed()) tooltip+="\n"+QString::fromStdString(units.warning());
     if (snapshot->kind == Kind::VelocityIntegral) tooltip+="\n"+integralDescription(*snapshot->profile);
     item->setToolTip(tooltip);
@@ -434,10 +461,13 @@ void light_curve_widget::showCurveMenu(const QPoint& global)
     if(curveList->currentRow()<0)return;
     QMenu menu(this);
     auto* periodogram=menu.addAction(tr("Periodogram"));
+    auto* intervals=menu.addAction(tr("Experimental profile intervals…"));
+    intervals->setEnabled(curves.at(curveList->currentRow()).result->kind>=light_curve::Kind::VelocityCentroid);
     auto* save=menu.addAction(tr("Export selected curve…"));
     auto* remove=menu.addAction(tr("Remove selected curve"));
     auto* action=menu.exec(global);
-    if(action==periodogram)openAnalysis();
+    if(action==intervals)requestIntervals();
+    else if(action==periodogram)openAnalysis();
     else if(action==save && curveList->currentRow()>=0)exportOne(curves.at(curveList->currentRow()).result);
     else if(action==remove)removeSelected();
 }
@@ -543,7 +573,12 @@ void light_curve_widget::style()
             else if(curve.units.declared.empty()) key+="|unknown";
         }
         traces.append({curve.result->id,key,title,curve.group,unit,int(group),curve.graph,curve.errors,curve.bounds,checked});
-        curve.graph->setVisible(visible);curve.errors->setVisible(visible && curve.result->hasUncertainty());
+        if (curve.result->intervals)
+            traces.last().interval=[source=curve.result,order=curve.order](std::size_t j){
+                return intervalTip(*source,order ? order->at(j) : j);
+            };
+        curve.graph->setVisible(visible);
+        curve.errors->setVisible(visible && (curve.result->hasUncertainty() || curve.result->intervals));
         QPixmap swatch(28,28);swatch.setDevicePixelRatio(2);swatch.fill(Qt::transparent);
         QPainter painter(&swatch);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawRoundedRect(QRectF(1,3,12,8),2,2);painter.end();
         if(auto* item=curveList->item(int(i))){QSignalBlocker block(curveList);item->setIcon(QIcon(swatch));}
@@ -600,4 +635,141 @@ void light_curve_widget::exportCurves()
         for (std::size_t i = 0; i < curves.size(); ++i)
             curves[i].result->write(*dataset,paths[i]);
     }) && automaticExportDestination()) showExportComplete(this, paths);
+}
+
+void light_curve_widget::applyIntervals(int index,std::shared_ptr<const profile_error::Batch> batch)
+{
+    auto& curve=curves.at(index);
+    auto copy=std::make_shared<light_curve::Snapshot>(*curve.result);
+    copy->intervals=batch;
+    copy->revision.model=dataset->dataRevision().model;
+    curve.result=copy;
+    curve.errors->setStableSource(batch ? copy->size() : 0,[copy,order=curve.order](std::size_t j){
+        auto i=order ? order->at(j) : j;
+        auto y=copy->sample(i).value;
+        const auto& r=copy->intervals->rows.at(i);
+        if (!r.drawable()) return rt4plot::ErrorPoint{NAN,NAN};
+        return rt4plot::ErrorPoint{y-r.lower,r.upper-y};
+    });
+    curve.bounds={};
+    curve.bounds.add(curve.graph,curve.errors);
+    auto* item=curveList->item(index);
+    item->setToolTip(item->text()+"\n"+(batch ? QString::fromLatin1(batch->options.method()) :
+        tr("Right-click for experimental intervals"))+tr(" · unweighted analysis"));
+}
+
+void light_curve_widget::requestIntervals()
+{
+    using namespace light_curve;
+    const int index=curveList->currentRow();
+    if(index<0)return;
+    const auto source=curves.at(index).result;
+    if(source->kind<Kind::VelocityCentroid)return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Experimental profile intervals"));
+    QFormLayout form(&dialog);
+    QComboBox method,level,counts;
+    QSpinBox seed;
+    method.setObjectName("profileIntervalMethod");
+    method.addItem(tr("Off"));
+    if(source->kind==Kind::VelocityCentroid)method.addItem(tr("Fieller set and delta σ"),0);
+    method.addItem(tr("Gaussian perturbation of observed samples"),1);
+    level.addItems({"68.27%","95.45%"});
+    counts.addItems({"256","512","1000","2000","5000","10000"});
+    seed.setRange(0,2147483647);
+    seed.setValue(69);
+    counts.setCurrentIndex(2);
+    if(auto prior=source->intervals){
+        method.setCurrentIndex(method.findData(int(prior->options.draws!=0)));
+        level.setCurrentIndex(prior->options.level==.9545);
+        counts.setCurrentText(QString::number(prior->options.draws));
+        seed.setValue(int(prior->options.seed));
+    }
+    form.addRow(tr("Method"),&method);
+    form.addRow(tr("Nominal mass"),&level);
+    form.addRow(tr("Draws"),&counts);
+    form.addRow(tr("Seed"),&seed);
+    auto refresh=[&]{
+        counts.setEnabled(method.currentData().toBool());
+        seed.setEnabled(counts.isEnabled());
+        level.setEnabled(method.currentIndex()>0);
+    };
+    connect(&method,&QComboBox::currentIndexChanged,&dialog,refresh);
+    refresh();
+    form.addRow(new QLabel(tr("Noise model from Integrate. Perturbation intervals condition on\n"
+                              "detection and validity. Peak variability refers to channel selection.\n"
+                              "Unbounded or disconnected sets appear in the export.")));
+    QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    form.addRow(&buttons);
+    auto current=[&]{return index<int(curves.size()) && curves[index].result==source &&
+                            source->revision==dataset->dataRevision();};
+    if(dialog.exec()!=QDialog::Accepted || !current())return;
+    if(!method.currentIndex()){applyIntervals(index,nullptr);style();return;}
+    auto batch=std::make_shared<profile_error::Batch>();
+    batch->options={method.currentData().toBool()?counts.currentText().toUInt():0u,
+                    unsigned(seed.value()),level.currentIndex()?.9545:.6827};
+    batch->model=dataset->integralModel();
+    if(auto old=source->intervals; old && old->model==batch->model &&
+       old->options.draws==batch->options.draws && old->options.seed==batch->options.seed &&
+       old->options.level==batch->options.level)return;
+
+    QProgressDialog progress(tr("Estimating native profile intervals…"),tr("Cancel"),0,int(source->size()),this);
+    progress.setWindowModality(Qt::ApplicationModal);
+    progress.setMinimumDuration(0);
+    progress.setAutoClose(false);
+    progress.setAutoReset(false);
+    std::atomic<bool> stop=false;
+    connect(&progress,&QProgressDialog::canceled,&dialog,[&]{stop=true;});
+    const auto parameter=source->kind==Kind::VelocityCentroid ? profile_error::Parameter::Centroid :
+        source->kind==Kind::Fwhm ? profile_error::Parameter::Width : profile_error::Parameter::Peak;
+    struct Slice {
+        std::vector<double> x,y;
+        std::vector<bool> fixed;
+    };
+    // Hand only private native slices to the worker. Never publish a partial batch.
+    try {
+        for(std::size_t i=0;i<source->size();){
+            progress.setValue(int(i));
+            if(stop || !current())return;
+            std::vector<Slice> slices;
+            std::size_t sampleCount=0;
+            while(i+slices.size()<source->size() && slices.size()<32 && sampleCount<131072){
+                const auto& e=source->profile->epochs.at(i+slices.size());
+                const auto& obs=dataset->observation(e.observationNumber-1);
+                auto& s=slices.emplace_back();
+                for(int j=e.native.first-1;j>=0 && j<e.native.last;++j){
+                    s.x.push_back(obs.velocityKmPerSecond[j]);
+                    s.y.push_back(obs.flux[source->polarization][j]);
+                    s.fixed.push_back(j<obs.zeroedEdges || j>=int(obs.velocityKmPerSecond.size())-obs.zeroedEdges);
+                }
+                sampleCount+=s.x.size();
+            }
+            auto worker=std::async(std::launch::async,[&]{
+                for(const auto& s:slices){
+                    if(stop)return;
+                    const auto& e=source->profile->epochs.at(batch->rows.size());
+                    const bool hann=chooseIntegral(batch->model,e.smoothing).effective==IntegralModel::Hanning;
+                    batch->rows.push_back(profile_error::estimate(s.x,s.y,s.fixed,e.noise,source->polarization==StokesV,
+                        hann,parameter,batch->options,e.observationPath+":"+e.isoTime+":"+polarizationName(source->polarization),stop));
+                }
+            });
+            QEventLoop loop;
+            QTimer poll;
+            connect(&poll,&QTimer::timeout,&loop,[&]{
+                if(worker.wait_for(std::chrono::milliseconds(0))==std::future_status::ready)loop.quit();
+            });
+            poll.start(8);
+            loop.exec();
+            worker.get();
+            if(stop || !current())return;
+            i+=slices.size();
+        }
+    } catch (const std::exception& e) {
+        if(!stop)QMessageBox::warning(this,tr("Profile intervals"),QString::fromUtf8(e.what()));
+        return;
+    }
+    applyIntervals(index,batch);
+    style();
 }

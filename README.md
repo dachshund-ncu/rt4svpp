@@ -314,8 +314,28 @@ ordinary amplitudes each have separate axes. Each group remembers its zoom.
 **Reset zoom** fits visible measurements and their applicable error bars.
 The selected row and the number on **Periodogram** identify the analysis
 source even when viewing another group. The three velocity diagnostics
-have no measured uncertainties and use unweighted analysis. Integrals
+use unweighted analysis even with experimental intervals. Integrals
 support weighting with propagated errors and optional relative calibration.
+
+**Experimental intervals (RT4-069).** Right-click a centroid, FWHM or peak
+velocity in the Light Curve list and choose **Experimental profile
+intervals…**. Use Integrate to choose the covariance model. Select Fieller
+and delta σ for the centroid, or Gaussian perturbation of the observed
+samples for any profile. Select a nominal mass and, for simulation, a
+replica count and seed. Confirm to compute, or select Off to remove the
+intervals. Calculations run on a worker with progress and cancellation.
+Only completed results are retained on the current snapshot. Changing the
+model clears them. Restoring a session does not replay simulations.
+
+Bars show absolute bounds in km/s. Hover for status and use curve export
+for diagnostics. Percentiles condition on detection and validity. Adding
+noise to measured samples tests sensitivity and has no guarantee of
+nominal coverage. Unstable ratios and disconnected or unbounded sets have
+no finite bar. The new interval columns are separate from the historical
+uncertainty field. Divide each one-based peak channel count by detections
+for the probability of selecting that channel. No channel spread does
+not imply zero physical velocity error. Baseline, calibration and rest
+frequency are held fixed.
 
 Use **Export selected curve…** from the list context menu or export the
 whole collection, including hidden curves. New tables include the original
