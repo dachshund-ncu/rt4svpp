@@ -371,7 +371,7 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
             };
             for(auto i=first;i<last;++i){
                 auto q=line.point(i),err=line.uncertainty(i);
-                if(!std::isfinite(q.x())||!std::isfinite(q.y())||!std::isfinite(err.x())||!std::isfinite(err.y())||err.x()<0||err.y()<0)continue;
+                if(!std::isfinite(q.x())||!std::isfinite(q.y())||!std::isfinite(err.x())||!std::isfinite(err.y())||err.x() < -err.y())continue;
                 auto a=v.pixel(s.camera,{q.x(),q.y()+err.y()}),b=v.pixel(s.camera,{q.x(),q.y()-err.x()});
                 if(!std::isfinite(a.x())||!std::isfinite(a.y())||!std::isfinite(b.y())||a.x()<rect.left()-line.whisker||a.x()>rect.right()+line.whisker)continue;
                 const int x=qRound(a.x()*v.dpr);
@@ -387,7 +387,7 @@ void paintAxesAndOverlay(QPainter&p,const Scene&s,const Viewport&v,Range color,c
             p.setPen(QPen(line.errorColor.isValid()?line.errorColor:line.color,1));
             QVector<QLineF> bars;bars.reserve(3072);
             QPointF previousA,previousB;bool previous=false;
-            for(std::size_t i=first;i<last;++i){auto q=line.point(i),err=line.uncertainty(i);if(!std::isfinite(q.x())||!std::isfinite(q.y())||!std::isfinite(err.x())||!std::isfinite(err.y())||err.x()<0||err.y()<0)continue;
+            for(std::size_t i=first;i<last;++i){auto q=line.point(i),err=line.uncertainty(i);if(!std::isfinite(q.x())||!std::isfinite(q.y())||!std::isfinite(err.x())||!std::isfinite(err.y())||err.x() < -err.y())continue;
                 auto a=v.pixel(s.camera,{q.x(),q.y()-err.x()}),b=v.pixel(s.camera,{q.x(),q.y()+err.y()});if(!std::isfinite(a.x())||!std::isfinite(a.y())||!std::isfinite(b.y()))continue;
                 if(previous&&a==previousA&&b==previousB)continue;previous=true;previousA=a;previousB=b;
                 bars.append(QLineF(a,b));bars.append(QLineF(a-QPointF(line.whisker/2,0),a+QPointF(line.whisker/2,0)));bars.append(QLineF(b-QPointF(line.whisker/2,0),b+QPointF(line.whisker/2,0)));

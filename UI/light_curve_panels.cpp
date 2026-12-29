@@ -509,11 +509,14 @@ void LightCurvePanels::inspect(double mjd)
             for(auto it=data->findBegin(axis->pixelToCoord(x-8));it!=end;++it) {
                 const auto point=*it;
                 const auto distance=std::abs(axis->coordToPixel(point.key)-x);
-                if(!std::isfinite(point.value) || distance>=best) continue;
+                if(!std::isfinite(point.value) || distance>best) continue;
+                if(distance<best) sample.clear();
+                else if(!sample.isEmpty()) sample += "  |  ";
                 best=distance;
                 const double error=t.errors->data()->at(it-data->begin()).errorPlus;
-                sample=tr("MJD %1 · %2%3 %4").arg(QString::number(point.key,'g',17),
-                    QString::number(point.value,'g',9),std::isfinite(error)?tr(" ± %1").arg(error,0,'g',6):QString(),t.unit);
+                sample+=tr("MJD %1 · %2%3 %4").arg(QString::number(point.key,'g',17),
+                    QString::number(point.value,'g',9),!t.interval && std::isfinite(error)?tr(" ± %1").arg(error,0,'g',6):QString(),t.unit);
+                if (t.interval) sample += " · " + t.interval(it-data->begin());
             }
             if(sample.isEmpty()) sample=tr("MJD %1 · No nearby measurement").arg(mjd,0,'g',14);
             rows.append(tr("[%1] %2").arg(id).arg(sample));

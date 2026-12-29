@@ -49,6 +49,7 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    friend class SessionTests;
     heat_map_widget* map_ = nullptr;
     void updateSelection();
     bool panning = false;
@@ -78,6 +79,8 @@ private:
     void removeSelected();
     void removeCurve(int index);
     void closeAnalyses();
+    void requestIntervals();
+    void applyIntervals(int row, std::shared_ptr<const profile_error::Batch> result);
     void showCurveMenu(const QPoint& global);
     void exportOne(std::shared_ptr<const light_curve::Snapshot> source);
     QString measurementTip(const QPoint& position) const;

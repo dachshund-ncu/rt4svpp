@@ -92,6 +92,11 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
                    "curve_id","dataset_revision","flux_revision","rms_revision","LHC_unit","RHC_unit",
                    "noise_estimator","noise_first_start","noise_first_end","noise_second_start","noise_second_end","rms","peak_flux","profile_status","profile_method"});
     if (hasUncertainty()) table.columns({"requested_model","effective_model","smoothing","model_reason","independent_error","hanning_error"});
+    if (intervals) table.columns({"interval_method","signal","coverage_level","condition","draws","seed",
+        "requested_model","effective_model","smoothing","model_reason","lower_km_s","upper_km_s","interval_status",
+        "detections","valid","missing_left","missing_right","invalid_samples","reversals","area","area_error",
+        "fieller","first_root","second_root","delta_km_s","retention","adjacent","mode_km_s","peak_set_channels","peak_channel_counts",
+        "measurement_outside_interval"});
     if (units.mixed() && table.isCsv()) table.text("amplitude_unit_status");
     table.endRow();
     auto text = [&](const std::string& s) {
@@ -145,6 +150,48 @@ void Snapshot::write(const spectral_container& data, const std::string& path) co
             table.text(choice.reason);
             number(e.independent);
             number(e.hanning);
+        }
+        if (intervals) {
+            const auto& r = intervals->rows.at(i);
+            const auto& opt = intervals->options;
+            const auto policy = chooseIntegral(intervals->model, e.smoothing);
+            table.text(opt.method());
+            table.text("observed");
+            number(opt.level);
+            table.text(opt.draws ? "detection_and_validity" : "gaussian_moments");
+            table.number(opt.draws,8);
+            table.number(opt.seed,12);
+            table.text(integralId(intervals->model));
+            table.text(integralId(policy.effective));
+            table.text(smoothingId(e.smoothing));
+            table.text(policy.reason);
+            number(r.lower);
+            number(r.upper);
+            table.text(r.status);
+            for (auto count : {r.detected,r.valid,r.left,r.right,r.invalidSamples,r.reversals})
+                table.number(count,8);
+            number(e.integral);
+            number(r.areaError);
+            table.text(r.fieller);
+            number(r.firstRoot);
+            number(r.secondRoot);
+            number(r.sigma);
+            number(r.retention);
+            number(r.adjacent);
+            number(r.mode);
+            std::string channels;
+            for (int j : r.peakSet) {
+                if (!channels.empty()) channels += "|";
+                channels += std::to_string(j + e.native.first);
+            }
+            text(channels);
+            std::string counts;
+            for (const auto& [j,count] : r.peakCounts) {
+                if (!counts.empty()) counts += "|";
+                counts += std::to_string(j + e.native.first) + "=" + std::to_string(count);
+            }
+            text(counts);
+            table.text(measurementOutsideInterval(i) ? "true" : "false");
         }
         if (units.mixed() && table.isCsv()) table.text(units.warning());
         table.endRow();

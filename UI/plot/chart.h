@@ -58,6 +58,7 @@ private:
     std::size_t bound(double,bool)const;
     std::size_t count_=0;Accessor access_;bool sorted_=true,persistent_=false;Id revision_=0;
 };
+// Signed distances to ordered endpoints, minus + plus >= 0.
 struct ErrorPoint { double errorMinus=0,errorPlus=0; };
 class ErrorData {
 public:

@@ -3,6 +3,8 @@
 
 #include "spectral_container.h"
 #include <cmath>
+#include <limits>
+#include "profile_uncertainty.h"
 
 namespace light_curve {
 using Selection = spectral_container::IntegrationSelection;
@@ -65,10 +67,24 @@ struct Snapshot {
     std::shared_ptr<const spectral_container::VelocityAverage> amplitude;
     std::shared_ptr<const Profile> profile;
     unsigned id = 0;
+    // In-memory display result. The ordinary measurement and analysis weights stay unchanged.
+    std::shared_ptr<const profile_error::Batch> intervals{};
     const Observable& observable() const { return describe(kind); }
     bool hasUncertainty() const { return observable().uncertainty != Uncertainty::Unavailable; }
     std::size_t size() const { return profile ? profile->epochs.size() : amplitude->epochs.size(); }
     Measurement sample(std::size_t i) const;
+    bool measurementOutsideInterval(std::size_t i) const {
+        if (kind != Kind::Fwhm || !intervals || !intervals->options.draws) return false;
+        const double y = sample(i).value;
+        const auto& r = intervals->rows.at(i);
+        if (!std::isfinite(y) || !std::isfinite(r.lower) || !std::isfinite(r.upper) || r.lower > r.upper)
+            return false;
+        // Allow a few rounding steps at the scale of the compared endpoint only.
+        auto beyond = [y](double endpoint, double gap) {
+            return gap > 8 * std::numeric_limits<double>::epsilon() * std::max(std::abs(y), std::abs(endpoint));
+        };
+        return beyond(r.lower, r.lower - y) || beyond(r.upper, y - r.upper);
+    }
     AmplitudeUnitSummary amplitudeUnits(std::size_t i) const;
     AmplitudeUnitSummary amplitudeUnits() const;
     std::string unit(const AmplitudeUnitSummary&) const;
@@ -76,6 +92,25 @@ struct Snapshot {
     std::string fileName(const spectral_container&) const;
     void write(const spectral_container&, const std::string& path) const;
 };
+
+struct NativeSlice {
+    std::vector<double> x, y;
+    std::vector<bool> fixed;
+};
+
+// Snapshot bounds are one-based inclusive. Retain the native orientation and mask.
+inline NativeSlice intervalSlice(const spectral_container& data, const Snapshot& curve, std::size_t i)
+{
+    const auto& e = curve.profile->epochs.at(i);
+    const auto& obs = data.observation(e.observationNumber - 1);
+    NativeSlice slice;
+    for (int j = e.native.first - 1; j >= 0 && j < e.native.last; ++j) {
+        slice.x.push_back(obs.velocityKmPerSecond[j]);
+        slice.y.push_back(obs.flux[curve.polarization][j]);
+        slice.fixed.push_back(j < obs.zeroedEdges || j >= int(obs.velocityKmPerSecond.size()) - obs.zeroedEdges);
+    }
+    return slice;
+}
 
 inline const Observable& describe(Kind kind)
 {
