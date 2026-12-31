@@ -95,6 +95,31 @@ Open multiple observations:
 rt4sv++ --input observations/*.fits
 ```
 
+### Rotate an observation
+
+In **Dynamic spectrum**, select an epoch and set the channel count (default 1).
+**Rotate +** moves a sample toward lower channel numbers, wrapping at the
+first channel. **Rotate −** moves it back. The channel grid and tuning stay
+fixed. Even samples moved into the outermost 24 channels remain editable.
+Use the same selection and opposite count to undo a shift before saving.
+An inverse shift restores the values and may still leave the file marked edited.
+
+**Rotate L/RHC together** starts checked. Clear it to move just the displayed
+polarization. FITS derives I = (LHC + RHC)/2 and V = (RHC − LHC)/2 after a
+hand edit. Editing I or V independently freezes both Stokes rows. Recalculate
+them explicitly from the hands before FITS write-back or calibration. This
+discards the independent Stokes edits. AVR stores four independent rows.
+After editing, add light curves again to analyze the changed samples.
+
+**Save edited spectra** asks for confirmation before replacing the edited
+files. The reader masks 24 samples at each end. FITS keeps the original
+physical edge cells and writes only the interior. AVR writes the 2,000
+interior values of each row at its original precision. The application
+verifies the entire decoded result against the final masked copy and adopts
+that reread after publication. A cancelled save leaves edits in memory.
+Replacement is atomic per file. After a partial batch failure, completed
+files remain saved and the other edits are still available.
+
 ### Desktop workspaces
 
 The left navigation runs from Dynamic Spectrum through Single Spectrum, Light

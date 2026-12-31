@@ -107,7 +107,7 @@ inline NativeSlice intervalSlice(const spectral_container& data, const Snapshot&
     for (int j = e.native.first - 1; j >= 0 && j < e.native.last; ++j) {
         slice.x.push_back(obs.velocityKmPerSecond[j]);
         slice.y.push_back(obs.flux[curve.polarization][j]);
-        slice.fixed.push_back(j < obs.zeroedEdges || j >= int(obs.velocityKmPerSecond.size()) - obs.zeroedEdges);
+        slice.fixed.push_back(obs.fixed(curve.polarization, j));
     }
     return slice;
 }

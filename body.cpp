@@ -773,6 +773,9 @@ void body::connectActionsInSuperBar()
 
     lightCurveWidget->bindSelection(dynspecWidget);
     ssWidget->bindSelection(dynspecWidget);
+    // Collected curves and their periodograms are revision-bound snapshots.
+    connect(dynspecWidget, &heat_map_widget::nativeSpectraChanged,
+            lightCurveWidget, &light_curve_widget::reset);
     rms_sec_w->bindObservationSelection([this](auto identity){dynspecWidget->selectObservation(identity);});
     connect(dynspecWidget,&heat_map_widget::observationSelectionChanged,rms_sec_w,[this]{
         rms_sec_w->showObservationSelection(dynspecWidget->selectedObservation());

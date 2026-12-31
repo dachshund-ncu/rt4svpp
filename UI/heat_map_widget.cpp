@@ -1374,7 +1374,9 @@ void heat_map_widget::saveEditedSpectra()
         return;
     }
     if (QMessageBox::question(this, tr("Save edited spectra"),
-                              tr("Save the edits to the original observation files?")) != QMessageBox::Yes)
+                              tr("Save edits to %1 original file(s)? The reloaded spectra will have masked edges.")
+                                  .arg(std::count_if(dataTable->observations().begin(), dataTable->observations().end(),
+                                      [](const auto& row) { return row.dirty(); }))) != QMessageBox::Yes)
         return;
 
     std::vector<std::size_t> dirty;
@@ -1383,6 +1385,7 @@ void heat_map_widget::saveEditedSpectra()
     // A batch can save some epochs before throwing. Publish the verified
     // stored rows before the error dialog starts its nested event loop.
     const auto refreshSavedRows=[&] {
+        if (std::none_of(dirty.begin(), dirty.end(), [&](auto i) { return !dataTable->observation(i).dirty(); })) return;
         for (auto i:dirty)
             if (nativeView_.data() && !dataTable->observation(i).dirty())
                 nativeView_.rowsChanged(i,15);

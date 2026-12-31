@@ -29,17 +29,22 @@ void spectral_container::rotate(int epoch, int channels, bool direction,
     updated.format = observation.format;
     updated.stokesStorage = observation.stokesStorage;
     updated.flux = observation.flux;
+    updated.fixedSamples = observation.fixedSamples;
+    if (observation.zeroedEdges) {
+        for (auto& mask : updated.fixedSamples) {
+            mask.resize(channelCount);
+            std::fill_n(mask.begin(), observation.zeroedEdges, true);
+            std::fill_n(mask.rbegin(), observation.zeroedEdges, true);
+        }
+    }
     for (std::size_t pol = rederive ? Lhc : StokesI; pol < polarizationCount; ++pol) {
         if (!selected[pol])
             continue;
         updated.flux[pol].edit([&](auto& flux) {
             std::rotate(flux.begin(), flux.begin() + offset, flux.end());
-            if (canReload()) {
-                // Both file readers mask these channels and AVR stores only the interior.
-                std::fill_n(flux.begin(), maskedEdgeChannels, 0.);
-                std::fill_n(flux.rbegin(), maskedEdgeChannels, 0.);
-            }
         });
+        auto& mask = updated.fixedSamples[pol];
+        if (!mask.empty()) std::rotate(mask.begin(), mask.begin() + offset, mask.end());
     }
 
     if (rederive)
@@ -48,9 +53,11 @@ void spectral_container::rotate(int epoch, int channels, bool direction,
     // All new buffers exist before publishing the edit and its revisions.
     invalidateIntegration(true,true,false,static_cast<std::size_t>(epoch-1));
     observation.flux = std::move(updated.flux);
+    observation.zeroedEdges = 0;
+    observation.fixedSamples = std::move(updated.fixedSamples);
     if (independentStokes)
         observation.fitsStokesEdited = true;
-    if (fits && observation.fitsStokesEdited) {
+    if (observation.fitsStokesEdited || (!fits && !rotateAll)) {
         if (rotateI) observation.stokesOverrides |= 1u << StokesI;
         if (rotateV) observation.stokesOverrides |= 1u << StokesV;
     }

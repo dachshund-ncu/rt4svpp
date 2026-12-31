@@ -1156,14 +1156,26 @@ bool write(Observation& observation)
             throw std::runtime_error("Original observation is read-only.");
         const TemporaryDirectory temporary(path.parent_path());
         const auto copy = temporary.path / path.filename();
-        if (observation.format == ObservationFormat::Fits) {
+        // Writers own only the interior. FITS retains the original physical
+        // edge cells, AVR omits them. Both readers return zero at those cells.
+        Observation product = observation;
+        const bool fits = product.format == ObservationFormat::Fits;
+        for (std::size_t pol = fits ? Lhc : StokesI; pol < polarizationCount; ++pol)
+            product.flux[pol].edit([](auto& samples) {
+                std::fill_n(samples.begin(), maskedEdgeChannels, 0.);
+                std::fill_n(samples.rbegin(), maskedEdgeChannels, 0.);
+            });
+        product.zeroedEdges = maskedEdgeChannels;
+        product.fixedSamples = {};
+        if (fits) {
+            spectral_analysis::deriveStokes(product);
             fs::copy_file(path, copy);
-            writeFits(copy, observation);
+            writeFits(copy, product);
         } else {
-            writeAvr(path, copy, observation);
+            writeAvr(path, copy, product);
         }
         auto saved = read(copy, observation.stokesStorage);
-        verifyWrite(observation, saved);
+        verifyWrite(product, saved);
         fs::permissions(copy, permissions);
         checkRevision(path, observation);
 #ifdef _WIN32
@@ -1172,11 +1184,14 @@ bool write(Observation& observation)
 #else
         fs::rename(copy, path);
 #endif
-        const bool changed=observation.flux!=saved.flux;
+        const bool changed = observation.flux != saved.flux || observation.zeroedEdges != saved.zeroedEdges;
+        observation.zeroedEdges = saved.zeroedEdges;
+        observation.fixedSamples = {};
         observation.flux = std::move(saved.flux);
         observation.fileTime = saved.fileTime;
         observation.fileSize = saved.fileSize;
         observation.samplesEdited = false;
+        observation.stokesOverrides = 0;
         return changed;
     } catch (const CCfits::FitsException& error) {
         throw std::runtime_error(observation.absolutePath + ": " + error.message());

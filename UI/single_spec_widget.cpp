@@ -227,6 +227,12 @@ void single_spec_widget::configurePlot()
 void single_spec_widget::bindSelection(heat_map_widget* map)
 {
     map_ = map;
+    // The plots borrow native rows. Refresh derived comparisons in place
+    // without disturbing the chosen reference velocity or camera.
+    connect(map, &heat_map_widget::nativeSpectraChanged, this, [this] {
+        if (isVisible()) updateComparison();
+        queuePlotRefresh();
+    });
     connect(map, &heat_map_widget::nativeSelectionChanged, this, [this] {
         const double velocity = map_->requestedVelocity();
         velocityLine_->start->setCoords(velocity,0);
