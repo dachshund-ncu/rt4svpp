@@ -139,7 +139,7 @@ public:
             if (dialog->objectName() == "sessionLoadError") {
                 lastError = dialog->text();
                 dialog->button(QMessageBox::Ok)->click();
-            } else if (dialog->windowTitle() == "Unsaved spectrum edits") {
+            } else if (dialog->windowTitle() == "Unsaved spectrum edits" || dialog->windowTitle() == "Save edited spectra") {
                 ++confirmations;
                 dialog->button(answer)->click();
             }
@@ -4572,7 +4572,25 @@ private slots:
         heat_map_widget view(&data);
         view.resize(1200,750);view.firstPlotOnDynamicSpectrum();view.show();
         view.rotateAllPols->setChecked(false);view.choosePolLHC();
+        const auto initial = data.observation(0).flux;
+        QVERIFY(data.canReload() && initial[Lhc][maskedEdgeChannels] != 0.);
         view.setMapPressed(0,100);view.rotatePlus();
+        view.choosePolI();
+        view.setMapPressed(1,100);
+        view.updateHeatMap();
+        QCoreApplication::processEvents();
+        view.choosePolLHC();
+        view.setMapPressed(0,100);
+        QCOMPARE(data.observation(0).flux[Lhc][maskedEdgeChannels-1], initial[Lhc][maskedEdgeChannels]);
+        {
+            AcknowledgeMessages decline(QMessageBox::No);
+            view.saveEditedSpectra();
+            QCOMPARE(decline.confirmations, 1);
+        }
+        QCOMPARE(data.observation(0).flux[Lhc][maskedEdgeChannels-1], initial[Lhc][maskedEdgeChannels]);
+        view.rotateMinus();
+        QVERIFY(data.observation(0).flux == initial);
+        view.rotatePlus();
         view.setMapPressed(1,100);view.rotatePlus();
         const auto key0=view.nativeView().sampleKey(0,Lhc,0);
         const auto key1=view.nativeView().sampleKey(1,Lhc,0);

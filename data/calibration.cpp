@@ -88,6 +88,9 @@ void spectral_container::calibrateAll(bool direction)
     for(const auto& observation:observations_)
         if(spectral_analysis::hasMissingSamples(observation))
             throw std::invalid_argument("Calibration is unavailable for spectra containing missing samples.");
+    for (const auto& observation : observations_)
+        if (observation.fitsStokesEdited || observation.stokesOverrides)
+            throw std::invalid_argument("Recalculate I and V before calibrating independently edited Stokes.");
     if (calibration_[0].empty() || calibration_[1].empty())
         throw std::runtime_error("Load both circular-polarization calibration tables first.");
 
@@ -118,6 +121,7 @@ void spectral_container::calibrateAll(bool direction)
         updated.format = observation.format;
         updated.stokesStorage = observation.stokesStorage;
         updated.flux = observation.flux;
+        updated.fixedSamples = observation.fixedSamples;
         for (std::size_t pol = Lhc; pol <= Rhc; ++pol) {
             updated.flux[pol].edit([&](auto& samples) {
                 for (auto& sample : samples)
@@ -126,6 +130,7 @@ void spectral_container::calibrateAll(bool direction)
         }
         spectral_analysis::deriveStokes(updated);
         observation.flux = std::move(updated.flux);
+        observation.fixedSamples = std::move(updated.fixedSamples);
         observation.fitsStokesEdited = false;
         observation.stokesOverrides = 0;
         observation.samplesEdited = true;

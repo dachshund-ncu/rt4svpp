@@ -226,8 +226,14 @@ void spectral_container::requestIntegration(IntegrationSelection selection)const
                         }
                         const auto choice = chooseIntegral(integralModel_, epoch.smoothing);
                         for (std::size_t pol = 0; pol < polarizationCount; ++pol) {
+                            auto weights = it->second;
+                            if (!epoch.fixedSamples[pol].empty()) {
+                                const auto [first,last] = result.selection.channelsFor(epoch);
+                                if (first) weights = spectral_analysis::integralFactors(
+                                    axis, first, last, 0, epoch.fixedSamples[pol]);
+                            }
                             const double rms = epoch.rms[pol];
-                            double error = std::isfinite(rms) && rms >= 0 ? rms * it->second.independent : NAN;
+                            double error = std::isfinite(rms) && rms >= 0 ? rms * weights.independent : NAN;
                             if (std::isfinite(error) && !std::isfinite((*result.flux)[pol][i])) {
                                 const auto [first,last] = result.selection.channelsFor(epoch);
                                 int valid = 0;
@@ -238,7 +244,7 @@ void spectral_container::requestIntegration(IntegrationSelection selection)const
                             const bool supported = epoch.smoothing != Smoothing::Conflict &&
                                                    epoch.smoothing != Smoothing::Unsupported;
                             const double corrected = supported && std::isfinite((*result.flux)[pol][i]) &&
-                                std::isfinite(rms) && rms >= 0 ? rms * it->second.hanning : NAN;
+                                std::isfinite(rms) && rms >= 0 ? rms * weights.hanning : NAN;
                             (*independent)[pol][i] = error;
                             (*hanning)[pol][i] = corrected;
                             (*errors)[pol][i] = choice.effective == IntegralModel::Hanning ? corrected : error;

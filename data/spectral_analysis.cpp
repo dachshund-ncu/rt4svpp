@@ -513,6 +513,14 @@ void deriveStokes(Observation& observation)
 {
     const auto mode = observation.format == ObservationFormat::Avr ? ExactStorage::Full : observation.stokesStorage;
     auto stokes = SampleRow::stokes(observation.flux[Lhc], observation.flux[Rhc], mode);
+    if (!observation.fixedSamples[Lhc].empty()) {
+        // A derived value is deterministic only where both inputs are fixed.
+        auto mask = observation.fixedSamples[Lhc];
+        for (std::size_t i = 0; i < mask.size(); ++i)
+            mask[i] = mask[i] && observation.fixedSamples[Rhc][i];
+        observation.fixedSamples[StokesI] = mask;
+        observation.fixedSamples[StokesV] = std::move(mask);
+    }
     observation.flux[StokesI] = std::move(stokes[0]);
     observation.flux[StokesV] = std::move(stokes[1]);
     observation.fitsStokesEdited = false;

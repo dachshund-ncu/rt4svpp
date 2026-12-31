@@ -151,7 +151,14 @@ struct Observation
     std::string filename;
     std::string absolutePath;
     Smoothing smoothing = Smoothing::Unknown;
+    // Compact symmetric read mask until the first edit. After a shift the
+    // fixed samples can be anywhere, independently for each polarization.
     int zeroedEdges = 0;
+    std::array<std::vector<bool>, polarizationCount> fixedSamples;
+    bool fixed(std::size_t pol, std::size_t channel) const {
+        if (!fixedSamples[pol].empty()) return fixedSamples[pol][channel];
+        return channel < std::size_t(zeroedEdges) || channel + zeroedEdges >= channels.size();
+    }
     ObservationFormat format = ObservationFormat::Fits;
     bool samplesEdited = false;
     bool fitsStokesEdited = false;

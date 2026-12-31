@@ -5,6 +5,7 @@
 #include <fitsio.h>
 
 #include <algorithm>
+#include <random>
 #include <thread>
 #include <chrono>
 #include <cmath>
@@ -576,6 +577,67 @@ void checkEditedReload(const Observation& edited, const Observation& reloaded)
     require(reloaded.rms == edited.rms && !reloaded.dirty(), "Reload left stale derived data or edit state");
 }
 
+void testRotation(const fs::path& root, const fs::path& fixture)
+{
+    const auto path = root / "rotation.fits";
+    fs::copy_file(fixture, path);
+    fitsfile* handle = nullptr;
+    int status = 0;
+    fits_open_file(&handle, path.string().c_str(), READWRITE, &status);
+    fits_movabs_hdu(handle, 2, nullptr, &status);
+    double impulse = 1234.5;
+    fits_write_col(handle, TDOUBLE, 1, 2048 - maskedEdgeChannels, 1, 1, &impulse, &status);
+    fits_close_file(handle, &status);
+    require(!status, "Could not stage rotation impulse");
+    for (unsigned selection : {1u, 2u, 4u, 8u, 15u}) {
+        spectral_container data;
+        data.load({path.u8string()});
+        require(data.canReload(), "Rotation regression requires a file-backed input");
+        const auto initial = data.observation(0);
+        const int n = int(initial.channels.size());
+        require(initial.flux[Lhc][maskedEdgeChannels] == impulse, "Invalid native impulse");
+        int total = 0;
+        const auto step = [&](int k) {
+            data.rotate(1, std::abs(k), k >= 0, selection&1, selection&2, selection&4, selection&8);
+            total = ((total + k) % n + n) % n;
+            const auto& row = data.observation(0);
+            require(row.velocityKmPerSecond == initial.velocityKmPerSecond, "Rotation changed velocity");
+            for (int i = 0; i < n; ++i) {
+                const int source = (i + total) % n;
+                const double left = initial.flux[Lhc][selection&4 ? source : i];
+                const double right = initial.flux[Rhc][selection&8 ? source : i];
+                const double expected[] = {
+                    selection&1 ? initial.flux[StokesI][source] : (left + right) / 2.,
+                    selection&2 ? initial.flux[StokesV][source] : (right - left) / 2., left, right};
+                for (int pol = 0; pol < 4; ++pol)
+                    require(row.flux[pol][i] == expected[pol], "Native modulo permutation mismatch");
+                require(row.fixed(Lhc, i) == initial.fixed(Lhc, selection&4 ? source : i),
+                        "Rotated fixed sample lost its provenance");
+            }
+        };
+        step(0); step(n);
+        require(!data.hasEdits(), "Identity operation dirtied file");
+        for (int k : {1, -1, 10, -5, 20, -25, 10, 20, 30, -60, 8195, -8195}) step(k);
+        std::mt19937 random(106);
+        for (int i = 0; i < 80; ++i) step(int(random()%100001)-50000);
+        step(-total);
+        require(data.observation(0).flux == initial.flux, "Not reversible");
+        if (selection == 15) {
+            data.saveModifiedEpochs();
+            require(data.observation(0).flux == initial.flux, "Returned impulse changed on write");
+            step(1);
+            const auto edges = rawFitsEdges(path);
+            data.saveModifiedEpochs();
+            require(rawFitsEdges(path) == edges && data.observation(0).flux[Lhc][maskedEdgeChannels-1] == 0.,
+                    "Physical or decoded FITS edge changed unexpectedly");
+            const auto saved = data.observation(0);
+            data.reload();
+            checkEditedReload(saved, data.observation(0));
+            require(data.saveModifiedEpochs().empty(), "Repeated save reapplied edit");
+        }
+    }
+}
+
 void testLoading(const fs::path& root, const fs::path& early, const fs::path& late)
 {
     const auto tied = root / "tied.fits";
@@ -741,6 +803,7 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
             original.flux[StokesI][24] != (original.flux[Lhc][24] + original.flux[Rhc][24]) / 2.,
             "AVR Stokes were reconstructed instead of read independently");
     avrData.rotate(1, 1, true, true, false, false, false);
+    require(avrData.observation(0).flux[StokesI][23] == 1., "AVR rotation erased a sample");
     require(avrData.observation(0).flux[StokesI][24] == 1.001 &&
             avrData.observation(0).flux[StokesV][24] == 2., "AVR Stokes I edit changed another polarization");
     require(avrData.saveModifiedEpochs() == std::vector<std::string>{avr.u8string()}, "AVR save reported wrong paths");
@@ -777,8 +840,15 @@ void testWriteBack(const fs::path& root, const fs::path& early, const fs::path& 
     require(fitsData.saveModifiedEpochs() == std::vector<std::string>{late.u8string()} &&
             !fitsData.hasEdits() && readFile(early) == earlyBytes && readFile(late) != lateBytes &&
             rawFitsEdges(late) == rawEdges, "Saving the last sorted FITS epoch changed the wrong data");
+    const auto published = fitsData.observation(1);
     fitsData.reload();
-    checkEditedReload(edited, fitsData.observation(1));
+    checkEditedReload(published, fitsData.observation(1));
+    for (std::size_t channel = 0; channel < edited.channels.size(); ++channel) {
+        const bool edge = channel < maskedEdgeChannels || channel + maskedEdgeChannels >= edited.channels.size();
+        for (std::size_t pol = 0; pol < polarizationCount; ++pol)
+            require(fitsData.observation(1).flux[pol][channel] == (edge ? 0. : edited.flux[pol][channel]),
+                    "Read-back differs from final mask");
+    }
 
     fitsData.rotate(1);
     fitsData.rotate(2);
@@ -812,6 +882,11 @@ void testCalibration(const fs::path& root)
     data.loadRHCCaltab(rhcCalibration.u8string());
     expectError([&] { data.loadLHCCaltab(invalidCalibration.u8string()); }, "Invalid calibration row");
     const auto original = data.observation(0);
+    data.rotate(1, 1, true, true, false, false, false);
+    expectError([&] { data.calibrateAll(); }, "independently edited");
+    require(data.observation(0).flux[StokesI][23] == original.flux[StokesI][24],
+            "Calibration overwrote independent AVR Stokes");
+    data.reload();
     data.setNormalizationCoeffs(100, 100);
     data.calibrateAll();
     const auto& calibrated = data.observation(0);
@@ -1280,6 +1355,7 @@ int main(int argc, char** argv)
         testLegacyNumericKeywords(output, early);
         testMetadata(output, early, late);
         testParallelLoading(output, early, late);
+        testRotation(output, early);
         testWriteBack(output, early, late);
         testCalibration(output);
         testExportErrors(output, early);

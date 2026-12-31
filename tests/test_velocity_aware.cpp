@@ -54,6 +54,16 @@ int main(int argc,char** argv)
         descendingResult.epochs[0].native.minimum==-2 && descendingResult.epochs[0].native.maximum==1 &&
         descendingResult.epochs[0].flux[StokesI]==-.5 && descendingResult.epochs[1].flux[StokesI]==-.5,
         "Descending AOV selected wrong samples");
+    for (int epoch : {1,2}) {
+        const auto initial=descendingData.observation(epoch-1);
+        descendingData.rotate(epoch,5);
+        const auto& shifted=descendingData.observation(epoch-1);
+        require(initial.velocityKmPerSecond==shifted.velocityKmPerSecond,"Axis changed");
+        for (int channel=0;channel<4;++channel)
+            require(shifted.flux[Lhc][channel]==initial.flux[Lhc][(channel+1)%4],"Axis-dependent rotation");
+        descendingData.rotate(epoch,5,false);
+        require(shifted.flux[Lhc]==initial.flux[Lhc],"Axis-dependent inverse");
+    }
     auto invalid=reverse;
     invalid.velocityKmPerSecond={-1e308,-1e307,1e307,1e308}; // first and last are finite
     invalid.velocityKmPerSecond={-1.7e308,-1e308,1e308,1.7e308};
@@ -158,6 +168,16 @@ int main(int argc,char** argv)
     rejected([&]{data.saveDynamicSpectrumToFile(1,8,1,30,false);});
     rejected([&]{data.averageVelocityInterval(1,-1);});
     rejected([&]{data.rotate(8);});
+    for (int epoch=1;epoch<=7;++epoch) {
+        const auto initial=data.observation(epoch-1);
+        data.rotate(epoch,8195);
+        const auto& shifted=data.observation(epoch-1);
+        for (std::size_t channel=0;channel<initial.channels.size();++channel)
+            require(shifted.flux[Lhc][channel]==initial.flux[Lhc][(channel+8195)%initial.channels.size()],
+                    "Rotation did not follow native coverage");
+        data.rotate(epoch,8195,false);
+        require(initial.flux==shifted.flux,"Mixed grid inverse");
+    }
     std::ofstream flags(directory/"flags.txt");flags<<"disjoint.fits\n";flags.close();
     data.load({(directory/"list-8").string()},directory,"flags.txt",observation_io::SelectionKind::Automatic);
     require(data.size()==7 && reference.epochs.size()==8 && reference.epochs[6].observationPath.find("disjoint")!=std::string::npos,"Snapshot/flags");
