@@ -175,7 +175,7 @@ TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,
     auto* checkRow=new QHBoxLayout;checkRow->addWidget(markers);checkRow->addWidget(errorBars);detailLayout->addLayout(checkRow);detailLayout->addWidget(modelOverlay);
     heading(detailLayout,tr("Export"));
     auto addExport=[&](QString text,auto fn){auto* button=new QPushButton(text,details);button->setProperty("analysisIcon","file-output");connect(button,&QPushButton::clicked,this,fn);detailLayout->addWidget(button);exports_.push_back(button);};
-    addExport(tr("Export periodogram"),&TimeSeriesWidget::exportPeriodogram);addExport(tr("Export spectral window"),&TimeSeriesWidget::exportWindow);addExport(tr("Export folded samples"),&TimeSeriesWidget::exportFolded);
+    addExport(tr("Periodogram table"),&TimeSeriesWidget::exportPeriodogram);addExport(tr("Spectral window table"),&TimeSeriesWidget::exportWindow);addExport(tr("Phase-folded data table"),&TimeSeriesWidget::exportFolded);
     auto* zoom=new QToolButton(this);zoom->setText(tr("Reset zoom"));zoom->setToolTip(tr("Reset zoom"));zoom->setAccessibleName(tr("Reset zoom"));zoom->setProperty("analysisIcon","maximize");connect(zoom,&QToolButton::clicked,this,&TimeSeriesWidget::resetZoom);buttons->addWidget(zoom);
     logarithmicX=new QCheckBox(tr("Logarithmic X scale"),this);logarithmicX->setObjectName("logarithmicXScale");buttons->addWidget(logarithmicX);
     connect(logarithmicX,&QCheckBox::toggled,this,&TimeSeriesWidget::setLogarithmicX);

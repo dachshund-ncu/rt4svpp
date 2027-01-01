@@ -39,6 +39,7 @@ public:
     rt4plot::ColorMapping& colorMapping() { return colorMapping_; }
     const rt4plot::DatasetView& nativeView() const { return nativeView_; }
     // Velocity first, then time, matching the physical axes of 3D Spectrum.
+    std::optional<rt4plot::Range> analysisVelocity;
     std::array<rt4plot::Range,2> physicalViewport() const;
     void setPhysicalViewport(rt4plot::Range velocity,rt4plot::Range time);
     double previewPreparationMs()const{return previewPreparationMs_;}
@@ -161,6 +162,7 @@ signals:
 
 public slots:
     void resetHeatMap();
+    void resetAnalysisRange();
     void updateHeatMap();
         void setMinVelOnHeatMap();
         void setMaxVelOnHeatMap();
@@ -210,6 +212,8 @@ private:
     QPointF nativeCoordinate(QPointF pixel) const;
     QWidget* activeCanvas() const;
     bool eventFilter(QObject* watched, QEvent* event) override;
+    QAction* resetAnalysis = new QAction(this);
+    void showAnalysisRange();
     void resetZoom();
     QAction* resetZoomAction = new QAction(this);
     bool panning = false;

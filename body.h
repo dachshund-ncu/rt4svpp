@@ -200,6 +200,8 @@ private:
     std::vector<spectral_container::VelocityAverage> aovResults() const;
     void setupAovForm();
     ProfileControls* profileControls = nullptr;
+    QAction* lastSampling = new QAction(tr("Last integration sampling…"),this);
+    void rememberSampling(spectral_container::IntegrationSelection selection,int first,int last);
     void setupIntegrationForm();
     std::shared_ptr<const spectral_container::IntegrationResult> obtainIntegration(spectral_container::IntegrationSelection);
     bool collectProfiles(ProfileControls*, std::shared_ptr<const spectral_container::IntegrationResult> displayed = {});

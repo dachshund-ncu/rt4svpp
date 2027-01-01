@@ -3,6 +3,7 @@
 #include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "light_curve_widget.h"
+#include <QStyleOptionViewItem>
 #include "heat_map_widget.h"
 #include "light_curve_plot.h"
 #include "custom_ui_elements.h"
@@ -103,17 +104,27 @@ light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::Reso
     auto* analyze=new QPushButton(tr("Periodogram"),controls);analyze->setObjectName("openPeriodogram");analyze->setProperty("buttonRole","primary");analyze->setProperty("curveIcon","chart-no-axes-combined");listLayout->addWidget(analyze);
     analyze->setEnabled(false);
     connect(analyze,&QPushButton::clicked,this,[this]{openAnalysis();});
-    connect(curveList,&QListWidget::currentRowChanged,this,[this,analyze](int row){
+    auto refreshSource=[this,analyze]{
+        const int row=curveList->currentRow();
         const bool valid=row>=0 && row<int(curves.size());
-        analyze->setEnabled(valid);
-        analyze->setText(valid ? tr("Periodogram · [%1]").arg(curves[row].result->id) : tr("Periodogram"));
-        analyze->setToolTip(valid ? curveList->item(row)->text() : QString());
+        auto* item=valid ? curveList->item(row) : nullptr;
+        const bool available=item && item->data(Qt::UserRole).toBool();
+        QString text=tr("Periodogram");
+        if(item) {
+            text+=tr(" · [%1]").arg(curves[row].result->id);
+            if(!available) text+=tr(" unavailable");
+            else if(item->checkState()!=Qt::Checked) text+=tr(" hidden");
+        }
+        analyze->setEnabled(available);
+        analyze->setText(text);
+        analyze->setToolTip(item ? item->text() : tr("Select a curve in the legend or list."));
         style();
-    });
+    };
+    connect(curveList,&QListWidget::currentRowChanged,this,refreshSource);
     connect(curveList,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){
         groups_->setCurrentText(curves.at(curveList->row(item)).group);
     });
-    connect(curveList,&QListWidget::itemChanged,this,[this](QListWidgetItem*){style();});
+    connect(curveList,&QListWidget::itemChanged,this,refreshSource);
     connect(curveList,&QListWidget::customContextMenuRequested,this,[this](const QPoint& point){showCurveMenu(curveList->viewport()->mapToGlobal(point));});
     controls->setMinimumWidth(238);controls->setMaximumWidth(330);layout->addWidget(controls);
     plot->xAxis->setLabel(tr("MJD"));
@@ -125,6 +136,10 @@ light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::Reso
     plot->installEventFilter(this);
 
     panels=new LightCurvePanels(plot,plotLayout,groups_);
+    panels->selectSource=[this](unsigned id){
+        for(int i=0;i<int(curves.size());++i)
+            if(curves[i].result->id==id){curveList->setCurrentRow(i);return;}
+    };
     decimal_year_axis::install(plot);
     darthMode(true);
 }
@@ -229,6 +244,19 @@ bool light_curve_widget::eventFilter(QObject* watched, QEvent* event)
 {
     if(watched==curveViewport_&&event->type()==QEvent::MouseButtonPress) {
         auto* mouse=static_cast<QMouseEvent*>(event);
+        // QListWidget normally moves the current row before toggling its check box.
+        const auto point=mouse->position().toPoint();
+        auto* item=curveList->itemAt(point);
+        if(item && mouse->button()==Qt::LeftButton) {
+            QStyleOptionViewItem option;
+            option.initFrom(curveList);
+            option.rect=curveList->visualItemRect(item);
+            option.features=QStyleOptionViewItem::HasCheckIndicator;
+            if(curveList->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator,&option,curveList).contains(point)) {
+                item->setCheckState(item->checkState()==Qt::Checked ? Qt::Unchecked : Qt::Checked);
+                return true;
+            }
+        }
         if(mouse->button()==Qt::RightButton){showCurveMenu(mouse->globalPosition().toPoint());return true;}
     }
     if(watched==curveViewport_&&event->type()==QEvent::ContextMenu)return true;
@@ -431,6 +459,7 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     if (snapshot->profile) description+=tr("\nObservations %1–%2")
         .arg(snapshot->profile->epochs.front().observationNumber).arg(snapshot->profile->epochs.back().observationNumber);
     auto* item=new QListWidgetItem(description,curveList);
+    item->setData(Qt::UserRole,available>0);
     item->setFlags(item->flags()|Qt::ItemIsUserCheckable);
     item->setCheckState(Qt::Checked);
     auto tooltip=description+"\n"+QString::fromUtf8(snapshot->observable().method);
@@ -438,7 +467,7 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     if (units.mixed()) tooltip+="\n"+QString::fromStdString(units.warning());
     if (snapshot->kind == Kind::VelocityIntegral) tooltip+="\n"+integralDescription(*snapshot->profile);
     item->setToolTip(tooltip);
-    curveList->setCurrentRow(curveList->count()-1);
+    if(curveList->count()==1) curveList->setCurrentRow(0);
     style();
     updateSelection();
 
@@ -463,6 +492,7 @@ void light_curve_widget::showCurveMenu(const QPoint& global)
     if(curveList->currentRow()<0)return;
     QMenu menu(this);
     auto* periodogram=menu.addAction(tr("Periodogram"));
+    periodogram->setEnabled(curveList->currentItem()->data(Qt::UserRole).toBool());
     auto* intervals=menu.addAction(tr("Experimental profile intervals…"));
     intervals->setEnabled(curves.at(curveList->currentRow()).result->kind>=light_curve::Kind::VelocityCentroid);
     auto* save=menu.addAction(tr("Export selected curve…"));
@@ -477,7 +507,7 @@ void light_curve_widget::showCurveMenu(const QPoint& global)
 TimeSeriesWidget* light_curve_widget::openAnalysis()
 {
     const int row=curveList->currentRow();
-    if(row<0||row>=int(curves.size()))return nullptr;
+    if(row<0||row>=int(curves.size())||!curveList->item(row)->data(Qt::UserRole).toBool())return nullptr;
     if(tabs->count()>=13){QMessageBox::warning(this,tr("Analysis tabs"),tr("Close an analysis tab before opening another (12 tab limit)."));return nullptr;}
     const auto& curve=curves[row];
     const auto label=tr("Curve %1 · %2").arg(curve.result->id).arg(curve.graph->name());
@@ -503,6 +533,7 @@ void light_curve_widget::removeCurve(int index)
 {
     if(index<0||index>=int(curves.size()))return;
     QSignalBlocker block(curveList);
+    const int current=curveList->currentRow();
     plot->removePlottable(curves[index].errors);plot->removeGraph(curves[index].graph);
     const auto group=curves[index].group;
     curves.erase(curves.begin()+index);
@@ -512,7 +543,7 @@ void light_curve_widget::removeCurve(int index)
         cameras_.remove(group);
         groups_->setVisible(!panels->multi() && groups_->count()>1);
     }
-    curveList->setCurrentRow(curves.empty()?-1:std::min(index,int(curves.size())-1));
+    curveList->setCurrentRow(current==index ? -1 : current-(current>index));
     block.unblock();emit curveList->currentRowChanged(curveList->currentRow());style();
 }
 void light_curve_widget::removeSelected(){removeCurve(curveList->currentRow());}
@@ -574,7 +605,7 @@ void light_curve_widget::style()
             if(curve.units.mixed()) key+="|"+QString::number(curve.result->id);
             else if(curve.units.declared.empty()) key+="|unknown";
         }
-        traces.append({curve.result->id,key,title,curve.group,unit,int(group),curve.graph,curve.errors,curve.bounds,checked});
+        traces.append({curve.result->id,key,title,curve.group,unit,int(group),curve.graph,curve.errors,curve.bounds,checked,curveList->currentRow()==int(i)});
         if (curve.result->intervals)
             traces.last().interval=[source=curve.result,order=curve.order](std::size_t j){
                 const auto i = order ? order->at(j) : j;

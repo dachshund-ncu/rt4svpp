@@ -2031,6 +2031,7 @@ private slots:
         for (auto snapshot : collect(data,*result,2,99,StokesI,
                                      {Kind::VelocityIntegral,Kind::Fwhm,Kind::PeakVelocity,Kind::VelocityCentroid}))
             lc->addSnapshot(snapshot);
+        lc->curveList->setCurrentRow(3);
         requestIntervals();
         auto* cached=static_cast<rt4plot::ErrorSeries*>(plot->plottable(plot->graphCount()+3));
         QCOMPARE(cached->data()->size(),std::size_t(98));
@@ -2185,6 +2186,10 @@ private slots:
         QVERIFY(!diagnostics->isChecked());
         window.openWDSection();
         auto* form = window.exDynspWidget;
+        QCOMPARE(form->startEpochSpinBox->value(),1);
+        QCOMPARE(form->endEpochSpinBox->value(),31);
+        QVERIFY(form->lower->text().toDouble()!=low);
+        form->useViewport->click();
         capture(form,"native-export");
         QCOMPARE(form->mode->currentIndex(),0);
         QVERIFY(form->lower->isVisible() && form->upper->isVisible());
@@ -2220,6 +2225,7 @@ private slots:
 
         QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
         window.openWDSection();
+        form->useViewport->click();
         QCOMPARE(form->startEpochSpinBox->value(),3);
         form->mode->setCurrentIndex(1);
         const auto path = QString::fromStdString(data.getDynSpecFileName(3,6));
@@ -2265,6 +2271,8 @@ private slots:
         QCOMPARE(plot->yAxis->range(),initial);
         const auto started=data.integrationMetrics().started;
         window.openIntegrateSection();
+        QCOMPARE(window.integrationExportMode->currentIndex(),0);
+        window.intWidget->findChild<QPushButton*>("integrationUseViewport")->click();
         QCOMPARE(window.integrationExportMode->currentIndex(),1);
         auto verifyBounds=[&](rt4plot::Range range){
             QCOMPARE(window.integrationExportLower->text(),QString::number(range.lower,'g',17));
@@ -2303,6 +2311,19 @@ private slots:
         });
         window.intWidget->make->click();
         QVERIFY(QFileInfo::exists(output.filePath("viewport.csv")));
+        auto* sampling=window.findChild<QAction*>("lastIntegrationSampling");
+        QVERIFY(sampling && sampling->isEnabled());
+        sampling->trigger();
+        auto* report=window.findChild<QMessageBox*>("integrationSamplingReport");
+        QVERIFY(report);
+        const auto rows=report->detailedText().split('\n');
+        QCOMPARE(rows.size(),int(data.size()));
+        for(int i=0;i<rows.size();++i) {
+            const auto [a,b]=Selection::velocity(current.lower,current.upper).channelsFor(data.observation(i));
+            QVERIFY(rows[i].startsWith(QString("E%1 · MJD").arg(i+1)));
+            QVERIFY(rows[i].contains(a ? QString("ch %1–%2").arg(a).arg(b) : QString("No native centers")));
+        }
+        report->accept();
         const auto result=data.cachedIntegration(Selection::velocity(current.lower,current.upper));
         QVERIFY(result);
         QCOMPARE((*result->flux)[StokesI].size(),data.size());
@@ -2311,9 +2332,25 @@ private slots:
         data.exportIntegration(*result,false,output.filePath("direct.csv").toStdString());
         QCOMPARE(exported,contents(output.filePath("direct.csv")));
         QCOMPARE(data.integrationMetrics().started,started+1);
-        window.openIntegrateSection(); // a new open snapshots the latest camera
-        QCOMPARE(window.integrationExportMode->currentIndex(),1);
+        window.openIntegrateSection();
+        QCOMPARE(window.integrationExportMode->currentIndex(),0);
+        useViewport->click();
         verifyBounds(initial);
+        auto* map=window.dynspecWidget;
+        map->setMapPressed(1,63);
+        map->setMinVelOnHeatMap();
+        const auto selected=map->analysisVelocity;
+        QVERIFY(selected);
+        map->resetHeatMap();
+        QVERIFY(map->analysisVelocity==selected);
+        window.openIntegrateSection();
+        QCOMPARE(window.integrationExportMode->currentIndex(),1);
+        verifyBounds(*selected);
+        plot->yAxis->setRange(current);
+        map->resetAnalysisRange();
+        QCOMPARE(plot->yAxis->range(),current);
+        QVERIFY(!map->analysisVelocity);
+        verifyBounds(*selected);
         QCOMPARE(data.integrationMetrics().started,started+1);
         window.closeIntegrateSection();
     }
@@ -2337,7 +2374,7 @@ private slots:
         QCOMPARE(rms->intVsTime->graph(0)->data()->size(),int(data.size()));
         data.setExportFormat(spectral_container::ExportFormat::Csv,',');data.setIncludeVelocityInfo(true);
         QTemporaryDir out;QVERIFY(out.isValid());
-        window.openIntegrateSection();QCOMPARE(window.integrationExportMode->currentIndex(),1);
+        window.openIntegrateSection();QCOMPARE(window.integrationExportMode->currentIndex(),0);
         window.integrationExportMode->setCurrentIndex(0);
         QVERIFY(window.intWidget->make->isEnabled());
         const auto capture=qEnvironmentVariable("RT4SVPP_TEST_SCREENSHOTS");
@@ -5684,6 +5721,9 @@ private slots:
         QCOMPARE(plot->xAxis->range(), epochs);
         QCOMPARE(plot->yAxis->range(), velocities);
         QTRY_COMPARE(MapProbe{*view}.dataRange(), fullColors);
+        QCOMPARE(view->minObsNumber, 1UL);
+        QCOMPARE(view->minRangeVelIndex, 150UL);
+        view->findChild<QAction*>("resetAnalysisRange")->trigger();
         QCOMPARE(view->minObsNumber, 0UL);
         QCOMPARE(view->minRangeVelIndex, 0UL);
         QCOMPARE(view->xIndex, 0UL);
@@ -6982,6 +7022,14 @@ private slots:
         lc->addCurve(amplitude,StokesI);
         for (auto k : {Kind::VelocityIntegral,Kind::VelocityCentroid,Kind::Fwhm,Kind::PeakVelocity})
             lc->addSnapshot({k,StokesI,data.dataRevision(),nullptr,profile});
+        auto unavailable=std::make_shared<light_curve::Profile>(*profile);
+        for(auto& row:unavailable->epochs) row.diagnostics.fwhm=NAN;
+        lc->addSnapshot({Kind::Fwhm,StokesI,data.dataRevision(),nullptr,unavailable});
+        lc->curveList->setCurrentRow(6);
+        QVERIFY(!lc->openAnalysis());
+        auto* analyze=lc->findChild<QPushButton*>("openPeriodogram");
+        QVERIFY(!analyze->isEnabled() && analyze->text().contains("unavailable"));
+        lc->removeLast();
         TimeSeriesWidget* first=nullptr;
         for (int row=0; row<6; ++row) {
             lc->curveList->setCurrentRow(row);
@@ -7129,8 +7177,22 @@ private slots:
         collection->addCurve(first,StokesV);collection->addCurve(second,StokesI);
         QCOMPARE(collection->curveCount(),std::size_t(2));
         QCOMPARE(collection->plot->graph(0)->data()->size(),int(sourceSize)); // no ordinary dedup
-        collection->curveList->setCurrentRow(0);
+        QCoreApplication::processEvents();
+        auto* key=collection->findChild<QLabel*>("panelReadout")->parentWidget();
+        QVERIFY(key->isVisible());
         QCOMPARE(collection->curveList->currentRow(),0);
+        collection->curveList->setCurrentRow(1);
+        QTest::mouseClick(key,Qt::LeftButton,Qt::NoModifier,QPoint(16,key->height()/2));
+        QCOMPARE(collection->curveList->currentRow(),0);
+        auto* list=collection->curveList;
+        auto* otherRow=list->item(1);
+        QCOMPARE(list->item(0)->checkState(),Qt::Checked);
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,
+                          QPoint(8,list->visualItemRect(otherRow).center().y()));
+        QCOMPARE(otherRow->checkState(),Qt::Unchecked);
+        QCOMPARE(list->currentRow(),0);
+        list->item(0)->setCheckState(Qt::Unchecked);
+        QVERIFY(collection->findChild<QPushButton*>("openPeriodogram")->text().contains("hidden"));
         QTimer::singleShot(0,&window,[] {
             if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())){
                 for(auto* action:menu->actions())if(action->text()=="Periodogram"){menu->setActiveAction(action);QTest::keyClick(menu,Qt::Key_Return);return;}
@@ -7313,6 +7375,11 @@ private slots:
         });
         QTest::mouseClick(periodPlot,Qt::LeftButton,Qt::NoModifier,click);
         QCOMPARE(analysis->selectedPeriod->text().toDouble(),1/nearest->frequency);
+        // Removing the source leaves no implicit replacement, even with a neighbor.
+        collection->curveList->setCurrentRow(1);
+        collection->removeLast();
+        QCOMPARE(collection->curveList->currentRow(),-1);
+        QVERIFY(!collection->openAnalysis());
         // Ordinary curve removal does not invalidate shared analysis snapshot.
         collection->clear();QCOMPARE(collection->curveCount(),std::size_t(0));QCOMPARE(collection->tabs->count(),3);
         QVERIFY(analysis->currentResult());QCOMPARE(analysis->source()->size(),sourceSize);
