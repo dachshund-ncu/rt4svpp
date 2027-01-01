@@ -3,6 +3,7 @@
 #include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "light_curve_widget.h"
+#include "mjd_display.h"
 #include <QStyleOptionViewItem>
 #include "heat_map_widget.h"
 #include "light_curve_plot.h"
@@ -117,7 +118,7 @@ light_curve_widget::light_curve_widget(spectral_container* dataset,rt4plot::Reso
         }
         analyze->setEnabled(available);
         analyze->setText(text);
-        analyze->setToolTip(item ? item->text() : tr("Select a curve in the legend or list."));
+        analyze->setToolTip(item ? item->toolTip() : tr("Select a curve in the legend or list."));
         style();
     };
     connect(curveList,&QListWidget::currentRowChanged,this,refreshSource);
@@ -232,7 +233,7 @@ QString light_curve_widget::measurementTip(const QPoint& position) const
     const auto m=source.sample(index);
     const auto error=std::isfinite(m.uncertainty) ? tr(" ± %1").arg(m.uncertainty,0,'g',8) : QString();
     QString tip=tr("[%1] %2\nObservation %3 · MJD %4\n%5%6 %7\n%8 channels · %9 to %10 km/s")
-        .arg(source.id).arg(closest->graph->name()).arg(m.observationNumber).arg(m.mjd,0,'g',17)
+        .arg(source.id).arg(closest->detailedName).arg(m.observationNumber).arg(m.mjd,0,'g',17)
         .arg(m.value,0,'g',12).arg(error,QString::fromStdString(source.unit(source.amplitudeUnits(index))))
         .arg(m.native.count).arg(m.native.minimum,0,'g',12).arg(m.native.maximum,0,'g',12);
     if (source.intervals) tip+="\n"+intervalTip(source,index);
@@ -368,7 +369,7 @@ void light_curve_widget::changeIntegralModel(IntegralModel model)
         });
         curve.bounds = {};
         curve.bounds.add(curve.graph,curve.errors,true);
-        curveList->item(int(i))->setToolTip(integralDescription(*profile));
+        curveList->item(int(i))->setToolTip(curve.detailedDescription+"\n"+integralDescription(*profile));
     }
     style();
 }
@@ -434,14 +435,25 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
             tr("%1 to %2 km/s").arg(sel.lower,0,'g',10).arg(sel.upper,0,'g',10);
         const auto title=snapshot->kind==Kind::VelocityIntegral ? tr("Integral") :
             QString::fromUtf8(snapshot->observable().title);
-        name=tr("%1 %2 · %3").arg(title,range,pol);
+        name=tr("%1 %2").arg(title,range);
     } else {
         const auto& a=*snapshot->amplitude;
-        name=snapshot->kind==Kind::VelocityAverage ? tr("AOV · %1–%2 km/s · %3")
-            .arg(a.lowerVelocity,0,'f',6).arg(a.upperVelocity,0,'f',6).arg(pol) :
-            tr("Velocity %1 km/s · %2").arg(a.centralVelocity,0,'f',6).arg(pol);
+        name=snapshot->kind==Kind::VelocityAverage ? tr("AOV · %1–%2 km/s")
+            .arg(a.lowerVelocity,0,'f',6).arg(a.upperVelocity,0,'f',6) :
+            tr("Velocity %1 km/s").arg(a.centralVelocity,0,'f',6);
     }
-    graph->setName(name);
+    auto time = [&](bool detailed) {
+        if (!count) return tr("No finite MJD");
+        return tr("MJD %1").arg(mjd_display::range(epoch(0).mjd,epoch(count-1).mjd,detailed));
+    };
+    const auto observations=tr("%1 obs.").arg(snapshot->size());
+    auto label = [&](QString coverage) {
+        coverage+=" · "+observations;
+        if (available!=snapshot->size()) coverage+=tr(" · %1 available").arg(available);
+        return tr("%1 · %2 · %3 · %4").arg(name,unit,coverage,pol);
+    };
+    const auto compact=time(false), detailed=time(true);
+    graph->setName(label(compact));
     auto* errors = new rt4plot::ErrorSeries(plot);
     errors->setDataPlottable(graph);
     if (snapshot->hasUncertainty()) {
@@ -453,12 +465,19 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     errors->setWhiskerWidth(3);
     light_curve_plot::Bounds added;
     added.add(graph, errors);
-    curves.push_back({snapshot,group,graph,errors,units,added,direct ? nullptr : order});
-    QString description=tr("[%1] %2\n%3 · %4 available, %5 unavailable")
-        .arg(snapshot->id).arg(name,unit).arg(available).arg(snapshot->size()-available);
-    if (snapshot->profile) description+=tr("\nObservations %1–%2")
-        .arg(snapshot->profile->epochs.front().observationNumber).arg(snapshot->profile->epochs.back().observationNumber);
-    auto* item=new QListWidgetItem(description,curveList);
+    const auto heading=tr("[%1] %2 · %3").arg(snapshot->id).arg(name,pol);
+    const auto availability=tr("%1 available, %2 unavailable").arg(available).arg(snapshot->size()-available);
+    auto description=heading+"\n"+unit+" · "+availability+"\n"+detailed+" · "+observations;
+    auto listText=heading+"\n"+compact+"\n"+observations+" · "+unit;
+    if (available!=snapshot->size() || snapshot->profile) listText+="\n"+availability;
+    if (snapshot->profile) {
+        const auto rows=tr("\nObservations %1–%2")
+            .arg(snapshot->profile->epochs.front().observationNumber).arg(snapshot->profile->epochs.back().observationNumber);
+        description+=rows;
+        listText+=rows;
+    }
+    curves.push_back({snapshot,group,label(detailed),description,graph,errors,units,added,direct ? nullptr : order});
+    auto* item=new QListWidgetItem(listText,curveList);
     item->setData(Qt::UserRole,available>0);
     item->setFlags(item->flags()|Qt::ItemIsUserCheckable);
     item->setCheckState(Qt::Checked);
@@ -511,10 +530,12 @@ TimeSeriesWidget* light_curve_widget::openAnalysis()
     if(tabs->count()>=13){QMessageBox::warning(this,tr("Analysis tabs"),tr("Close an analysis tab before opening another (12 tab limit)."));return nullptr;}
     const auto& curve=curves[row];
     const auto label=tr("Curve %1 · %2").arg(curve.result->id).arg(curve.graph->name());
-    auto* analysis=new TimeSeriesWidget(curve.result,label,dataset,&analysisPool_,nextAnalysis_,tabs,&plot->resources());
+    const auto sourceLabel=tr("Curve %1 · %2").arg(curve.result->id).arg(curve.detailedName);
+    const auto number=nextAnalysis_++;
+    auto* analysis=new TimeSeriesWidget(curve.result,label,sourceLabel,dataset,&analysisPool_,number,tabs,&plot->resources());
     if (map_) analysis->bindSelection(map_);
-    const auto tabLabel=tr("Periodogram %1 — %2").arg(nextAnalysis_++).arg(label);
-    const auto index=tabs->addTab(analysis,tabLabel);tabs->setTabToolTip(index,tabLabel);analysis->darthMode(dark);
+    const auto tabLabel=tr("Periodogram %1 — %2").arg(number).arg(label);
+    const auto index=tabs->addTab(analysis,tabLabel);tabs->setTabToolTip(index,tr("Periodogram %1 — %2").arg(number).arg(sourceLabel));analysis->darthMode(dark);
     tabs->setCurrentIndex(index);
     return analysis;
 }
@@ -605,7 +626,7 @@ void light_curve_widget::style()
             if(curve.units.mixed()) key+="|"+QString::number(curve.result->id);
             else if(curve.units.declared.empty()) key+="|unknown";
         }
-        traces.append({curve.result->id,key,title,curve.group,unit,int(group),curve.graph,curve.errors,curve.bounds,checked,curveList->currentRow()==int(i)});
+        traces.append({curve.result->id,key,title,curve.group,unit,curve.detailedName,int(group),curve.graph,curve.errors,curve.bounds,checked,curveList->currentRow()==int(i)});
         if (curve.result->intervals)
             traces.last().interval=[source=curve.result,order=curve.order](std::size_t j){
                 const auto i = order ? order->at(j) : j;
@@ -685,7 +706,7 @@ void light_curve_widget::applyIntervals(int index,std::shared_ptr<const profile_
     curve.bounds={};
     curve.bounds.add(curve.graph,curve.errors,true);
     auto* item=curveList->item(index);
-    item->setToolTip(item->text()+"\n"+(batch ? QString::fromLatin1(batch->options.method()) :
+    item->setToolTip(curve.detailedDescription+"\n"+(batch ? QString::fromLatin1(batch->options.method()) :
         tr("Right-click for experimental intervals"))+tr(" · unweighted analysis"));
 }
 

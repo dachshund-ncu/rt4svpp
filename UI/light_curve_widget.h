@@ -56,7 +56,7 @@ private:
     QPointF lastPan;
     struct Curve {
         std::shared_ptr<const light_curve::Snapshot> result;
-        QString group;
+        QString group, detailedName, detailedDescription;
         rt4plot::Series* graph;
         rt4plot::ErrorSeries* errors;
         AmplitudeUnitSummary units;

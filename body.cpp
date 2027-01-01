@@ -232,12 +232,17 @@ body::body(
             [this](int epoch, Polarization polarization) {
         ssWidget->addSpectrumToPlot(epoch, polarization);
     });
+    rms_sec_w->timeSource = dynspecWidget;
     connect(dynspecWidget, &heat_map_widget::addLightCurveRequested, this,
         [this](double, Polarization polarization) {
             runDataAction(this, tr("Light curve error"), [&] {
-                lightCurveWidget->addCurve(dynspecWidget->selectedLightCurve(), polarization);
+                const auto epochs = CurveTimeRange::choose(dynspecWidget,this,tr("Add to Light Curve"));
+                if (epochs) lightCurveWidget->addCurve(dynspecWidget->selectedLightCurve(epochs), polarization);
             });
         });
+    extractionTime = new CurveTimeRange(dynspecWidget,lcsExtractorWidget);
+    static_cast<QVBoxLayout*>(lcsExtractorWidget->layout())->insertWidget(2,extractionTime);
+    connect(extractionTime,&CurveTimeRange::validityChanged,lcsExtractorWidget->make,&QPushButton::setEnabled);
     setupAovForm();
     setupIntegrationForm();
     // -- RMS SELECTION --
@@ -607,7 +612,7 @@ void body::makeActions()
     makeSpectrumHMW->setText("Export spectrum");
     logScale->setText("Set log color scale");
     rotate_IVLR->setText("Rotate L/RHC together");
-    resetDS->setText("Reset heat map zoom");
+    resetDS->setText("Reset map and analysis range");
     normalize->setText("Normalize heat map");
     cancelNormalize->setText("Cancel normalization");
     showCV->setText("Show details");
@@ -884,7 +889,7 @@ void body::showShortcutHelp()
     addShortcut(dynspecWidget->xUpBorder_shrt->key(), tr("Set the last epoch to the selection"));
     addShortcut(dynspecWidget->yDownBorder_shrt->key(), tr("Set the lower velocity limit to the selection"));
     addShortcut(dynspecWidget->yUpBorder_shrt->key(), tr("Set the upper velocity limit to the selection"));
-    addShortcut(dynspecWidget->heatMapReset->key(), tr("Fit complete view without changing analysis bounds"));
+    addShortcut(dynspecWidget->heatMapReset->key(), tr("Reset map and analysis to all epochs and full native velocity coverage"));
 
     addHeading(tr("Observation properties"));
     addShortcut(QKeySequence::Copy, tr("Copy selected cells"));
@@ -1206,6 +1211,7 @@ void body::cancelNormalization()
  */
 void body::showExtractionWindow()
 {
+    extractionTime->reset();
     lcsExtractorWidget->startingChannelInt->setValue(dynspecWidget->yIndex+1 - 2);
     lcsExtractorWidget->endingChannelInt->setValue(dynspecWidget->yIndex+1 + 2);
     lcsExtractorWidget->setVisible(true);
@@ -1222,10 +1228,12 @@ void body::performExtraction()
         hideExtractionWindow();
         return;
     }
-    const auto destination = chooseExportPath(this, dataTable.getExtractedFileName(chns[0], chns[1]));
+    const auto epochs = extractionTime->selection();
+    if (!epochs) return;
+    const auto destination = chooseExportPath(this, dataTable.epochPath(dataTable.getExtractedFileName(chns[0], chns[1]),*epochs));
     if (!destination) return;
     if (!runDataAction(this, "Light curve export error", [&] {
-            dataTable.extractLCS4Pol(chns[0], chns[1], dataTable.includesIsoTime(), *destination);
+            dataTable.extractLCS4Pol(chns[0], chns[1], dataTable.includesIsoTime(), *destination, epochs);
         }))
         return;
     hideExtractionWindow();
@@ -1374,7 +1382,9 @@ bool body::collectProfiles(ProfileControls* controls,
     try {
         const auto kinds=controls->selected();
         const auto pol=static_cast<Polarization>(controls->polarization->currentIndex());
-        const int first=controls->first->value(), last=controls->last->value();
+        const auto epochs = controls->time->selection();
+        if (!epochs) return false;
+        const auto [first,last] = *epochs;
         dataTable.validateEpochRange(first,last);
         const auto revision=dataTable.dataRevision();
         if (displayed && displayed!=rms_sec_w->collectionResult()) return false;
@@ -1412,8 +1422,10 @@ void body::collectDisplayedIntegration()
     dialog.setProperty("appSurface","dialog");
     auto* layout=new QVBoxLayout(&dialog);
     layout->addWidget(new QLabel(rms_sec_w->activeIntegration->text(),&dialog));
-    auto* controls=new ProfileControls(&dialog);
-    controls->reset(int(dataTable.size()),dynspecWidget->selectedPolarization());
+    auto* time = new CurveTimeRange(dynspecWidget,&dialog);
+    layout->addWidget(time);
+    auto* controls=new ProfileControls(time,&dialog);
+    controls->reset(dynspecWidget->selectedPolarization());
     layout->addWidget(controls);
     auto* cancel=new QPushButton(tr("Cancel"),&dialog);
     layout->addWidget(cancel);
@@ -1430,19 +1442,21 @@ void body::integrate_time_series()
     try {
         const auto selection=integrationExportSelection();
         dataTable.validateIntegrationSelection(selection);
-        const auto destination=chooseExportPath(this,dataTable.getIntegrationFileName(selection));
+        const auto epochs = integrationTime->selection();
+        if (!epochs) return;
+        const auto destination=chooseExportPath(this,dataTable.epochPath(dataTable.getIntegrationFileName(selection),*epochs));
         if(!destination)return;
         auto result=obtainIntegration(selection);
         if (!result) return;
         if (integrationDiagnostics->isChecked()) {
             if (!runStagedExport(*destination, [&](const auto& path, const auto& progress) {
-                    dataTable.exportIntegration(*result, dataTable.includesIsoTime(), path, true, progress);
+                    dataTable.exportIntegration(*result, dataTable.includesIsoTime(), path, true, progress, epochs);
                     return true;
                 })) return;
         } else {
-            dataTable.exportIntegration(*result, dataTable.includesIsoTime(), *destination);
+            dataTable.exportIntegration(*result, dataTable.includesIsoTime(), *destination, false, {}, epochs);
         }
-        rememberSampling(selection,1,int(dataTable.size()));
+        rememberSampling(selection,epochs->first,epochs->last);
         closeIntegrateSection();
         if(automaticExportDestination())popupMessage("Message to you","Saved integrated flux to "+*destination);
     }catch(const std::exception& error){popupMessage("Integration error",error.what());}
@@ -1456,8 +1470,6 @@ void body::display_dynamic_spectrum()
         popupMessage("Error!", "Please, load data first!");
         return;
     }
-    if (displayedView == dynspecWidget)
-        dynspecWidget->resetHeatMap();
     if (!dynspecWidget->firstPlotDone)
         dynspecWidget->firstPlotOnDynamicSpectrum();
 
@@ -1637,7 +1649,7 @@ void body::setupIntegrationForm()
     form->insertRow(2,integrationReferenceLabel);
     form->insertRow(3,tr("Lower (km/s)"),integrationExportLower);
     form->insertRow(4,tr("Upper (km/s)"),integrationExportUpper);
-    auto* useViewport=new QPushButton(tr("Use current viewport"),w);
+    auto* useViewport=new QPushButton(tr("Copy viewport velocity"),w);
     useViewport->setObjectName("integrationUseViewport");
     useViewport->setProperty("buttonRole","secondary");
     useViewport->setToolTip(tr("Copy the current Dynamic Spectrum velocity bounds."));
@@ -1656,7 +1668,7 @@ void body::setupIntegrationForm()
     w->make->setText(tr("Export"));
     layout->setSpacing(8);
     auto* actions=new QHBoxLayout;
-    auto* standalone=new QGroupBox(tr("Standalone export · all observations"),w);
+    auto* standalone=new QGroupBox(tr("Standalone export"),w);
     auto* exportLayout=new QVBoxLayout(standalone);
     exportLayout->addWidget(integrationDiagnostics);
     exportLayout->addWidget(warning);
@@ -1667,7 +1679,10 @@ void body::setupIntegrationForm()
     actions->addWidget(standalone);
     auto* collection=new QGroupBox(tr("Light Curve"),w);
     auto* content=new QVBoxLayout(collection);
-    profileControls=new ProfileControls(collection);
+    integrationTime = new CurveTimeRange(dynspecWidget,w);
+    layout->addWidget(integrationTime);
+    profileControls=new ProfileControls(integrationTime,collection);
+    connect(integrationTime,&CurveTimeRange::validityChanged,this,&body::updateIntegrationForm);
     content->addWidget(profileControls);
     actions->addWidget(collection,1);
     layout->addLayout(actions);
@@ -1739,10 +1754,10 @@ void body::updateIntegrationForm()
         dataTable.validateIntegrationSelection(selection);
         const auto range=mode==0?tr("Full native channel-center extent of every observation."):
             tr("Requested: %1 to %2 km/s (inclusive native centers).").arg(selection.lower,0,'g',17).arg(selection.upper,0,'g',17);
-        integrationExportInfo->setText(range+"\n"+tr("Export includes all observations. Sampling varies by grid. See Advanced → Last integration sampling after export or collection.")+
+        integrationExportInfo->setText(range+"\n"+tr("Sampling varies by grid. See Advanced → Last integration sampling after export or collection.")+
             (mode==2 ? tr("\nReference channels are export only. Choose velocity bounds or full native range to collect.") : QString()));
         profileControls->setEnabled(mode!=2);
-        w->make->setEnabled(true);
+        w->make->setEnabled(integrationTime->selection().has_value());
     }catch(const std::exception& e){integrationExportInfo->setText(QString::fromUtf8(e.what()));w->make->setEnabled(false);}
 }
 
@@ -1800,7 +1815,11 @@ void body::setupAovForm()
     });
     connect(clear,&QPushButton::clicked,this,[this]{pendingAovIntervals.clear();aovIntervals->clear();});
     auto* add = new QPushButton(tr("Add to Light Curve View"),w);
-    layout->insertWidget(5,add);
+    aovTime = new CurveTimeRange(dynspecWidget,w);
+    layout->insertWidget(5,aovTime);
+    layout->insertWidget(6,add);
+    connect(aovTime,&CurveTimeRange::validityChanged,w->make,&QPushButton::setEnabled);
+    connect(aovTime,&CurveTimeRange::validityChanged,add,&QPushButton::setEnabled);
     w->make->setText(tr("Export"));
     connect(add,&QPushButton::clicked,this,[this] {
         if(runDataAction(this,tr("Velocity average error"),[&] {
@@ -1839,11 +1858,13 @@ body::AovInterval body::currentAovInterval() const
 
 std::vector<spectral_container::VelocityAverage> body::aovResults() const
 {
+    const auto epochs = aovTime->selection();
+    if (!epochs) throw std::invalid_argument("Choose a valid time range.");
     auto intervals=pendingAovIntervals;
     if(intervals.empty()) intervals.push_back(currentAovInterval());
     std::vector<spectral_container::VelocityAverage> results;
     for(const auto& interval:intervals)
-        results.push_back(dataTable.averageVelocityInterval(interval.lower,interval.upper,interval.reference,interval.first,interval.last));
+        results.push_back(dataTable.averageVelocityInterval(interval.lower,interval.upper,interval.reference,interval.first,interval.last,epochs));
     return results;
 }
 
@@ -2110,7 +2131,7 @@ void body::openIntegrateSection()
     }
     // zamykamy inne otwarte sekcje
     closeOtherSections();
-    profileControls->reset(int(dataTable.size()),dynspecWidget->selectedPolarization());
+    profileControls->reset(dynspecWidget->selectedPolarization());
     integrationDiagnostics->setChecked(false);
     const auto bounds=dynspecWidget->analysisVelocity;
     const auto velocity=bounds.value_or(dynspecWidget->nativeView().velocityRange());
@@ -2159,6 +2180,7 @@ void body::openAOVSection()
     }
     // zamykamy inne otwarte sekcje
     closeOtherSections();
+    aovTime->reset();
     pendingAovIntervals.clear();
     aovIntervals->clear();
     aovMode->setCurrentIndex(0);

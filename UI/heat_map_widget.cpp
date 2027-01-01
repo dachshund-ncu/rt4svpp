@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <sstream>
 #include <QMenu>
+#include "integrate_widget.h"
 #include <QPushButton>
 #include <QElapsedTimer>
 #include <QScopeGuard>
@@ -67,7 +68,7 @@ private:
 class SpectrumToolLayout final : public QLayout
 {
 public:
-    enum Priority { Analysis, Exports, Maintenance, Bounds, Zoom, Polarization, Rotation };
+    enum Priority { Exports, Maintenance, Bounds, Zoom, Polarization, Rotation };
 
     explicit SpectrumToolLayout(QWidget* parent) : QLayout(parent), more(new QToolButton(parent))
     {
@@ -126,7 +127,7 @@ public:
     {
         QLayout::setGeometry(rect);
         const auto area = contentsRect();
-        int cutoff = Analysis;
+        int cutoff = Exports;
         int required = sizeHint().width();
         if (required > rect.width()) {
             required += more->sizeHint().width() + spacing();
@@ -154,7 +155,7 @@ public:
                 menu->addActions(group->actions());
             }
         }
-        more->setVisible(cutoff != Analysis);
+        more->setVisible(cutoff != Exports);
         more->setGeometry(area.right()+1-more->sizeHint().width(), area.y(), more->sizeHint().width(), area.height());
     }
 
@@ -421,8 +422,8 @@ void heat_map_widget::setButtonsProperties()
     yUpBorder->setText(tr("Set upper velocity limit"));
     xDownBorder->setText(tr("Set first epoch"));
     xUpBorder->setText(tr("Set last epoch"));
-    resetZoomAction->setText(tr("Reset zoom"));
-    resetZoomAction->setToolTip(tr("Fit the complete dataset without changing the analysis range"));
+    resetZoomAction->setText(tr("Reset map"));
+    resetZoomAction->setToolTip(tr("Reset view and analysis to all epochs and full native velocity coverage (B)"));
     rotate->setText(tr("Rotate +"));
     rotate_minus->setText(tr("Rotate −"));
 
@@ -484,9 +485,7 @@ void heat_map_widget::placeWidgets()
         if (input)
             groupLayout->addWidget(input);
         for (auto* action : actions) {
-            QToolButton* button = action == resetAnalysis
-                ? new SpectrumLabelButton(group, tr("Reset analysis · E999–999 · Full native"))
-                : new QToolButton(group);
+            auto* button = new QToolButton(group);
             button->setDefaultAction(action);
             button->setToolButtonStyle(style);
             button->setIconSize(QSize(iconSize, iconSize));
@@ -523,10 +522,7 @@ void heat_map_widget::placeWidgets()
     menu->addAction(saveEdition);
     rotationGroup->addWidget(rotationTools);
     addToolGroup(Tools::Exports, {makeLcsButton, makeSpectrumButton});
-    resetAnalysis->setObjectName("resetAnalysisRange");
-    resetAnalysis->setText(tr("Reset analysis range"));
-    addToolGroup(Tools::Analysis, {resetAnalysis}, nullptr, Qt::ToolButtonTextOnly);
-    connect(resetAnalysis,&QAction::triggered,this,&heat_map_widget::resetAnalysisRange);
+
     // --
     heatMapLayout->addWidget(heatMapPlot);
     colorbarLayout->addWidget(nativeColorScale_);
@@ -668,7 +664,7 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     requestedVelocity_ = dataTable->observation(xIndex).velocityKmPerSecond[yIndex];
     referenceEpoch_=xIndex; referenceChannel_=yIndex;
     selectedChannelAvailable_=true; referenceChannelAvailable_=true; velocityChanged_=true;
-    resetAnalysisRange();
+    restoreAnalysisBounds();
     rozmiarX = dataTable->size();
     rozmiarY = dataTable->commonChannelCount();
     countRotations();
@@ -966,9 +962,9 @@ void heat_map_widget::showSpectrumMenu(const QPoint& position)
         emit addLightCurveRequested(requestedVelocity_, polarization);
 }
 
-spectral_container::VelocityAverage heat_map_widget::selectedLightCurve() const
+spectral_container::VelocityAverage heat_map_widget::selectedLightCurve(std::optional<spectral_container::EpochRange> epochs) const
 {
-    return dataTable->lightCurveAtVelocity(requestedVelocity_, referenceEpoch_+1, referenceChannelAvailable_ ? referenceChannel_+1 : 0);
+    return dataTable->lightCurveAtVelocity(requestedVelocity_, referenceEpoch_+1, referenceChannelAvailable_ ? referenceChannel_+1 : 0, epochs);
 }
 
 void heat_map_widget::setMapPressed(unsigned long x, unsigned long y)
@@ -1310,7 +1306,6 @@ void heat_map_widget::applyBoundary(bool time, bool lower)
             analysisVelocity=bounds;
         }
     }
-    showAnalysisRange();
     auto* axis=time ? heatMapPlot->xAxis : heatMapPlot->yAxis;
     const auto cell=time ? nativeView_.timeCell(index) :
                           nativeCellRange(xIndex,index);
@@ -1336,28 +1331,18 @@ void heat_map_widget::setMaxEpochOnHeatMap() { applyBoundary(true, false); }
 
 void heat_map_widget::resetZoom() { resetHeatMap(); }
 
-void heat_map_widget::showAnalysisRange()
+void heat_map_widget::restoreAnalysisBounds()
 {
-    const auto range=analysisVelocity ? tr("%1 to %2 km/s").arg(analysisVelocity->lower,0,'g',6)
-        .arg(analysisVelocity->upper,0,'g',6) : tr("Full native");
-    resetAnalysis->setText(tr("Reset analysis · E%1–%2 · %3").arg(minObsNumber+1).arg(maxObsNumber+1).arg(range));
-    resetAnalysis->setToolTip(resetAnalysis->text() + tr("\nReset analysis only (L/P epochs, D/G velocity). Keep the current zoom."));
-}
-
-void heat_map_widget::resetAnalysisRange()
-{
-    if(dataTable->empty()) return;
     analysisVelocity.reset();
     minRangeVelIndex = minObsNumber = 0;
     maxRangeVelIndex = dataTable->commonChannelCount()-1;
     maxObsNumber = dataTable->size()-1;
-    showAnalysisRange();
 }
 
 void heat_map_widget::resetHeatMap()
 {
     if (!firstPlotDone || dataTable->empty()) return;
-    // Reset camera only: native selection and physical reference remain intact.
+    restoreAnalysisBounds();
     heatMapPlot->xAxis->setRange(nativeView_.timeRange());
     heatMapPlot->yAxis->setRange(nativeView_.velocityRange());
     fitLinkedPreviews();
@@ -1633,7 +1618,9 @@ void heat_map_widget::recal()
 
 void heat_map_widget::makeLCS()
 {
-    const auto result=selectedLightCurve();
+    const auto range = CurveTimeRange::choose(this,this,tr("Export light curve"));
+    if (!range) return;
+    const auto result=selectedLightCurve(range);
     const auto destination=chooseExportPath(this,dataTable->getVelocityAverageFileName(result));
     if(!destination) return;
     if(!runDataAction(this,"Light curve export error",[&] {

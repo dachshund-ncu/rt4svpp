@@ -1,5 +1,6 @@
 #include "profile_probe.h"
 #include "body.h"
+#include "UI/mjd_display.h"
 #include "UI/spectrum_3d_widget.h"
 #include "UI/sidelobe_analysis_widget.h"
 #include <QTableWidget>
@@ -126,6 +127,26 @@ Session definition(const QString& workingDirectory, InputType type,
     session.inputType = type;
     session.options.inputFiles = std::move(inputs);
     return session;
+}
+
+void acceptFullTime()
+{
+    auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+    QVERIFY(dialog && dialog->objectName()=="curveTimeDialog");
+    QCOMPARE(dialog->findChild<QComboBox*>("curveTimeMode")->currentText(),QString("Full time range"));
+    dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+}
+
+// Some data products ask for the time slice before opening their destination.
+void onExportDialog(QWidget* parent, std::function<void()> action)
+{
+    QTimer::singleShot(0,parent,[parent,action] {
+        auto* dialog=QApplication::activeModalWidget();
+        if (dialog && dialog->objectName()=="curveTimeDialog") {
+            acceptFullTime();
+            QTimer::singleShot(0,parent,action);
+        } else action();
+    });
 }
 
 class AcknowledgeMessages {
@@ -1807,6 +1828,235 @@ private slots:
         QVERIFY(!unstable.drawable());
     }
 
+    void compactCurveDates()
+    {
+        using mjd_display::range;
+        QCOMPARE(range(58000,58001.125),QString("58000.00000–58001.12500"));
+        QCOMPARE(range(58999.999999,59000.125004),QString("59000.00000–59000.12500"));
+        QCOMPARE(range(58000.000001,58000.000002),QString("58000.000001–58000.000002"));
+        const double first=58739.55372685185, last=59341.88960648148;
+        const QString compact="58739.55373–59341.88961";
+        const QString detailed="58739.55372685185–59341.88960648148";
+        QCOMPARE(range(first,last),compact);
+        QCOMPARE(range(first,last,true),detailed);
+        const auto adjacent=range(first,std::nextafter(first,last)).split("–");
+        QCOMPARE(adjacent.size(),2);
+        QVERIFY(adjacent.first()!=adjacent.last());
+
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        body window;
+        auto* map=window.dynspecWidget;
+        auto& data=*map->dataTable;
+        auto rows=gpu_test::synthetic(12,256,false,124,1).observations();
+        for (int i=0;i<12;++i) {
+            rows[i].mjd=i==11 ? last : first+i*50;
+            rows[i].jd=rows[i].mjd+2400000.5;
+        }
+        data=spectral_container(std::move(rows),std::filesystem::u8path(root.path().toStdString()));
+        data.setExportFormat(spectral_container::ExportFormat::Csv,',');
+        window.display_dynamic_spectrum();
+        CurveTimeRange time(map,&window);
+        time.reset();
+        time.findChild<QComboBox*>("curveTimeMode")->setCurrentIndex(2);
+        auto* start=time.findChild<QLineEdit*>("curveStartMjd");
+        auto* end=time.findChild<QLineEdit*>("curveEndMjd");
+        auto* summary=time.findChild<QLabel*>("curveTimeSummary");
+        QVERIFY(start->text().toDouble()==first);
+        QVERIFY(end->text().toDouble()==last);
+        QVERIFY(summary->text().contains(compact+" · 12 obs."));
+        QVERIFY(summary->toolTip().contains(detailed));
+        auto* lc=window.lightCurveWidget;
+        const auto epochs=time.selection();
+        QVERIFY(epochs);
+        QCOMPARE(epochs->first,1);
+        QCOMPARE(epochs->last,12);
+        lc->addCurve(data.lightCurveAtVelocity(2,0,0,epochs),Lhc);
+        end->setText(start->text());
+        QVERIFY(time.selection());
+        lc->addCurve(data.lightCurveAtVelocity(2,0,0,time.selection()),Lhc);
+        QCOMPARE(lc->curves[1].result->size(),1u);
+        QVERIFY(lc->plot->graph(1)->name().contains("58739.55373–58739.55373 · 1 obs."));
+        QVERIFY(lc->plot->graph(0)->name().contains(compact));
+        QVERIFY(lc->curveList->item(0)->text().contains(compact));
+        QVERIFY(lc->curveList->item(0)->text().contains("12 obs."));
+        QVERIFY(lc->curveList->item(0)->toolTip().contains(detailed));
+        lc->curveList->setCurrentRow(0);
+        auto* analysis=lc->openAnalysis();
+        QVERIFY(analysis);
+        QVERIFY(analysis->analysisTitle->text().contains(compact));
+        QVERIFY(analysis->analysisTitle->toolTip().contains(detailed));
+        analysis->periodMin->setText("10");
+        analysis->periodMax->setText("150");
+        analysis->computeButton->click();
+        QTRY_VERIFY(analysis->currentResult());
+        QVERIFY(analysis->analysisTitle->toolTip().contains(detailed));
+        const auto& samples=analysis->result()->input.samples;
+        QCOMPARE(samples.size(),12u);
+        for (std::size_t i=0;i<samples.size();++i) {
+            QCOMPARE(analysis->source()->sample(i).observationNumber,i+1);
+            QVERIFY(samples[i].mjd==data.observation(i).mjd);
+        }
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        analysis->exportPeriodogram();
+        const auto files=QDir(root.path()).entryList({"*periodogram.csv"},QDir::Files);
+        QCOMPARE(files.size(),1);
+        const auto csv=contents(root.filePath(files.first()));
+        QVERIFY(csv.contains(detailed.toUtf8()));
+        QVERIFY(!csv.contains(compact.toUtf8()));
+        QVERIFY(csv.contains("source_first_MJD = "+QByteArray::number(first,'g',17)));
+        QVERIFY(csv.contains("source_last_MJD = "+QByteArray::number(last,'g',17)));
+    }
+
+    void lightCurveTimeRange()
+    {
+        using namespace light_curve;
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        body window;
+        window.resize(1366,768);
+        window.show();
+        auto* map=window.dynspecWidget;
+        auto& data=*map->dataTable;
+        auto rows=gpu_test::synthetic(36,256,true,124,1,true).observations();
+        for (int i=0;i<36;++i) {
+            rows[i].mjd=60000.125+(i/2)*.25+(i>=34?40:0)+(i==35?.125:0);
+            rows[i].jd=rows[i].mjd+2400000.5;
+        }
+        data=spectral_container(std::move(rows),std::filesystem::u8path(root.path().toStdString()));
+        data.setExportFormat(spectral_container::ExportFormat::Csv,',');
+        window.display_dynamic_spectrum();
+        CurveTimeRange time(map,&window);
+        time.reset();
+        auto* mode=time.findChild<QComboBox*>("curveTimeMode");
+        auto* start=time.findChild<QLineEdit*>("curveStartMjd");
+        auto* end=time.findChild<QLineEdit*>("curveEndMjd");
+        auto* axis=map->heatMapPlot->xAxis;
+        axis->setRange(60000.375,60001.625);
+        mode->setCurrentIndex(0);
+        const auto viewport=time.selection();
+        QVERIFY(viewport);
+        QCOMPARE(viewport->first,3);
+        QCOMPARE(viewport->last,14);
+        QVERIFY(time.findChild<QLabel*>("curveTimeSummary")->text().contains("12 obs."));
+        auto* lc=window.lightCurveWidget;
+        const auto selected=data.lightCurveAtVelocity(2,0,0,viewport);
+        lc->addCurve(selected,Lhc);
+        mode->setCurrentIndex(1);
+        QVERIFY(time.selection());
+        QCOMPARE(time.selection()->first,1);
+        QCOMPARE(time.selection()->last,36);
+        const auto all=data.lightCurveAtVelocity(2);
+        const auto direct=root.filePath("direct.csv");
+        data.exportVelocityAverage(all,data.includesIsoTime(),direct.toStdString());
+        const auto baseline=contents(direct);
+        data.exportVelocityAverage(data.lightCurveAtVelocity(2,0,0,time.selection()),data.includesIsoTime(),direct.toStdString());
+        QCOMPARE(contents(direct),baseline);
+        mode->setCurrentIndex(2);
+        end->setText("60040");
+        for (QString value : {"","x","nan","inf","60041","60005"}) {
+            start->setText(value);
+            QVERIFY(!time.selection());
+        }
+        start->setText("60044.375");
+        end->setText(start->text());
+        QVERIFY(time.selection());
+        QCOMPARE(time.selection()->first,35);
+        QCOMPARE(time.selection()->last,35);
+        const auto single=std::make_shared<const spectral_container::VelocityAverage>(
+            data.lightCurveAtVelocity(2,0,0,time.selection()));
+        QVERIFY_THROWS_EXCEPTION(std::invalid_argument,time_series::suggestedPeriods(time_series::prepare(single,Lhc,{0,1e6,false})));
+        start->setText("60002.125");
+        end->setText("60003.375");
+        QVERIFY(time.selection());
+        QCOMPARE(time.selection()->first,17);
+        QCOMPARE(time.selection()->last,28);
+        lc->addCurve(data.lightCurveAtVelocity(2,0,0,time.selection()),Lhc);
+        const auto source=lc->curves[0].result;
+        lc->curveList->setCurrentRow(0);
+        auto* analysis=lc->openAnalysis();
+        QVERIFY(analysis);
+        QCOMPARE(analysis->source(),source);
+        const auto input=time_series::prepare(source,{0,1e6,false});
+        QCOMPARE(input.statistics.unique,6u);
+        auto result=time_series::scan(input,time_series::makeGrid(input,.25,1,5),1);
+        axis->setRange(60000,60001);
+        map->resetHeatMap();
+        QCOMPARE(analysis->source(),source);
+        QCOMPARE(start->text(),QString("60002.125"));
+        QCOMPARE(end->text(),QString("60003.375"));
+        const auto folded=time_series::fold(result.input,.7,60000.375);
+        QCOMPARE(input.statistics.source,12u);
+        QCOMPARE(input.statistics.duplicates,6u);
+        QCOMPARE(folded.size(),6u);
+        for (auto point : folded) {
+            const auto& sample=input.samples.at(point.sampleIndex);
+            QCOMPARE(sample.mjd,all.epochs.at(sample.sourceIndex+2).mjd);
+            QCOMPARE(sample.amplitude,all.epochs.at(sample.sourceIndex+2).flux[Lhc]);
+        }
+        const auto label=lc->plot->graph(0)->name();
+        QVERIFY(label.contains("60000.37500–60001.62500"));
+        QVERIFY(lc->plot->graph(1)->name().contains("60002.12500–60003.37500"));
+        time_series::exportResult(result,time_series::ExportKind::Folded,.7,60000.375,false,
+                                  lc->curves[0].detailedName.toStdString(),direct.toStdString(),',',true);
+        QVERIFY(contents(direct).contains("source_first_MJD"));
+        QVERIFY(contents(direct).contains("60001.625"));
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        lc->exportCurves();
+        QCOMPARE(lc->curves.size(),2u);
+        QVERIFY(source->fileName(data)!=lc->curves[1].result->fileName(data));
+        for (int i=0;i<2;++i) {
+            const auto curve=lc->curves[i].result;
+            QCOMPARE(curve->size(),12u);
+            for (int j=0;j<12;++j) {
+                const auto& expected=all.epochs.at(2+14*i+j);
+                const auto actual=curve->sample(j);
+                QCOMPARE(actual.observationPath,expected.observationPath);
+                QCOMPARE(actual.observationNumber,expected.observationNumber);
+                QCOMPARE(actual.value,expected.flux[Lhc]);
+            }
+            const auto individual=root.filePath("individual.csv");
+            curve->write(data,individual.toStdString());
+            QCOMPARE(contents(individual),contents(QString::fromStdString(curve->fileName(data))));
+            if (!i) {
+                data.exportVelocityAverage(selected,data.includesIsoTime(),direct.toStdString());
+                QCOMPARE(contents(individual),contents(direct));
+            }
+        }
+        start->setText("60003.625");
+        end->setText("60004.125");
+        const auto subset=time.selection();
+        QVERIFY(subset);
+        const auto average=data.averageVelocityInterval(-5,5,0,0,0,subset);
+        const auto reference=data.averageVelocityInterval(-5,5);
+        QCOMPARE(average.epochs.size(),6u);
+        for (int i=0;i<6;++i) {
+            QCOMPARE(average.epochs[i].observationNumber,std::size_t(29+i));
+            QCOMPARE(average.epochs[i].flux[Rhc],reference.epochs[i+28].flux[Rhc]);
+        }
+        QVERIFY(std::isnan(average.epochs[2].flux[Rhc]));
+        const auto integrated=data.integrationResult(Selection::velocity(-5,5));
+        const std::vector<Kind> kinds{Kind::VelocityIntegral,Kind::VelocityCentroid,Kind::PeakVelocity,Kind::Fwhm};
+        const auto full=collect(data,*integrated,1,36,Rhc,kinds);
+        const auto partial=collect(data,*integrated,subset->first,subset->last,Rhc,kinds);
+        data.exportIntegration(*integrated,false,direct.toStdString(),true,{},subset);
+        const auto lines=contents(direct).trimmed().split('\n');
+        QCOMPARE(lines.size(),7);
+        const auto number=lines.front().split(',').indexOf("observation_number");
+        QVERIFY(number>=0);
+        for (int i=0;i<6;++i)
+            QCOMPARE(lines[i+1].split(',').at(number).toInt(),29+i);
+        QCOMPARE(partial.size(),4u);
+        for (unsigned k=0;k<4;++k) {
+            QCOMPARE(partial[k].size(),6u);
+            QVERIFY(std::isnan(partial[k].sample(2).value));
+            for (int i=0;i<6;++i) {
+                QCOMPARE(partial[k].sample(i).observationNumber,std::size_t(29+i));
+                QCOMPARE(partial[k].sample(i).value,full[k].sample(i+28).value);
+            }
+        }
+    }
+
     void profileCollection()
     {
         const auto archive=qEnvironmentVariable("RT4SVPP_PROFILE_ARCHIVE");
@@ -1828,16 +2078,16 @@ private slots:
         window.openIntegrateSection();
         auto* w=window.intWidget;
         auto* add=w->findChild<QPushButton*>("collectProfiles");
-        auto* first=w->findChild<QSpinBox*>("profileFirstEpoch");
-        auto* last=w->findChild<QSpinBox*>("profileLastEpoch");
+        auto* first=w->findChild<QLineEdit*>("curveStartMjd");
+        auto* last=w->findChild<QLineEdit*>("curveEndMjd");
         auto* pol=w->findChild<QComboBox*>("profilePolarization");
         auto* integral=w->findChild<QCheckBox*>("velocity_integral");
         auto* width=w->findChild<QCheckBox*>("fwhm");
         auto* centroid=w->findChild<QCheckBox*>("velocity_centroid");
         auto* peak=w->findChild<QCheckBox*>("peak_velocity");
         QVERIFY(first && last && pol && integral && width && centroid && peak && add);
-        QCOMPARE(first->value(),1);
-        QCOMPARE(last->value(),100);
+        QCOMPARE(first->text().toDouble(),data.observation(0).mjd);
+        QCOMPARE(last->text().toDouble(),data.observation(99).mjd);
         QVERIFY(integral->isChecked() && !centroid->isChecked() && !peak->isChecked() && !width->isChecked());
         integral->click();
         QVERIFY(!add->isEnabled());
@@ -1849,10 +2099,11 @@ private slots:
         window.integrationExportMode->setCurrentIndex(1);
         window.integrationExportLower->setText("-5");
         window.integrationExportUpper->setText("5");
-        first->setValue(2);
-        last->setValue(1);
+        w->findChild<QComboBox*>("curveTimeMode")->setCurrentIndex(2);
+        first->setText(QString::number(data.observation(1).mjd,'g',17));
+        last->setText(QString::number(data.observation(0).mjd,'g',17));
         QVERIFY(!add->isEnabled());
-        last->setValue(99);
+        last->setText(QString::number(data.observation(98).mjd,'g',17));
         pol->setCurrentIndex(StokesI);
         QVERIFY(add->isEnabled());
         add->click();
@@ -2341,18 +2592,28 @@ private slots:
         map->setMinVelOnHeatMap();
         const auto selected=map->analysisVelocity;
         QVERIFY(selected);
-        map->resetHeatMap();
+        plot->yAxis->setRange(current);
         QVERIFY(map->analysisVelocity==selected);
         window.openIntegrateSection();
         QCOMPARE(window.integrationExportMode->currentIndex(),1);
         verifyBounds(*selected);
         plot->yAxis->setRange(current);
-        map->resetAnalysisRange();
-        QCOMPARE(plot->yAxis->range(),current);
+        map->resetHeatMap();
+        QCOMPARE(plot->yAxis->range(),map->nativeView().velocityRange());
         QVERIFY(!map->analysisVelocity);
         verifyBounds(*selected);
         QCOMPARE(data.integrationMetrics().started,started+1);
         window.closeIntegrateSection();
+        window.openIntegrateSection();
+        QCOMPARE(window.integrationExportMode->currentIndex(),0);
+        window.closeIntegrateSection();
+        window.openWDSection();
+        const auto* form=window.exDynspWidget;
+        QCOMPARE(form->startEpochSpinBox->value(),1);
+        QCOMPARE(form->endEpochSpinBox->value(),int(data.size()));
+        QCOMPARE(form->lower->text().toDouble(),map->nativeView().velocityRange().lower);
+        QCOMPARE(form->upper->text().toDouble(),map->nativeView().velocityRange().upper);
+        window.closeWDSection();
     }
 
     void nativeVelocityIntegrationWorkflow()
@@ -2505,7 +2766,7 @@ private slots:
         const auto nativeDialogs=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         const auto restore=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,nativeDialogs);});
-        QTimer::singleShot(0,&window,[&]{
+        onExportDialog(&window,[&]{
             if (auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
                 dialog->setDirectory(target.path());dialog->selectFile("dashboard.csv");QMetaObject::invokeMethod(dialog,"accept");
             }
@@ -5660,10 +5921,14 @@ private slots:
         auto* view = window.dynspecWidget;
         auto& data = *view->dataTable;
         QCOMPARE(data.size(), std::size_t(100));
+        data.flag(1);
+        const auto flags=root.filePath("flagged_obs.dat");
+        const auto savedFlags=contents(flags);
+        QVERIFY(!savedFlags.isEmpty());
         auto* bar = view->spectrumTools;
         auto* more = bar->findChild<QToolButton*>("spectrumOverflow");
-        auto* reset = view->findChild<QAction*>("resetAnalysisRange");
-        QVERIFY(more && reset);
+        QVERIFY(more);
+        QVERIFY(!view->findChild<QAction*>("resetAnalysisRange"));
         auto* menu = view->rotationTools->menu();
         QVERIFY(menu->actions().contains(view->saveCurrent));
         QVERIFY(menu->actions().contains(view->saveEdition));
@@ -5725,16 +5990,33 @@ private slots:
             view->setMapPressed(0,100);
             view->setMinEpochOnHeatMap();
             view->setMinVelOnHeatMap();
-            QVERIFY(reset->toolTip().contains("km/s"));
+            QVERIFY(view->analysisVelocity);
             QCOMPARE(geometry(),clean);
             if (more->isVisible()) {
-                QVERIFY(more->menu()->actions().contains(reset));
-                more->menu()->popup(bar->mapToGlobal(QPoint()));
-                more->menu()->setActiveAction(reset);
-                QTest::keyClick(more->menu(),Qt::Key_Return);
-            } else reset->trigger();
+                auto* action = view->xDownBorder;
+                if (more->menu()->actions().contains(action)) {
+                    view->setMapPressed(1,100);
+                    more->menu()->popup(bar->mapToGlobal(QPoint()));
+                    more->menu()->setActiveAction(action);
+                    QTest::keyClick(more->menu(),Qt::Key_Return);
+                    QCOMPARE(view->minObsNumber,1UL);
+                    view->setMapPressed(0,100);
+                }
+            }
+            const auto path=root.filePath("row-0.fits");
+            const auto bytes=contents(path);
+            QVERIFY(!bytes.isEmpty());
+            const auto rotated=data.observation(0).flux[Lhc][100];
+            CurveTimeRange time(view,&window);
+            time.reset();
+            time.findChild<QComboBox*>("curveTimeMode")->setCurrentIndex(0);
+            window.resetDS->trigger();
+            QCOMPARE(data.observation(0).flux[Lhc][100],rotated);
+            QCOMPARE(contents(path),bytes);
+            QCOMPARE(contents(flags),savedFlags);
             QVERIFY(!view->analysisVelocity);
-            view->resetHeatMap();
+            QCOMPARE(view->minObsNumber,0UL);
+            QVERIFY(data.hasEdits() && view->undoRotation->isEnabled());
             view->undoRotation->trigger();
             view->undoAllRotations->trigger();
             QVERIFY(!data.hasEdits());
@@ -5862,17 +6144,29 @@ private slots:
 
         QToolButton* reset = nullptr;
         for (auto* button : view->spectrumTools->findChildren<QToolButton*>()) {
-            if (button->text() == QStringLiteral("Reset zoom")) reset = button;
+            if (button->text() == QStringLiteral("Reset map")) reset = button;
         }
         QVERIFY(reset);
         QVERIFY(!reset->icon().isNull());
+        window.activateWindow();
+        QCoreApplication::processEvents();
+        QTest::keyClick(plot,Qt::Key_B);
+        QCOMPARE(plot->xAxis->range(),epochs);
+        QCOMPARE(plot->yAxis->range(),velocities);
+        QCOMPARE(view->minObsNumber,0UL);
+        QCOMPARE(view->maxObsNumber,2UL);
+        QCOMPARE(view->minRangeVelIndex,0UL);
+        QCOMPARE(view->maxRangeVelIndex,2047UL);
+        QVERIFY(!view->analysisVelocity);
+        view->setMapPressed(1,150);
+        view->setMinEpochOnHeatMap();
+        view->setMinVelOnHeatMap();
+        view->setMapPressed(0,40);
         QTest::mouseClick(reset, Qt::LeftButton);
         QCOMPARE(plot->xAxis->range(), epochs);
         QCOMPARE(plot->yAxis->range(), velocities);
         QTRY_COMPARE(MapProbe{*view}.dataRange(), fullColors);
-        QCOMPARE(view->minObsNumber, 1UL);
-        QCOMPARE(view->minRangeVelIndex, 150UL);
-        view->findChild<QAction*>("resetAnalysisRange")->trigger();
+        QVERIFY(!view->analysisVelocity);
         QCOMPARE(view->minObsNumber, 0UL);
         QCOMPARE(view->minRangeVelIndex, 0UL);
         QCOMPARE(view->xIndex, 0UL);
@@ -6118,6 +6412,7 @@ private slots:
         QTimer::singleShot(0,&window,[] {
             if(auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
                 for(auto* action:menu->actions()) if(action->text()=="Add to Light Curve View") {
+                    QTimer::singleShot(0,qApp,acceptFullTime);
                     menu->setActiveAction(action);QTest::keyClick(menu,Qt::Key_Return);return;
                 }
                 menu->close();
@@ -6395,6 +6690,7 @@ private slots:
             if (!menu) return;
             for (auto* action : menu->actions()) {
                 if (action->text() == "Add to Light Curve View") {
+                    QTimer::singleShot(0,qApp,acceptFullTime);
                     menu->setActiveAction(action);
                     QTest::keyClick(menu, Qt::Key_Return);
                     return;
@@ -8171,7 +8467,7 @@ private slots:
         QVERIFY(!automaticExportDestination());
         const auto initial = QString::fromStdString(data->getAverOverVelFileName(1,1));
         bool dialogSeen = false, prefilled = false;
-        QTimer::singleShot(0, &window, [&] {
+        onExportDialog( &window, [&] {
             auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
             if (!dialog) return;
             dialogSeen = true;
@@ -8182,7 +8478,7 @@ private slots:
         QVERIFY(dialogSeen && prefilled);
         QVERIFY(!QFileInfo::exists(initial));
         const auto chosen = root.filePath("exports/renamed.txt");
-        QTimer::singleShot(0, &window, [&] {
+        onExportDialog( &window, [&] {
             auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
             if (!dialog) return;
             dialog->selectFile(chosen);
@@ -8201,7 +8497,7 @@ private slots:
             }
         });
         overwrite.start(5);
-        QTimer::singleShot(0, &window, [&] {
+        onExportDialog( &window, [&] {
             if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
                 dialog->selectFile(chosen);
                 QMetaObject::invokeMethod(dialog, "accept");
@@ -8256,6 +8552,7 @@ private slots:
                 dialog->accept();
         });
         automatic.start(5);
+        QTimer::singleShot(0,&window,acceptFullTime);
         window.dynspecWidget->makeLCS();
         automatic.stop();
         QVERIFY(QFileInfo::exists(QString::fromStdString(data->getAverOverVelFileName(1,1))));
@@ -8276,7 +8573,7 @@ private slots:
             const QString expected=QString::fromStdString(path);
             QVERIFY(put(expected,"original export"));
             bool prefilled=false;
-            QTimer::singleShot(0,&window,[&] {
+            onExportDialog(&window,[&] {
                 if (auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
                     prefilled=dialog->selectedFiles().value(0)==expected;
                     dialog->reject();
@@ -8390,7 +8687,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(automaticVI));
 
         auto select=[&](const QString& directory, const QStringList& names) {
-            QTimer::singleShot(0,&window,[&,directory,names] {
+            onExportDialog(&window,[&,directory,names] {
                 auto* dialog=window.findChild<QDialog*>("groupedExportDestinations");
                 if (!dialog) return;
                 dialog->findChild<QLineEdit*>("outputDirectory")->setText(directory);
@@ -8463,7 +8760,7 @@ private slots:
         QTRY_VERIFY(rms->displayedIntegration());
         const auto selection=rms->displayedIntegration()->selection;
         QVERIFY(put(root.filePath("selected/RMS.txt"),"diagnostic sentinel"));
-        QTimer::singleShot(0,&window,[&] {
+        onExportDialog(&window,[&] {
             if (auto* dialog=window.findChild<QDialog*>("groupedExportDestinations")) dialog->reject();
         });
         rms->exportAllVSTme->click();

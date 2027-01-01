@@ -42,10 +42,10 @@ public:
         readout->setTextFormat(Qt::PlainText);
         readout->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
     }
-    void setContent(const QString& html) {
+    void setContent(const QString& html, const QString& details) {
         setCaption(text_,font(),html);
         setAccessibleName(text_.toPlainText().remove(QChar(0x2060)));
-        setToolTip(tr("Click a curve to select its periodogram source.")+"<br>"+html);
+        setToolTip(tr("Click a curve to select its periodogram source.")+"<br>"+details);
         fit();
         inspect({});
     }
@@ -83,7 +83,7 @@ private:
     }
 };
 
-QString LightCurvePanels::caption(QString title,const QList<unsigned>& ids,bool white,bool single,bool showKey,bool interactive) const
+QString LightCurvePanels::caption(QString title,const QList<unsigned>& ids,bool white,bool single,bool showKey,bool interactive,bool detailed) const
 {
     const auto ink=white?"#20242a":dark_?"#ffffff":"#514349";
     QStringList parts;
@@ -102,11 +102,11 @@ QString LightCurvePanels::caption(QString title,const QList<unsigned>& ids,bool 
         if(!showKey) continue;
         auto color=t.graph->pen().color();
         if(white && color.lightness()>145) color=color.darker(165);
-        QString name=t.graph->name();
+        QString name=detailed ? t.detailedName : t.graph->name();
         if(!single && name.startsWith("Integral ")) name.remove(0,9);
         if(!single && name.startsWith("FWHM ")) name.remove(0,5);
         auto entry=QStringLiteral("<span style='color:%1'>●</span>&nbsp;[%2]&nbsp;%3")
-                     .arg(color.name()).arg(id).arg(name.toHtmlEscaped().replace(" ","&nbsp;").replace("km/s","km/&#8288;s"));
+                     .arg(color.name()).arg(id).arg(name.toHtmlEscaped().replace(" km/s","&nbsp;km/&#8288;s"));
         if(interactive) {
             entry=QStringLiteral("<a href='%1' style='color:%2;text-decoration:%3'>%4</a>")
                 .arg(id).arg(ink,t.selected?"underline":"none",entry);
@@ -280,7 +280,8 @@ void LightCurvePanels::sync(QList<Trace> traces,bool dark,bool legend)
     traces_=std::move(traces);
     QList<unsigned> singleIds;
     for(const auto& t:traces_) if(t.graph->visible()) singleIds.append(t.id);
-    singleHeading_->setContent(caption({},singleIds,false,true,legend_,true));
+    singleHeading_->setContent(caption({},singleIds,false,true,legend_,true),
+                               caption({},singleIds,false,true,legend_,false,true));
     singleKey_->setVisible(!multi() && legend_ && !traces_.isEmpty());
     if(changed) {
         for(int i=panels_.size()-1;i>=0;--i) {
@@ -412,7 +413,8 @@ void LightCurvePanels::refresh(Panel& p)
     auto* c=p.chart;
     theme(c,dark_);
     p.cursor->setStyleSheet(dark_?"background:#ffcc80":"background:#73401c");
-    p.heading->setContent(caption(p.title,p.ids,false,false,legend_,true));
+    p.heading->setContent(caption(p.title,p.ids,false,false,legend_,true),
+                          caption(p.title,p.ids,false,false,legend_,false,true));
     c->host()->setDiagnosticName(p.title);
 
     if(time_) c->xAxis->setRange(*time_);
@@ -542,7 +544,7 @@ void LightCurvePanels::inspect(double mjd)
             }
             if(sample.isEmpty()) sample=tr("MJD %1 · No nearby measurement").arg(mjd,0,'g',14);
             rows.append(tr("[%1] %2").arg(id).arg(sample));
-            details.append(t.graph->name()+" · "+sample);
+            details.append(t.detailedName+" · "+sample);
         }
         p.heading->inspect(rows.join("    "));
         p.chart->setToolTip(details.join("\n"));

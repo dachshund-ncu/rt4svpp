@@ -75,13 +75,14 @@ public:
 };
 
 TimeSeriesWidget::TimeSeriesWidget(std::shared_ptr<const ts::Snapshot> source,
-        QString label,spectral_container* dataset,QThreadPool* pool,unsigned number,QWidget* parent,rt4plot::ResourceManager* resources)
-    : QWidget(parent), source_(std::move(source)),label_(std::move(label)),dataset_(dataset),pool_(pool),number_(number)
+        QString label,QString sourceLabel,spectral_container* dataset,QThreadPool* pool,unsigned number,QWidget* parent,rt4plot::ResourceManager* resources)
+    : QWidget(parent), source_(std::move(source)),label_(std::move(label)),sourceLabel_(std::move(sourceLabel)),dataset_(dataset),pool_(pool),number_(number)
 {
     setObjectName("timeSeriesAnalysis");
     auto* outer=new QVBoxLayout(this);outer->setContentsMargins(4,4,4,4);outer->setSpacing(4);
     analysisTitle=new QLabel(label_+tr(" · Unit: ")+QString::fromStdString(source_->unit()),this);
     if (source_->amplitudeUnits().mixed()) analysisTitle->setText(analysisTitle->text()+QStringLiteral(" — ")+QString::fromStdString(source_->amplitudeUnits().warning()));
+    analysisTitle->setToolTip(sourceLabel_);
     analysisTitle->setProperty("textRole","title");analysisTitle->setWordWrap(true);outer->addWidget(analysisTitle);
     auto* split=new QSplitter(Qt::Horizontal,this);split->setObjectName("analysisSplitter");outer->addWidget(split,1);
     auto* controlTabs=new QTabWidget(split);controlTabs->setObjectName("analysisControlTabs");
@@ -320,7 +321,7 @@ void TimeSeriesWidget::publish()
     peakModel_->publish(&r);
     const auto resultUnit=QString::fromStdString(r.input.unit.empty()?"undeclared":r.input.unit);
     analysisTitle->setText(label_+tr(" · Unit: %1").arg(resultUnit));
-    analysisTitle->setToolTip(QString::fromStdString(r.input.unitDiagnostic.warning()));
+    analysisTitle->setToolTip((sourceLabel_+"\n"+QString::fromStdString(r.input.unitDiagnostic.warning())).trimmed());
     if (r.input.unitDiagnostic.mixed())
         analysisTitle->setText(analysisTitle->text()+QStringLiteral(" — ")+QString::fromStdString(r.input.unitDiagnostic.warning()));
     normalized_.reset();
@@ -597,7 +598,7 @@ void TimeSeriesWidget::exportData(ts::ExportKind kind)
     if (runDataAction(this, tr("Analysis export error"), [&] {
         ts::exportResult(*result_, kind, foldValid_ ? read(selectedPeriod) : ts::missing,
                          foldValid_ ? read(referenceMjd) : ts::missing, weightedWindow->isChecked(),
-                         label_.toStdString(), *path, csv ? dataset_->getCsvSeparator() : '\0',
+                         sourceLabel_.toStdString(), *path, csv ? dataset_->getCsvSeparator() : '\0',
                          dataset_->includesVelocityInfo(), normalizeEachCycle->isChecked() ?
                             std::optional<ts::CycleExport>{{referenceAnchor_,phaseOffset->value()/1000.}} : std::nullopt);
     }) && automaticExportDestination()) showExportComplete(this, {*path});

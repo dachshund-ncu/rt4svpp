@@ -37,19 +37,39 @@ private:
     void setUpWidget(const char* name = nullptr);
 };
 
+class heat_map_widget;
+class CurveTimeRange : public QWidget
+{
+    Q_OBJECT
+public:
+    using Epochs = spectral_container::EpochRange;
+    CurveTimeRange(heat_map_widget* map, QWidget* parent);
+    void reset();
+    std::optional<Epochs> selection(QString* error = nullptr) const;
+    static std::optional<Epochs> choose(heat_map_widget* map, QWidget* parent, const QString& title);
+signals:
+    void validityChanged(bool valid);
+private:
+    void refresh();
+    heat_map_widget* map_;
+    QComboBox* mode_;
+    QLineEdit *start_, *end_;
+    QLabel* summary_;
+};
+
 class ProfileControls : public QWidget
 {
 public:
-    explicit ProfileControls(QWidget* parent);
-    void reset(int count, Polarization pol);
+    ProfileControls(CurveTimeRange* time, QWidget* parent);
+    void reset(Polarization pol);
     std::vector<light_curve::Kind> selected() const;
     QComboBox* polarization;
-    QSpinBox *first, *last;
+    CurveTimeRange* time;
     QPushButton* add;
     QLabel* status;
 private:
-    std::vector<std::pair<light_curve::Kind,QCheckBox*>> fields_;
     void refresh();
+    std::vector<std::pair<light_curve::Kind,QCheckBox*>> fields_;
 };
 
 #endif // INTEGRATE_WIDGET_H

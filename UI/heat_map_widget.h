@@ -148,7 +148,7 @@ public:
     Polarization selectedPolarization() const;
     double requestedVelocity() const { return requestedVelocity_; }
     bool hasSelectedChannel() const { return selectedChannelAvailable_; }
-    spectral_container::VelocityAverage selectedLightCurve() const;
+    spectral_container::VelocityAverage selectedLightCurve(std::optional<spectral_container::EpochRange> epochs = {}) const;
     void setColorGradient(rt4plot::Palette preset);
 
 signals:
@@ -162,7 +162,6 @@ signals:
 
 public slots:
     void resetHeatMap();
-    void resetAnalysisRange();
     void updateHeatMap();
         void setMinVelOnHeatMap();
         void setMaxVelOnHeatMap();
@@ -212,8 +211,7 @@ private:
     QPointF nativeCoordinate(QPointF pixel) const;
     QWidget* activeCanvas() const;
     bool eventFilter(QObject* watched, QEvent* event) override;
-    QAction* resetAnalysis = new QAction(this);
-    void showAnalysisRange();
+    void restoreAnalysisBounds();
     void resetZoom();
     QAction* resetZoomAction = new QAction(this);
     bool panning = false;

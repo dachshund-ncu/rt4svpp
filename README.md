@@ -99,9 +99,7 @@ rt4sv++ --input observations/*.fits
 
 The bottom toolbar stays on one row. Open **»** at its right edge for
 groups that do not fit. Widening the window brings them back. The channel
-step, rotation arrows and **Rotate** menu stay together. Hover over
-**Reset analysis** to read the full epoch and velocity limits if the
-label ends in an ellipsis. Use Tab to focus **»**, Space to open it and
+step, rotation arrows and **Rotate** menu stay together. Use Tab to focus **»**, Space to open it and
 the arrow keys and Enter to choose an action.
 
 ### Rotate an observation
@@ -271,12 +269,14 @@ repeating an analysis. The same channel can have a different velocity in 2.20.
 ### Spectral feature diagnostics
 
 In Dynamic Spectrum, **D/G** set the lower and upper velocity limits.
-**L/P** set the first and last epochs. **B** and **Reset zoom** keep the
-analysis limits. **Reset analysis** clears them without moving the camera.
+**L/P** set the first and last epochs. Pan and zoom preserve those limits.
+**B**, **Reset map** and **Reset map and analysis range** restore both
+axes, all epochs, all channels and full native velocity coverage. They
+preserve edits, flags, rotation history and collected curves.
 
 **Advanced → Integrate** starts from D/G or the full native range.
-Standalone export includes all loaded epochs. **Use current viewport**
-explicitly copies the camera bounds once. **Reference channels** uses
+Standalone export and profile collection share the time range below.
+**Copy viewport velocity** copies only the visible velocity limits once. **Reference channels** uses
 one-based, inclusive channel centers on the chosen epoch to define a
 physical interval. Native channel numbers can differ elsewhere. After
 export or collection, open **Advanced → Last integration sampling… →
@@ -368,6 +368,40 @@ error estimates. A single finite channel can have a peak and peak velocity. Its
 integral, uncertainty, width and centroid are undefined. With no centers,
 all diagnostics, the integral and its uncertainty are undefined. A truncated
 profile can still have a peak and centroid over the available samples.
+
+### Choosing light curve dates
+
+Choose a time range when adding a single velocity to Light Curve, averaging
+velocity intervals, integrating, extracting peaks or exporting directly.
+The summary shows the actual UTC MJD endpoints, number of observations and
+original one-based rows. Check it before confirming.
+
+- **Current viewport** follows the horizontal Dynamic Spectrum axis.
+  Partially visible time cells count, so a displayed endpoint can fall
+  just outside the axis. Masked gaps contribute no observations.
+- **Full time range** is the default and includes every loaded observation
+  even after zooming or setting L/P.
+- **Custom range** accepts inclusive start and end MJD UTC with decimal
+  fractions. Equal dates can select a single observation. All observations
+  at either boundary count, including duplicates. Invalid dates, reversed
+  limits and empty ranges block the action.
+
+Changing time leaves the spectral selection alone. Moving the map leaves
+custom dates alone. Each collected curve keeps its own observations.
+Read the curve number, quantity, spectral interval, polarization, units
+and actual dates in the legend and list. Compact MJD ranges show five decimal
+places (0.864 seconds), with extra digits when two distinct endpoints
+would look identical. Hover for full precision. Custom input and scientific
+exports retain their original precision. The observation
+count includes missing measurements. The available count reports finite
+values, so a missing FWHM leaves the date range intact.
+
+Individual and batch exports use the saved rows. Subset filenames include
+the original epoch limits. In a combined RMS/Tsys export the time choice
+applies only to integrated flux. Periodogram and phase folding use the
+selected curve, subject to their own time limits and validity checks.
+Fewer than four distinct valid dates cannot support a scan. See the
+[reset and time selection checks](docs/rt4-125.md).
 
 ### Collecting and analyzing spectral profiles
 

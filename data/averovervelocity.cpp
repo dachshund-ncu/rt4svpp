@@ -51,11 +51,11 @@ spectral_container::VelocityAverage spectral_container::averageOverVelocity(int 
     return result;
 }
 
-spectral_container::VelocityAverage spectral_container::lightCurveAtVelocity(double velocity, int referenceEpoch, int referenceChannel) const
+spectral_container::VelocityAverage spectral_container::lightCurveAtVelocity(double velocity, int referenceEpoch, int referenceChannel, std::optional<EpochRange> requested) const
 {
-    validateEpochRange(1,1);
+    const auto range = epochsFor(requested);
     if (!std::isfinite(velocity)) throw std::invalid_argument("Invalid requested velocity");
-    VelocityAverage result{referenceChannel,referenceChannel,velocity,velocity,velocity,intensityUnit(),{},VelocityAverage::Mode::LegacyChannels,{},0,
+    VelocityAverage result{referenceChannel,referenceChannel,velocity,velocity,velocity,unitDiagnostic(range.first,range.last).label(),{},VelocityAverage::Mode::LegacyChannels,{},0,
                           noiseEstimator(), rmsWindows()};
     result.mode=VelocityAverage::Mode::NearestVelocity;
     if (referenceEpoch) {
@@ -68,20 +68,21 @@ spectral_container::VelocityAverage spectral_container::lightCurveAtVelocity(dou
         result.referenceEpoch=referenceEpoch;
         result.referencePath=observation(referenceEpoch-1).absolutePath;
     }
-    result.epochs.reserve(size());
-    for (const auto& epoch: observations()) {
+    result.epochs.reserve(range.last-range.first+1);
+    for (int i=range.first-1; i<range.last; ++i) {
+        const auto& epoch = observation(i);
         const int channel=VelocityGrid(epoch.velocityKmPerSecond).nearest(velocity)+1;
-        result.epochs.push_back(nativeRow(epoch,result.epochs.size()+1,channel,channel));
+        result.epochs.push_back(nativeRow(epoch,i+1,channel,channel));
     }
     return result;
 }
 
-spectral_container::VelocityAverage spectral_container::averageVelocityInterval(double lower,double upper,int ref,int first,int last) const
+spectral_container::VelocityAverage spectral_container::averageVelocityInterval(double lower,double upper,int ref,int first,int last, std::optional<EpochRange> requested) const
 {
-    validateEpochRange(1,1);
+    const auto range = epochsFor(requested);
     if (!std::isfinite(lower) || !std::isfinite(upper) || lower>upper)
         throw std::invalid_argument("Invalid velocity interval (km/s)");
-    VelocityAverage result{first,last,lower,upper,lower+(upper-lower)/2,intensityUnit(),{},VelocityAverage::Mode::LegacyChannels,{},0,
+    VelocityAverage result{first,last,lower,upper,lower+(upper-lower)/2,unitDiagnostic(range.first,range.last).label(),{},VelocityAverage::Mode::LegacyChannels,{},0,
                           noiseEstimator(), rmsWindows()};
     result.mode=VelocityAverage::Mode::VelocityInterval;
     if (ref) {
@@ -96,10 +97,11 @@ spectral_container::VelocityAverage spectral_container::averageVelocityInterval(
             throw std::invalid_argument("Reference channel centers do not match requested interval.");
         result.centralVelocity=spectral_analysis::mean(axis.values(),first,last);
     }
-    result.epochs.reserve(size());
-    for (const auto& epoch: observations()) {
+    result.epochs.reserve(range.last-range.first+1);
+    for (int i=range.first-1; i<range.last; ++i) {
+        const auto& epoch = observation(i);
         const auto [a,b]=VelocityGrid(epoch.velocityKmPerSecond).centers(lower,upper);
-        result.epochs.push_back(nativeRow(epoch,result.epochs.size()+1,a,b));
+        result.epochs.push_back(nativeRow(epoch,i+1,a,b));
     }
     return result;
 }
@@ -112,17 +114,27 @@ spectral_container::VelocityAverage spectral_container::averageReferenceChannels
     return averageVelocityInterval(std::min(axis[first-1],axis[last-1]),std::max(axis[first-1],axis[last-1]),epoch,first,last);
 }
 
+std::string spectral_container::epochPath(const std::string& path, EpochRange range) const
+{
+    if (range.first==1 && range.last==int(size())) return path;
+    const auto file = std::filesystem::u8path(path);
+    const auto suffix = "_epochs_" + std::to_string(range.first) + "_to_" + std::to_string(range.last);
+    return (file.parent_path()/std::filesystem::u8path(file.stem().u8string()+suffix+file.extension().u8string())).u8string();
+}
+
 std::string spectral_container::getVelocityAverageFileName(const VelocityAverage& result) const
 {
+    const auto range = result.epochs.empty() ? EpochRange{1,int(size())} :
+        EpochRange{int(result.epochs.front().observationNumber),int(result.epochs.back().observationNumber)};
     if (result.mode == VelocityAverage::Mode::LegacyChannels || legacyCompatibleSelection(result))
-        return getAverOverVelFileName(result.first,result.last);
+        return epochPath(getAverOverVelFileName(result.first,result.last),range);
     std::ostringstream suffix;
     suffix.imbue(std::locale::classic());
     suffix << std::setprecision(10) << (result.mode==VelocityAverage::Mode::NearestVelocity ? "_lc_at_velocity_" : "_averaged_velocity_")
            << result.lowerVelocity;
     if(result.mode==VelocityAverage::Mode::VelocityInterval) suffix << "_to_" << result.upperVelocity;
     suffix << "_km_s" << exportExtension();
-    return exportPath(suffix.str());
+    return epochPath(exportPath(suffix.str()),range);
 }
 
 void spectral_container::averageOverVelocity4Pols(int first, int last, bool includeIsoTime, const std::string& path) const
@@ -144,7 +156,12 @@ void spectral_container::exportVelocityAverage(const VelocityAverage& result, bo
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(averVel, exportSeparator());
-    table.axisProvenance(observations(), 0, observations().size());
+    const bool subset = !result.epochs.empty() && result.epochs.size()!=size();
+    table.axisProvenance(observations(), subset ? result.epochs.front().observationNumber-1 : 0,
+                          subset ? result.epochs.back().observationNumber : size());
+    if (subset && !table.isCsv())
+        averVel << "# observations " << result.epochs.front().observationNumber << " to "
+                << result.epochs.back().observationNumber << " inclusive\n";
     table.noiseProvenance(result.noiseEstimator, result.noiseWindows);
     const bool mixed = result.unitDiagnostic().mixed();
     table.intensityComment(result.intensityUnit);
@@ -159,6 +176,7 @@ void spectral_container::exportVelocityAverage(const VelocityAverage& result, bo
             table.columns({"observation_number","observation_path","selection_mode","reference_epoch","reference_path","reference_first_channel","reference_last_channel","reference_or_requested_min (km/s)","reference_or_requested_max (km/s)",
                            "native_first_channel","native_last_channel","native_channel_count","sampled_min (km/s)",
                            "sampled_max (km/s)","sampled_mean (km/s)"});
+        if (subset && !provenance) table.text("observation_number");
         if (mixed) table.unitColumns();
         table.endRow();
     } else {
@@ -218,6 +236,7 @@ void spectral_container::exportVelocityAverage(const VelocityAverage& result, bo
             table.number(epoch.native.mean,columnw);
             averVel << std::fixed << std::setprecision(7);
         }
+        if (subset && !provenance && table.isCsv()) table.number(epoch.observationNumber,8);
         if (mixed) table.rowUnits(epoch.displayUnits(result.intensityUnit));
         table.endRow();
     }
