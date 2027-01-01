@@ -1,5 +1,12 @@
 # RT4SV++ development guide
 
+## RT4 VO Git workflow
+
+- Before editing, run `git status --short --branch` and `git fetch origin`. Preserve existing work. Use a separate worktree if switching branches would mix unrelated changes.
+- For each new task, create a dedicated branch from the freshly fetched `origin/main` with `git switch --no-track -c <task-branch> origin/main`. If the fetch fails or the remote tip cannot be verified, report the problem before starting from a stale checkout.
+- For follow-ups, continue on the existing PR branch. Check it against its remote and fast-forward if behind. Preserve local commits and report any divergence before rewriting history.
+- Push the task branch and open or update its PR against `main`. Never push directly to `main`. Merge only after explicit PI approval for that PR.
+
 RT4SV++ is a C++17/Qt6 Widgets application for inspecting and analyzing radio telescope spectra, including observations from the NCU 32 m telescope. The same executable provides a desktop interface and headless batch averaging.
 
 ## Architecture
