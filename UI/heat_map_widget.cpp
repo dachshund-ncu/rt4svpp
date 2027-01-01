@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <sstream>
 #include <QMenu>
+#include <QPushButton>
 #include <QElapsedTimer>
 #include <QScopeGuard>
 #include <QMessageBox>
@@ -365,7 +366,7 @@ void heat_map_widget::setButtonsProperties()
     makeLcsButton->setText(tr("Export light curve"));
     makeSpectrumButton->setText(tr("Export spectrum"));
     recreateIButton->setText(tr("Recalculate Stokes I and V"));
-    saveEdition->setText(tr("Save edited spectra"));
+    saveEdition->setText(tr("Save all edited files…"));
     // -------------------------
     // -- action icons --
 
@@ -375,8 +376,8 @@ void heat_map_widget::setButtonsProperties()
     xUpBorder->setText(tr("Set last epoch"));
     resetZoomAction->setText(tr("Reset zoom"));
     resetZoomAction->setToolTip(tr("Reset zoom to the complete dataset and reset analysis bounds"));
-    rotate->setText(tr("Rotate selected spectrum"));
-    rotate_minus->setText(tr("Rotate selected spectrum in the opposite direction"));
+    rotate->setText(tr("Rotate +"));
+    rotate_minus->setText(tr("Rotate −"));
 
     yDownBorder->setToolTip("Set actually selected channel's velocity as MINIMUM on heat map");
     yUpBorder->setToolTip("Set actually selected channel's velocity as MAXIMUM on heat map");
@@ -393,8 +394,6 @@ void heat_map_widget::setButtonsProperties()
     RHCbut->setToolTip("Show STOKES RHC");
     // --
     flag->setToolTip("Flag selected epoch. You need to RELOAD for the flagging to take effect");
-    rotate->setToolTip("Rotate selected spectrum");
-    rotate_minus->setToolTip("Rotate selected spectrum, but in different direction");
     // -- checkboxy --
     rotateAllPols->setChecked(true);
     setLogScale->setVisible(false);
@@ -427,7 +426,9 @@ void heat_map_widget::placeWidgets()
     spectrumTools->setObjectName("spectrumTools");
 
     auto* toolsLayout = new SpectrumToolLayout(spectrumTools);
-    const int iconSize = spectrumTools->style()->pixelMetric(QStyle::PM_ToolBarIconSize);
+    // Keep the rotation menu and the export controls on the same row
+    // even on a laptop at 150% scaling.
+    const int iconSize = std::min(20, spectrumTools->style()->pixelMetric(QStyle::PM_ToolBarIconSize));
     const auto addToolGroup = [&](const QList<QAction*>& actions, QWidget* input = nullptr,
                                   Qt::ToolButtonStyle style = Qt::ToolButtonIconOnly) {
         auto* group = new QWidget(spectrumTools);
@@ -445,16 +446,39 @@ void heat_map_widget::placeWidgets()
             groupLayout->addWidget(button);
         }
         toolsLayout->addWidget(group);
+        return groupLayout;
     };
     addToolGroup({Ibut, Vbut, LHCbut, RHCbut}, nullptr, Qt::ToolButtonTextOnly);
     addToolGroup({yDownBorder, yUpBorder, xDownBorder, xUpBorder, resetZoomAction});
-    addToolGroup({rotate, rotate_minus}, numberOfRotatedChannelsSpinBox);
     addToolGroup({recreateIButton, flag});
+    auto* rotationGroup = addToolGroup({rotate, rotate_minus}, numberOfRotatedChannelsSpinBox);
+    rotationTools->setPopupMode(QToolButton::InstantPopup);
+    rotationTools->setText(tr("Rotate L+R"));
+    auto* menu = new QMenu(rotationTools);
+    rotationTools->setMenu(menu);
+    menu->setToolTipsVisible(true);
+    rotationInfo->setEnabled(false);
+    menu->addAction(rotationInfo);
+    menu->addAction(undoRotation);
+    menu->addAction(undoAllRotations);
+    menu->addSeparator();
+    auto* both = menu->addAction(tr("Rotate L/RHC together"));
+    both->setCheckable(true);
+    both->setChecked(rotateAllPols->isChecked());
+    connect(both, &QAction::triggered, rotateAllPols, &QCheckBox::click);
+    connect(rotateAllPols, &QCheckBox::toggled, both, &QAction::setChecked);
+    menu->addAction(rotateRange);
+    menu->addSeparator();
+    menu->addAction(saveCurrent);
+    menu->addAction(saveEdition);
+    rotationGroup->addWidget(rotationTools);
     addToolGroup({saveEdition, makeLcsButton, makeSpectrumButton});
     // --
     heatMapLayout->addWidget(heatMapPlot);
     colorbarLayout->addWidget(nativeColorScale_);
     spectrumLayout->addWidget(spectrumPlot);
+    // Reserve room for both time axes when the toolbar wraps at high DPI.
+    lcsPlot->setMinimumHeight(4 * lcsPlot->fontMetrics().height() + 66);
     lcsLayout->addWidget(lcsPlot);
     // -- dodajemy do gridu --
     // -- umierszczamy ploty na gridzie --
@@ -595,6 +619,7 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     maxObsNumber = dataTable->size()-1;
     rozmiarX = dataTable->size();
     rozmiarY = dataTable->commonChannelCount();
+    countRotations();
     rebuildHeatMap(true);
     emit observationSelectionChanged();
 }
@@ -656,6 +681,20 @@ void heat_map_widget::connectForAxis()
     // - polaryzacje -
 
     // - rotacja -
+    connect(numberOfRotatedChannelsSpinBox, &QSpinBox::valueChanged, this, &heat_map_widget::updateRotationTools);
+    connect(rotateAllPols, &QCheckBox::toggled, this, &heat_map_widget::updateRotationTools);
+    connect(this, &heat_map_widget::nativeSpectraChanged, this, &heat_map_widget::countRotations);
+    connect(rotateRange, &QAction::triggered, this, &heat_map_widget::rotateEpochRange);
+    connect(saveCurrent, &QAction::triggered, this, [this] { saveFiles(int(xIndex)+1); });
+    connect(undoRotation, &QAction::triggered, this, [this] {
+        runDataAction(this, "Undo rotation", [&] { publishRotations(dataTable->undoRotation(int(xIndex)+1)); });
+    });
+    connect(undoAllRotations, &QAction::triggered, this, [this] {
+        if (QMessageBox::question(this, tr("Undo all rotations"),
+                undoAllPrompt(), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+            runDataAction(this, "Undo all rotations", [&] { publishRotations(dataTable->undoAllRotations()); });
+    });
+    updateRotationTools();
     QObject::connect(rotate, SIGNAL(triggered()), this, SLOT(rotatePlus()));
     QObject::connect(rotate_minus, SIGNAL(triggered()), this, SLOT(rotateMinus()));
     QObject::connect(saveEdition, SIGNAL(triggered()), this, SLOT(saveEditedSpectra()));
@@ -947,6 +986,7 @@ bool heat_map_widget::refreshSelection(unsigned long x, unsigned long y, bool re
     plotLCS(x,y,refreshData || velocityChanged_);
     setLabelClicked(x,y);
     xIndex=x; yIndex=y; velocityChanged_=false;
+    if (epochChanged) updateRotationTools();
     emit nativeSelectionChanged(int(x),selectedChannelAvailable_?int(y):-1);
     if (epochChanged) cv->setObservation(&dataTable->observation(x));
     if (observationChanged) emit observationSelectionChanged();
@@ -1269,6 +1309,7 @@ void heat_map_widget::clearDataset()
     spectrumPlot->collectObsolete();lcsPlot->collectObsolete();
     spectrumPlot->replot();lcsPlot->replot();
     xIndex=yIndex=0;
+    updateRotationTools();
     rozmiarX = rozmiarY = 0;
     emit observationSelectionChanged();
 }
@@ -1318,42 +1359,128 @@ void heat_map_widget::setDownPolButtons()
 }
 
 
-void heat_map_widget::rotateSpectrum(bool direction)
+namespace {
+QString rotationName(unsigned mask)
 {
-    if (dataTable->empty())
-        return;
-    const int noOfRotatedChannels =
-        numberOfRotatedChannelsSpinBox->value();
+    if (mask == 15) return QStringLiteral("LHC + RHC");
+    QStringList names;
+    const QStringList labels{"I", "V", "LHC", "RHC"};
+    for (unsigned p = 0; p < polarizationCount; ++p)
+        if (mask & (1u << p)) names << labels[p];
+    return names.join(" + ");
+}
+}
 
-    const int rotatedEpoch = static_cast<int>(xIndex);
+unsigned heat_map_widget::rotationMask() const
+{
+    return rotateAllPols->isChecked() ? 15u : 1u << selectedPolarization();
+}
 
-    if(!runDataAction(this,"Rotation error",[&] {
-    if (rotateAllPols->isChecked()) {
-        dataTable->rotate(
-            rotatedEpoch + 1,
-            noOfRotatedChannels,
-            direction,
-            true, true, true, true
-        );
-    } else {
-        dataTable->rotate(
-            rotatedEpoch + 1,
-            noOfRotatedChannels,
-            direction,
-            polI, polV, polLHC, polRHC
-        );
+void heat_map_widget::countRotations()
+{
+    rotatedCount_ = editedCount_ = 0;
+    for (const auto& row : dataTable->observations()) {
+        rotatedCount_ += !row.rotations.empty();
+        editedCount_ += row.dirty();
     }
+    updateRotationTools();
+}
 
-    })) return;
-    const auto& record=dataTable->observation(rotatedEpoch);
-    if (noOfRotatedChannels>0 && std::size_t(noOfRotatedChannels)%record.channels.size()) {
-        unsigned mask=rotateAllPols->isChecked()?15u:1u<<selectedPolarization();
-        if (record.format==ObservationFormat::Fits && !record.fitsStokesEdited && (mask&12u)) mask|=3u;
-        rowsChanged(rotatedEpoch,mask);
+QString heat_map_widget::undoAllPrompt() const
+{
+    const auto affected = rotatedCount_ == 1 ? tr("1 observation") : tr("%1 observations").arg(rotatedCount_);
+    return tr("Undo all unsaved rotations in the entire loaded dataset?\n\n"
+              "This will affect %1, including any outside the current view.\n\n"
+              "Previously saved changes will be preserved.").arg(affected);
+}
+
+void heat_map_widget::updateRotationTools()
+{
+    const bool ready = firstPlotDone && xIndex < dataTable->size();
+    rotationTools->setEnabled(ready);
+    undoAllRotations->setEnabled(ready && rotatedCount_);
+    undoRotation->setEnabled(ready && !dataTable->observation(xIndex).rotations.empty());
+    saveCurrent->setEnabled(ready && dataTable->observation(xIndex).dirty());
+    if (!ready) return;
+    const auto& row = dataTable->observation(xIndex);
+    const auto target = tr("Epoch %1 · %2 · %3 ch").arg(xIndex+1)
+        .arg(rotationName(rotationMask())).arg(numberOfRotatedChannelsSpinBox->value());
+    rotate->setToolTip(tr("Rotate + · %1\nLower channels (+3 moves 100 to 97)").arg(target));
+    rotate_minus->setToolTip(tr("Rotate − · %1\nHigher channels (−3 moves 100 to 103)").arg(target));
+    QString last = tr("No unsaved rotation");
+    if (!row.rotations.empty()) {
+        const auto& op = row.rotations.back();
+        last = tr("Last %1%2 ch · %3").arg(op.channels > 0 ? "+" : "").arg(op.channels).arg(rotationName(op.mask));
     }
-    selectVelocityAtEpoch(xIndex,true);
+    rotationInfo->setText(tr("Epoch %1 · %2").arg(xIndex+1).arg(last));
+    undoRotation->setToolTip(rotationInfo->text() + "\n" + QString::fromStdString(row.filename));
+    undoAllRotations->setToolTip(undoAllPrompt());
+    rotationTools->setText(tr("Rotate %1").arg(rotationMask()==15 ? "L+R" : rotationName(rotationMask())) +
+        (editedCount_ ? tr(" · %1 unsaved").arg(editedCount_) : QString()));
+    rotationTools->setToolTip(target + "\n" + last + tr("\nBase file · ") + QString::fromStdString(row.filename));
+    saveCurrent->setText(tr("Save epoch %1 to original file…").arg(xIndex+1));
+    saveEdition->setToolTip(tr("Save all edits to %1 original file(s)…").arg(editedCount_));
+}
+
+void heat_map_widget::publishRotations(const spectral_container::ChangedEpochs& epochs)
+{
+    if (epochs.empty()) return;
+    if (nativeView_.data())
+        for (const auto& [index, mask] : epochs) nativeView_.rowsChanged(index, mask);
+    if (renderHost_) renderHost_->collectObsolete();
+    emit nativeSpectraChanged();
+    selectVelocityAtEpoch(xIndex, true);
     colorRangeDirty = true;
     requestMapFrame();
+}
+
+void heat_map_widget::rotateSpectrum(bool direction)
+{
+    if (dataTable->empty()) return;
+    const int epoch = int(xIndex) + 1;
+    const int k = numberOfRotatedChannelsSpinBox->value();
+    runDataAction(this, "Rotation error", [&] {
+        publishRotations(dataTable->rotateRange(epoch, epoch, direction ? k : -k, rotationMask()));
+    });
+}
+
+void heat_map_widget::rotateEpochRange()
+{
+    if (dataTable->empty()) return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Rotate epoch range"));
+    auto* layout = new QFormLayout(&dialog);
+    QSpinBox first, last;
+    for (auto* box : {&first, &last}) {
+        box->setRange(1, int(dataTable->size()));
+        box->setValue(int(xIndex)+1);
+    }
+    first.setObjectName("rotationFirst");
+    last.setObjectName("rotationLast");
+    layout->addRow(tr("First epoch"), &first);
+    layout->addRow(tr("Last epoch"), &last);
+    QComboBox direction;
+    direction.addItems({tr("+ Lower channel numbers"), tr("− Higher channel numbers")});
+    layout->addRow(tr("Direction"), &direction);
+    const auto mask = rotationMask();
+    const int k = numberOfRotatedChannelsSpinBox->value();
+    QLabel summary;
+    layout->addRow(&summary);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    layout->addRow(&buttons);
+    const auto preview = [&] {
+        const int count = last.value() - first.value() + 1;
+        buttons.button(QDialogButtonBox::Ok)->setEnabled(count > 0);
+        summary.setText(tr("%1 epochs · %2 · %3 ch").arg(std::max(0, count)).arg(rotationName(mask)).arg(k));
+    };
+    for (auto* box : {&first, &last}) connect(box, &QSpinBox::valueChanged, &dialog, preview);
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    preview();
+    if (dialog.exec() == QDialog::Accepted)
+        runDataAction(this, "Rotation error", [&] {
+            publishRotations(dataTable->rotateRange(first.value(), last.value(), direction.currentIndex() ? -k : k, mask));
+        });
 }
 
 void heat_map_widget::rotatePlus()
@@ -1368,20 +1495,28 @@ void heat_map_widget::rotateMinus()
 
 void heat_map_widget::saveEditedSpectra()
 {
+    saveFiles({});
+}
+
+void heat_map_widget::saveFiles(std::optional<int> onlyEpoch)
+{
     if (!dataTable->hasEdits()) {
         CustomMessageBox message("Edited spectra", tr("There are no edited spectra."), this);
         message.exec();
         return;
     }
+    std::vector<std::size_t> dirty;
+    for (std::size_t i = 0; i < dataTable->size(); ++i)
+        if ((!onlyEpoch || *onlyEpoch == int(i)+1) && dataTable->observation(i).dirty()) dirty.push_back(i);
+    if (dirty.empty()) return;
+    const auto target = onlyEpoch
+        ? tr("epoch %1 in %2").arg(*onlyEpoch).arg(QString::fromStdString(dataTable->observation(*onlyEpoch-1).absolutePath))
+        : tr("all %1 edited original file(s)").arg(dirty.size());
     if (QMessageBox::question(this, tr("Save edited spectra"),
-                              tr("Save edits to %1 original file(s)? The reloaded spectra will have masked edges.")
-                                  .arg(std::count_if(dataTable->observations().begin(), dataTable->observations().end(),
-                                      [](const auto& row) { return row.dirty(); }))) != QMessageBox::Yes)
+            tr("Overwrite %1? This masks edges and ends undo for each saved file.").arg(target),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
         return;
 
-    std::vector<std::size_t> dirty;
-    for (std::size_t i=0;i<dataTable->size();++i)
-        if (dataTable->observation(i).dirty()) dirty.push_back(i);
     // A batch can save some epochs before throwing. Publish the verified
     // stored rows before the error dialog starts its nested event loop.
     const auto refreshSavedRows=[&] {
@@ -1396,7 +1531,7 @@ void heat_map_widget::saveEditedSpectra()
     std::string paths;
     const bool saved=runDataAction(this, "Spectrum save error", [&] {
         try {
-            for (const auto& path : dataTable->saveModifiedEpochs())
+            for (const auto& path : dataTable->saveModifiedEpochs(onlyEpoch))
                 paths += "\n" + path;
         } catch (...) {
             refreshSavedRows();

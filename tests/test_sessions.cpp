@@ -139,15 +139,19 @@ public:
             if (dialog->objectName() == "sessionLoadError") {
                 lastError = dialog->text();
                 dialog->button(QMessageBox::Ok)->click();
-            } else if (dialog->windowTitle() == "Unsaved spectrum edits" || dialog->windowTitle() == "Save edited spectra") {
+            } else if (dialog->windowTitle() == "Unsaved spectrum edits" || dialog->windowTitle() == "Save edited spectra" ||
+                       dialog->windowTitle() == "Undo all rotations") {
                 ++confirmations;
+                question = dialog->text();
+                if (!capturePath.isEmpty())
+                    dialog->grab().save(capturePath);
                 dialog->button(answer)->click();
             }
         });
         timer_.start(5);
     }
 
-    QString lastError;
+    QString lastError, question, capturePath;
     int confirmations = 0;
 
 private:
@@ -4557,6 +4561,136 @@ private slots:
         QCOMPARE(host->resourceCounters().entries,std::size_t(0));
     }
 
+    void rotationActions()
+    {
+        QTemporaryDir root;
+        const auto first = root.filePath("first.fits"), second = root.filePath("second.fits");
+        copyFixture(earlyFixture, first);
+        copyFixture(nextFixture, second);
+        spectral_container data;
+        data.load({first.toStdString(), second.toStdString()});
+        heat_map_widget view(&data);
+        view.resize(1200, 750);
+        view.firstPlotOnDynamicSpectrum();
+        view.show();
+        QSignalSpy changes(&view, &heat_map_widget::nativeSpectraChanged);
+        QVERIFY(!view.undoRotation->isEnabled() && !view.undoAllRotations->isEnabled());
+        const auto original = data.observation(0).flux;
+        view.numberOfRotatedChannelsSpinBox->setValue(5);
+        QTimer::singleShot(0, &view, [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            dialog->findChild<QSpinBox*>("rotationLast")->setValue(2);
+            dialog->accept();
+        });
+        view.rotateRange->trigger();
+        QCOMPARE(changes.count(), 1);
+        QVERIFY(view.undoRotation->toolTip().contains("+5 ch · LHC + RHC"));
+        view.setMapPressed(1, 100);
+        view.rotateAllPols->setChecked(false);
+        view.numberOfRotatedChannelsSpinBox->setValue(8195);
+        view.choosePolV();
+        view.rotateMinus();
+        QVERIFY(view.undoRotation->toolTip().contains("Epoch 2 · Last -8195 ch · V"));
+        view.choosePolLHC();
+        view.numberOfRotatedChannelsSpinBox->setValue(1);
+        view.undoRotation->trigger();
+        QVERIFY(!data.observation(1).fitsStokesEdited);
+        view.undoRotation->trigger();
+        QVERIFY(!view.undoRotation->isEnabled() && view.undoAllRotations->isEnabled());
+        QVERIFY(!data.observation(1).dirty() && data.observation(0).dirty());
+        view.setMinEpochOnHeatMap();
+        const auto camera = view.physicalViewport();
+        {
+            AcknowledgeMessages decline(QMessageBox::No);
+            view.undoAllRotations->trigger();
+            QCOMPARE(decline.confirmations, 1);
+            QVERIFY(decline.question.contains("1 observation,"));
+            QVERIFY(decline.question.contains("entire loaded dataset"));
+            QVERIFY(data.observation(0).dirty());
+        }
+        AcknowledgeMessages accept;
+        view.undoAllRotations->trigger();
+        QCOMPARE(changes.count(), 5);
+        QCOMPARE(accept.confirmations, 1);
+        QVERIFY(!view.undoAllRotations->isEnabled() && !data.hasEdits());
+        QVERIFY(data.observation(0).flux == original);
+        QVERIFY(view.physicalViewport() == camera && view.xIndex == 1);
+    }
+
+    void undoAllMixedObjects()
+    {
+        QTemporaryDir root;
+        const auto real = qEnvironmentVariable("RT4_ROTATION_FIXTURES");
+        std::vector<std::string> paths;
+        for (const auto& name : {QString("g30p398_57525988.fits"), QString("g24p148_57755369.fits")}) {
+            const auto label = name.section('_', 0, 0);
+            QVERIFY(QDir(root.path()).mkdir(label));
+            const auto path = root.filePath(label + "/" + name);
+            if (real.isEmpty()) {
+                copyFixture(paths.empty() ? earlyFixture : nextFixture, path);
+                fitsfile* file = nullptr;
+                int status = 0;
+                fits_open_diskfile(&file, path.toUtf8().constData(), READWRITE, &status);
+                fits_movabs_hdu(file, 2, nullptr, &status);
+                fits_update_key(file, TSTRING, "OBJECT", label.toUtf8().data(), nullptr, &status);
+                fits_close_file(file, &status);
+                QCOMPARE(status, 0);
+            } else {
+                QVERIFY(QFile::copy(QDir(real).filePath(name), path));
+            }
+            paths.push_back(path.toStdString());
+        }
+        spectral_container data;
+        data.load(paths);
+        QVERIFY(data.observation(0).source != data.observation(1).source);
+        const auto initial = data.observation(0).flux;
+        data.rotate(1, 1);
+        QCOMPARE(data.saveModifiedEpochs(1).size(), std::size_t(1));
+        const auto saved = data.observation(0).flux, original = data.observation(1).flux;
+        QVERIFY(saved != initial);
+
+        heat_map_widget view(&data);
+        view.resize(1200, 750);
+        view.firstPlotOnDynamicSpectrum();
+        view.show();
+        view.setMapPressed(0, 100);
+        view.numberOfRotatedChannelsSpinBox->setValue(5);
+        view.rotatePlus();
+        view.setMapPressed(1, 100);
+        view.numberOfRotatedChannelsSpinBox->setValue(3);
+        view.rotatePlus();
+        const auto first = data.observation(0).flux, second = data.observation(1).flux;
+        QVERIFY(first != saved && second != original);
+        const auto full = view.physicalViewport();
+        view.setMinEpochOnHeatMap();
+        const auto camera = view.physicalViewport();
+        QVERIFY(camera != full);
+        const QString prompt = "Undo all unsaved rotations in the entire loaded dataset?\n\n"
+            "This will affect 2 observations, including any outside the current view.\n\n"
+            "Previously saved changes will be preserved.";
+        QCOMPARE(view.undoAllRotations->toolTip(), prompt);
+        {
+            AcknowledgeMessages decline(QMessageBox::No);
+            const auto shots = qEnvironmentVariable("RT4SVPP_G2_SCREENSHOTS");
+            if (!shots.isEmpty()) decline.capturePath = shots + "/undo-all.png";
+            view.undoAllRotations->trigger();
+            QCOMPARE(decline.question, prompt);
+            QVERIFY(data.observation(0).flux == first && data.observation(1).flux == second);
+            QCOMPARE(data.observation(0).rotations.size(), std::size_t(1));
+            QCOMPARE(data.observation(1).rotations.size(), std::size_t(1));
+            QCOMPARE(data.observation(0).rotations.back().channels, 5);
+            QCOMPARE(data.observation(1).rotations.back().channels, 3);
+            QVERIFY(view.physicalViewport() == camera && view.xIndex == 1 && view.yIndex == 100);
+        }
+        AcknowledgeMessages accept;
+        view.undoAllRotations->trigger();
+        QCOMPARE(accept.question, prompt);
+        QVERIFY(data.observation(0).flux == saved && data.observation(1).flux == original);
+        QVERIFY(!view.undoAllRotations->isEnabled() && !data.hasEdits());
+        QVERIFY(view.physicalViewport() == camera && view.xIndex == 1 && view.yIndex == 100);
+    }
+
     void nativePartialSaveRevision()
     {
         const auto previous=qgetenv("RT4SVPP_MAP_BACKEND");
@@ -4618,6 +4752,12 @@ private slots:
         answer.stop();
         QVERIFY(errorSeen);
         QVERIFY(consistent);
+        QVERIFY(data.observation(0).rotations.empty());
+        QVERIFY(view.undoRotation->isEnabled());
+        view.undoRotation->trigger();
+        QVERIFY(!data.hasEdits());
+        view.setMapPressed(0, 100);
+        QVERIFY(!view.undoRotation->isEnabled() && !view.undoAllRotations->isEnabled());
     }
 
     void definitionsAndHistory()

@@ -134,6 +134,7 @@ void spectral_container::calibrateAll(bool direction)
         observation.fitsStokesEdited = false;
         observation.stokesOverrides = 0;
         observation.samplesEdited = true;
+        observation.retainHandRotations(true);
         refreshDerived(observation);
     }
 }

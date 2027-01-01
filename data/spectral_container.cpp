@@ -301,6 +301,7 @@ spectral_container::spectral_container(std::vector<Observation> observations, fs
         spectral_analysis::validateObservation(observation);
         axes.intern(observation);
         observation.normalization.fill(1.);
+        observation.rotations.clear();
         observation.samplesEdited = false;
         observation.fitsStokesEdited = false;
         observation.stokesOverrides = 0;

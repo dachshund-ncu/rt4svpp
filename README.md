@@ -101,24 +101,54 @@ In **Dynamic spectrum**, select an epoch and set the channel count (default 1).
 **Rotate +** moves a sample toward lower channel numbers, wrapping at the
 first channel. **Rotate −** moves it back. The channel grid and tuning stay
 fixed. Even samples moved into the outermost 24 channels remain editable.
-Use the same selection and opposite count to undo a shift before saving.
-An inverse shift restores the values and may still leave the file marked edited.
+For example, +3 moves channel 100 to 97 even on a reversed velocity axis.
+Hover over either arrow to check its direction, epoch, polarization and step.
+The arrows act on the active epoch. To shift a group, open the **Rotate**
+menu next to them and select **Rotate epoch range**. Set the inclusive
+one-based endpoints and direction. Check the count, polarization and step
+before accepting. Each observation wraps on its own native grid.
+
+- **Undo rotation** reverses the last unsaved step of the active observation.
+  Check the last signed step and polarization in the menu. Switching epochs
+  or changing the tool settings leaves each stack intact. A group rotation
+  adds one step per affected observation. Undo on B leaves A and C alone.
+  Moving both hands together takes just one undo.
+- **Undo all rotations** covers the **entire loaded dataset**. The confirmation
+  counts each observation with unsaved rotations once, including observations
+  outside the selected range or visible map. Files from different directories
+  and sources are included regardless of their FITS OBJECT labels. Cancel
+  leaves the samples, history and selection intact. Confirm to restore each
+  observation to its own baseline, preserving saved changes, calibration,
+  flags, selection and display settings. Reopening files starts a new session.
+
+RT4SV++ Online uses the same scope for uploads. When you open data from the
+Online archive, the prompt can name the archive source even if the collection
+contains several OBJECT aliases. Undo applies only to the loaded collection
+in that session and preserves session saves.
 
 **Rotate L/RHC together** starts checked. Clear it to move just the displayed
 polarization. FITS derives I = (LHC + RHC)/2 and V = (RHC − LHC)/2 after a
 hand edit. Editing I or V independently freezes both Stokes rows. Recalculate
 them explicitly from the hands before FITS write-back or calibration. This
-discards the independent Stokes edits. AVR stores four independent rows.
+discards their independent rotations from history. You can still undo the
+hand shifts. AVR stores four independent rows.
 After editing, add light curves again to analyze the changed samples.
 
-**Save edited spectra** asks for confirmation before replacing the edited
-files. The reader masks 24 samples at each end. FITS keeps the original
+**Save epoch N to original file** replaces the selected local file.
+**Save all edited files** replaces every edited file. Both ask for confirmation.
+The menu shows how many observations have unsaved edits. The reader masks
+24 samples at each end. FITS keeps the original
 physical edge cells and writes only the interior. AVR writes the 2,000
 interior values of each row at its original precision. The application
 verifies the entire decoded result against the final masked copy and adopts
 that reread after publication. A cancelled save leaves edits in memory.
 Replacement is atomic per file. After a partial batch failure, completed
-files remain saved and the other edits are still available.
+files remain saved and the other edits are still available. Each successful
+replacement ends undo for that file. A later rotation can be undone only
+as far as the verified reread, including edge masking and AVR rounding.
+Cancellation, failed files and exports to separate products preserve undo.
+
+[RT4-117 verification, screenshots and measurements](docs/rt4-117.md)
 
 ### Desktop workspaces
 
