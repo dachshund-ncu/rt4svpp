@@ -95,6 +95,15 @@ Open multiple observations:
 rt4sv++ --input observations/*.fits
 ```
 
+### Dynamic Spectrum toolbar
+
+The bottom toolbar stays on one row. Open **»** at its right edge for
+groups that do not fit. Widening the window brings them back. The channel
+step, rotation arrows and **Rotate** menu stay together. Hover over
+**Reset analysis** to read the full epoch and velocity limits if the
+label ends in an ellipsis. Use Tab to focus **»**, Space to open it and
+the arrow keys and Enter to choose an action.
+
 ### Rotate an observation
 
 In **Dynamic spectrum**, select an epoch and set the channel count (default 1).
@@ -133,6 +142,9 @@ them explicitly from the hands before FITS write-back or calibration. This
 discards their independent rotations from history. You can still undo the
 hand shifts. AVR stores four independent rows.
 After editing, add light curves again to analyze the changed samples.
+
+Open **Rotate** for both save actions. Its counter shows the number of
+edited files, with the exact total in the tooltip above 999.
 
 **Save epoch N to original file** replaces the selected local file.
 **Save all edited files** replaces every edited file. Both ask for confirmation.

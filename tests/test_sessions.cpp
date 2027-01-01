@@ -5635,6 +5635,155 @@ private slots:
         QCOMPARE(tree->topLevelItem(0)->text(1), QString("Dynamic pattern"));
     }
 
+    void spectrumToolbar_data()
+    {
+        QTest::addColumn<bool>("darkMode");
+        QTest::newRow("light") << false;
+        QTest::newRow("dark") << true;
+    }
+
+    void spectrumToolbar()
+    {
+        QFETCH(bool, darkMode);
+        QSettings("NCU","RT4SV++").setValue("Appearance/darkMode", darkMode);
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        std::vector<std::string> files;
+        for (int i=0; i<100; ++i) {
+            const auto name = QString("row-%1.fits").arg(i);
+            copyFixture(i%2 ? earlyFixture : nextFixture, root.filePath(name));
+            files.push_back(name.toStdString());
+        }
+        body window;
+        window.show();
+        emit window.findChild<WelcomeWidget*>()->sessionRequested(definition(root.path(), InputType::Files, files));
+        auto* view = window.dynspecWidget;
+        auto& data = *view->dataTable;
+        QCOMPARE(data.size(), std::size_t(100));
+        auto* bar = view->spectrumTools;
+        auto* more = bar->findChild<QToolButton*>("spectrumOverflow");
+        auto* reset = view->findChild<QAction*>("resetAnalysisRange");
+        QVERIFY(more && reset);
+        auto* menu = view->rotationTools->menu();
+        QVERIFY(menu->actions().contains(view->saveCurrent));
+        QVERIFY(menu->actions().contains(view->saveEdition));
+        QList<QWidget*> controls{view->numberOfRotatedChannelsSpinBox};
+        for (auto* button : bar->findChildren<QToolButton*>()) {
+            QVERIFY(button->defaultAction()!=view->saveEdition);
+            controls.append(button);
+        }
+        auto geometry = [&] {
+            QCoreApplication::processEvents();
+            QList<QRect> result;
+            for (QWidget* w : QList<QWidget*>{bar,view->heatMapPlot,view->spectrumPlot,view->lcsPlot})
+                result.append(QRect(w->mapTo(&window,QPoint()),w->size()));
+            for (auto* w : controls)
+                result.append(w->isVisible() ? QRect(w->mapTo(&window,QPoint()),w->size()) : QRect());
+            return result;
+        };
+        auto checkRow = [&] {
+            QRegion occupied;
+            for (auto* w : controls) {
+                if (!w->isVisible()) continue;
+                QRect r(w->mapTo(bar,QPoint()),w->size());
+                QVERIFY(bar->rect().contains(r));
+                QVERIFY(r.contains(QPoint(r.center().x(),bar->rect().center().y())));
+                QVERIFY(!occupied.intersects(r));
+                occupied += r;
+            }
+            QVERIFY(view->rotationTools->isVisible());
+            QVERIFY(!more->menu()->actions().contains(view->saveEdition));
+            QCOMPARE(more->isVisible(), !more->menu()->isEmpty());
+        };
+        view->choosePolLHC();
+        AcknowledgeMessages accept;
+        QTimer dismiss;
+        connect(&dismiss,&QTimer::timeout,view,[] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (dialog && dialog->windowTitle()=="Edited spectra") dialog->accept();
+        });
+        dismiss.start(5);
+        for (const QSize size : {QSize(1024,768),QSize(1366,768),QSize(1920,1080),QSize(2560,1440)}) {
+            window.resize(size);
+            QCoreApplication::processEvents();
+            view->setMapPressed(0,100);
+            const auto clean = geometry();
+            checkRow();
+            if (size.width()==1024) QVERIFY(more->isVisible());
+            if (size.width()==2560) QVERIFY(!more->isVisible());
+            view->rotatePlus();
+            QVERIFY(view->rotationTools->text().contains("1 unsaved"));
+            QCOMPARE(geometry(),clean);
+            view->rotatePlus();
+            view->rotateMinus();
+            view->numberOfRotatedChannelsSpinBox->setValue(123);
+            view->rotateAllPols->setChecked(false);
+            view->setMapPressed(99,1500);
+            QCOMPARE(geometry(),clean);
+            view->setMaxEpochOnHeatMap();
+            view->setMaxVelOnHeatMap();
+            view->setMapPressed(0,100);
+            view->setMinEpochOnHeatMap();
+            view->setMinVelOnHeatMap();
+            QVERIFY(reset->toolTip().contains("km/s"));
+            QCOMPARE(geometry(),clean);
+            if (more->isVisible()) {
+                QVERIFY(more->menu()->actions().contains(reset));
+                more->menu()->popup(bar->mapToGlobal(QPoint()));
+                more->menu()->setActiveAction(reset);
+                QTest::keyClick(more->menu(),Qt::Key_Return);
+            } else reset->trigger();
+            QVERIFY(!view->analysisVelocity);
+            view->resetHeatMap();
+            view->undoRotation->trigger();
+            view->undoAllRotations->trigger();
+            QVERIFY(!data.hasEdits());
+            QCOMPARE(geometry(),clean);
+            for (auto* save : {view->saveCurrent,view->saveEdition}) {
+                view->rotatePlus();
+                QVERIFY(save->isEnabled());
+                const int before = accept.confirmations;
+                save->trigger();
+                QCOMPARE(accept.confirmations,before+1);
+                QVERIFY(!data.hasEdits());
+                QCOMPARE(geometry(),clean);
+            }
+        }
+        const auto clean = geometry();
+        int first = 1;
+        for (int last : {9,10,99,100}) {
+            data.rotateRange(first,last,1,15);
+            emit view->nativeSpectraChanged();
+            QVERIFY(view->rotationTools->text().contains(QString("%1 unsaved").arg(last)));
+            QCOMPARE(geometry(),clean);
+            first = last+1;
+        }
+        view->undoAllRotations->trigger();
+        QCOMPARE(geometry(),clean);
+
+        // Isolate the strip for a one-pixel sweep. Otherwise the parent grid
+        // immediately restores its 6/10 share when a group changes visibility.
+        view->grid->setEnabled(false);
+        const int low = bar->minimumSizeHint().width(), high = bar->sizeHint().width();
+        QList<int> counts;
+        for (int width=high; width>=low; --width) {
+            bar->resize(width,bar->height());
+            QCOMPARE(bar->width(),width);
+            checkRow();
+            counts.append(more->menu()->actions().size());
+        }
+        QVERIFY(counts.first()==0 && counts.last()>0);
+        for (int width=low; width<=high; ++width) {
+            bar->resize(width,bar->height());
+            QCOMPARE(bar->width(),width);
+            checkRow();
+            QCOMPARE(more->menu()->actions().size(),counts[high-width]);
+        }
+        view->grid->setEnabled(true);
+        QCOMPARE(view->numberOfRotatedChannelsSpinBox->value(),123);
+        QVERIFY(!view->rotateAllPols->isChecked());
+    }
+
     void dynamicSpectrumNavigation_data()
     {
         QTest::addColumn<bool>("darkMode");

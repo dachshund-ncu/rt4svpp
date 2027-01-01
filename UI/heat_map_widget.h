@@ -86,7 +86,7 @@ public:
     QAction * rotate = new QAction(this);
     QAction * rotate_minus = new QAction(this);
     QSpinBox* numberOfRotatedChannelsSpinBox = new QSpinBox(this);
-    QToolButton* rotationTools = new QToolButton(this);
+    QToolButton* rotationTools = nullptr;
     QAction* rotationInfo = new QAction(this);
     QAction* rotateRange = new QAction(tr("Rotate epoch range…"), this);
     QAction* undoRotation = new QAction(tr("Undo rotation"), this);

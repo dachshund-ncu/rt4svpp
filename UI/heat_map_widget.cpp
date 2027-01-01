@@ -19,6 +19,7 @@
 #include <QLineEdit>
 #include <QSettings>
 #include <QStyle>
+#include <QStyleOptionToolButton>
 #include <QToolButton>
 #include <QToolTip>
 
@@ -33,21 +34,56 @@ constexpr auto gapModeKey = "DynamicSpectrum/gapDisplayMode";
 constexpr std::array gapModes{GapDisplayMode::Disabled, GapDisplayMode::Markers, GapDisplayMode::Masked};
 constexpr std::array gapModeIds{"disabled", "markers", "masked"};
 
+// Reserve the same text area in every state, using the active theme's font.
+class SpectrumLabelButton final : public QToolButton
+{
+public:
+    SpectrumLabelButton(QWidget* parent, const QString& sample)
+        : QToolButton(parent), sample_(sample) {}
+
+    QSize sizeHint() const override
+    {
+        auto size = QToolButton::sizeHint();
+        size.setWidth(textWidth() + 2 * fontMetrics().height() +
+                      (menu() ? style()->pixelMetric(QStyle::PM_MenuButtonIndicator, nullptr, this) : 0));
+        return size;
+    }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    void initStyleOption(QStyleOptionToolButton* option) const override
+    {
+        QToolButton::initStyleOption(option);
+        option->text = fontMetrics().elidedText(option->text, Qt::ElideRight, textWidth());
+    }
+
+private:
+    int textWidth() const { return fontMetrics().horizontalAdvance(sample_); }
+    QString sample_;
+};
+
+// Keep the live spin box and rotation menu on the strip. Only action groups
+// overflow, so the menu can share the original QActions without reparenting.
 class SpectrumToolLayout final : public QLayout
 {
 public:
-    explicit SpectrumToolLayout(QWidget* parent) : QLayout(parent)
+    enum Priority { Analysis, Exports, Maintenance, Bounds, Zoom, Polarization, Rotation };
+
+    explicit SpectrumToolLayout(QWidget* parent) : QLayout(parent), more(new QToolButton(parent))
     {
         setContentsMargins(6, 6, 6, 6);
         setSpacing(6);
+        more->setObjectName("spectrumOverflow");
+        more->setText(QStringLiteral("»"));
+        more->setAccessibleName(tr("More spectrum tools"));
+        more->setToolTip(more->accessibleName());
+        more->setFocusPolicy(Qt::StrongFocus);
+        more->setPopupMode(QToolButton::InstantPopup);
+        more->setMenu(new QMenu(more));
+        more->menu()->setToolTipsVisible(true);
     }
 
-    ~SpectrumToolLayout() override
-    {
-        while (!groups.isEmpty())
-            delete groups.takeLast();
-    }
-
+    ~SpectrumToolLayout() override { qDeleteAll(groups); }
     void addItem(QLayoutItem* item) override { groups.append(item); }
     int count() const override { return groups.size(); }
     QLayoutItem* itemAt(int index) const override { return groups.value(index); }
@@ -56,66 +92,77 @@ public:
         return index >= 0 && index < groups.size() ? groups.takeAt(index) : nullptr;
     }
 
-    bool hasHeightForWidth() const override { return true; }
-    int heightForWidth(int width) const override
+    void addGroup(QWidget* group, Priority priority, const QList<QAction*>& actions)
     {
-        const auto margins = contentsMargins();
-        const int innerWidth = qMax(0, width - margins.left() - margins.right());
-        return arrange(QRect(0, 0, innerWidth, 0), false) + margins.top() + margins.bottom();
+        group->setProperty("priority", int(priority));
+        group->addActions(actions);
+        addWidget(group);
     }
 
     QSize sizeHint() const override
     {
-        QSize size(0, 0);
-        for (const auto* group : groups) {
-            const QSize groupSize = group->sizeHint();
-            size.rwidth() += groupSize.width();
-            size.rheight() = qMax(size.height(), groupSize.height());
+        QSize size(0, more->sizeHint().height());
+        for (auto* item : groups) {
+            // QWidgetItem reports zero when hidden. Measure the widget itself
+            // so widening the window restores groups at the same thresholds.
+            const auto group = item->widget()->sizeHint();
+            size.rwidth() += group.width() + spacing();
+            size.setHeight(qMax(size.height(), group.height()));
         }
-        size.rwidth() += qMax(0, count() - 1) * spacing();
-        const auto margins = contentsMargins();
-        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+        size.rwidth() -= spacing();
+        return size.grownBy(contentsMargins());
     }
 
     QSize minimumSize() const override
     {
-        QSize size(0, 0);
-        for (const auto* group : groups)
-            size = size.expandedTo(group->sizeHint());
-        const auto margins = contentsMargins();
-        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+        auto size = sizeHint();
+        size.setWidth(more->sizeHint().width() + spacing() + contentsMargins().left() + contentsMargins().right());
+        for (auto* item : groups)
+            if (priority(item) == Rotation) size.rwidth() += item->widget()->sizeHint().width();
+        return size;
     }
 
     void setGeometry(const QRect& rect) override
     {
         QLayout::setGeometry(rect);
-        arrange(contentsRect(), true);
+        const auto area = contentsRect();
+        int cutoff = Analysis;
+        int required = sizeHint().width();
+        if (required > rect.width()) {
+            required += more->sizeHint().width() + spacing();
+            while (required > rect.width() && cutoff < Rotation) {
+                for (auto* item : groups)
+                    if (priority(item) == cutoff) required -= item->widget()->sizeHint().width() + spacing();
+                ++cutoff;
+            }
+        }
+        const bool rebuild = cutoff != lastCutoff;
+        lastCutoff = cutoff;
+        auto* menu = more->menu();
+        if (rebuild) menu->clear();
+        int x = area.x();
+        for (auto* item : groups) {
+            auto* group = item->widget();
+            const bool visible = priority(item) >= cutoff;
+            group->setVisible(visible);
+            if (visible) {
+                const auto size = group->sizeHint();
+                group->setGeometry(x, area.y(), size.width(), area.height());
+                x += size.width() + spacing();
+            } else if (rebuild) {
+                if (!menu->isEmpty()) menu->addSeparator();
+                menu->addActions(group->actions());
+            }
+        }
+        more->setVisible(cutoff != Analysis);
+        more->setGeometry(area.right()+1-more->sizeHint().width(), area.y(), more->sizeHint().width(), area.height());
     }
 
 private:
-    int arrange(const QRect& rect, bool setPositions) const
-    {
-        const int left = rect.x();
-        const int end = left + rect.width();
-        int x = left;
-        int y = rect.y();
-        int rowHeight = 0;
-        for (auto* group : groups) {
-            const QSize size = group->sizeHint();
-            if (x > left && x + size.width() > end) {
-                x = left;
-                y += rowHeight + spacing();
-                rowHeight = 0;
-            }
-            if (setPositions)
-                group->setGeometry(QRect(QPoint(x, y), size));
-            x += size.width() + spacing();
-            rowHeight = qMax(rowHeight, size.height());
-        }
-        return y + rowHeight - rect.y();
-    }
-
+    static int priority(QLayoutItem* item) { return item->widget()->property("priority").toInt(); }
     QList<QLayoutItem*> groups;
+    QToolButton* more;
+    int lastCutoff = -1;
 };
 
 rt4plot::Range boundedRange(rt4plot::Range range,rt4plot::Range full)
@@ -426,10 +473,9 @@ void heat_map_widget::placeWidgets()
     spectrumTools->setObjectName("spectrumTools");
 
     auto* toolsLayout = new SpectrumToolLayout(spectrumTools);
-    // Keep the rotation menu and the export controls on the same row
-    // even on a laptop at 150% scaling.
+    using Tools = SpectrumToolLayout;
     const int iconSize = std::min(20, spectrumTools->style()->pixelMetric(QStyle::PM_ToolBarIconSize));
-    const auto addToolGroup = [&](const QList<QAction*>& actions, QWidget* input = nullptr,
+    const auto addToolGroup = [&](Tools::Priority priority, const QList<QAction*>& actions, QWidget* input = nullptr,
                                   Qt::ToolButtonStyle style = Qt::ToolButtonIconOnly) {
         auto* group = new QWidget(spectrumTools);
         auto* groupLayout = new QHBoxLayout(group);
@@ -438,20 +484,24 @@ void heat_map_widget::placeWidgets()
         if (input)
             groupLayout->addWidget(input);
         for (auto* action : actions) {
-            auto* button = new QToolButton(group);
+            QToolButton* button = action == resetAnalysis
+                ? new SpectrumLabelButton(group, tr("Reset analysis · E999–999 · Full native"))
+                : new QToolButton(group);
             button->setDefaultAction(action);
             button->setToolButtonStyle(style);
             button->setIconSize(QSize(iconSize, iconSize));
             button->setFocusPolicy(Qt::TabFocus);
             groupLayout->addWidget(button);
         }
-        toolsLayout->addWidget(group);
+        toolsLayout->addGroup(group, priority, actions);
         return groupLayout;
     };
-    addToolGroup({Ibut, Vbut, LHCbut, RHCbut}, nullptr, Qt::ToolButtonTextOnly);
-    addToolGroup({yDownBorder, yUpBorder, xDownBorder, xUpBorder, resetZoomAction});
-    addToolGroup({recreateIButton, flag});
-    auto* rotationGroup = addToolGroup({rotate, rotate_minus}, numberOfRotatedChannelsSpinBox);
+    addToolGroup(Tools::Polarization, {Ibut, Vbut, LHCbut, RHCbut}, nullptr, Qt::ToolButtonTextOnly);
+    addToolGroup(Tools::Bounds, {yDownBorder, yUpBorder, xDownBorder, xUpBorder});
+    addToolGroup(Tools::Zoom, {resetZoomAction});
+    addToolGroup(Tools::Maintenance, {recreateIButton, flag});
+    auto* rotationGroup = addToolGroup(Tools::Rotation, {rotate, rotate_minus}, numberOfRotatedChannelsSpinBox);
+    rotationTools = new SpectrumLabelButton(this, tr("Rotate RHC · 999+ unsaved"));
     rotationTools->setPopupMode(QToolButton::InstantPopup);
     rotationTools->setText(tr("Rotate L+R"));
     auto* menu = new QMenu(rotationTools);
@@ -472,16 +522,16 @@ void heat_map_widget::placeWidgets()
     menu->addAction(saveCurrent);
     menu->addAction(saveEdition);
     rotationGroup->addWidget(rotationTools);
-    addToolGroup({saveEdition, makeLcsButton, makeSpectrumButton});
+    addToolGroup(Tools::Exports, {makeLcsButton, makeSpectrumButton});
     resetAnalysis->setObjectName("resetAnalysisRange");
     resetAnalysis->setText(tr("Reset analysis range"));
-    addToolGroup({resetAnalysis},nullptr,Qt::ToolButtonTextOnly);
+    addToolGroup(Tools::Analysis, {resetAnalysis}, nullptr, Qt::ToolButtonTextOnly);
     connect(resetAnalysis,&QAction::triggered,this,&heat_map_widget::resetAnalysisRange);
     // --
     heatMapLayout->addWidget(heatMapPlot);
     colorbarLayout->addWidget(nativeColorScale_);
     spectrumLayout->addWidget(spectrumPlot);
-    // Reserve room for both time axes when the toolbar wraps at high DPI.
+    // Reserve room for both time axes.
     lcsPlot->setMinimumHeight(4 * lcsPlot->fontMetrics().height() + 66);
     lcsLayout->addWidget(lcsPlot);
     // -- dodajemy do gridu --
@@ -1291,7 +1341,7 @@ void heat_map_widget::showAnalysisRange()
     const auto range=analysisVelocity ? tr("%1 to %2 km/s").arg(analysisVelocity->lower,0,'g',6)
         .arg(analysisVelocity->upper,0,'g',6) : tr("Full native");
     resetAnalysis->setText(tr("Reset analysis · E%1–%2 · %3").arg(minObsNumber+1).arg(maxObsNumber+1).arg(range));
-    resetAnalysis->setToolTip(tr("Reset analysis only (L/P epochs, D/G velocity). Keep the current zoom."));
+    resetAnalysis->setToolTip(resetAnalysis->text() + tr("\nReset analysis only (L/P epochs, D/G velocity). Keep the current zoom."));
 }
 
 void heat_map_widget::resetAnalysisRange()
@@ -1439,8 +1489,8 @@ void heat_map_widget::updateRotationTools()
     undoRotation->setToolTip(rotationInfo->text() + "\n" + QString::fromStdString(row.filename));
     undoAllRotations->setToolTip(undoAllPrompt());
     rotationTools->setText(tr("Rotate %1").arg(rotationMask()==15 ? "L+R" : rotationName(rotationMask())) +
-        (editedCount_ ? tr(" · %1 unsaved").arg(editedCount_) : QString()));
-    rotationTools->setToolTip(target + "\n" + last + tr("\nBase file · ") + QString::fromStdString(row.filename));
+        (editedCount_ ? tr(" · %1 unsaved").arg(editedCount_ > 999 ? QStringLiteral("999+") : QString::number(editedCount_)) : QString()));
+    rotationTools->setToolTip(target + tr("\n%1 unsaved").arg(editedCount_) + "\n" + last + tr("\nBase file · ") + QString::fromStdString(row.filename));
     saveCurrent->setText(tr("Save epoch %1 to original file…").arg(xIndex+1));
     saveEdition->setToolTip(tr("Save all edits to %1 original file(s)…").arg(editedCount_));
 }
