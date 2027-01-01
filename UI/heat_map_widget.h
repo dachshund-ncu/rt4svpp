@@ -239,6 +239,7 @@ private:
     unsigned rotationMask() const;
     void countRotations();
     void updateRotationTools();
+    QString undoAllPrompt() const;
     void publishRotations(const spectral_container::ChangedEpochs&);
     void saveFiles(std::optional<int> onlyEpoch);
     std::size_t rotatedCount_ = 0, editedCount_ = 0;

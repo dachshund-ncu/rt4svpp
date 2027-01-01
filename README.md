@@ -113,10 +113,18 @@ before accepting. Each observation wraps on its own native grid.
   or changing the tool settings leaves each stack intact. A group rotation
   adds one step per affected observation. Undo on B leaves A and C alone.
   Moving both hands together takes just one undo.
-- **Undo all rotations** asks you to confirm the source and observation count.
-  It includes epochs outside the view and restores each to its own baseline,
-  keeping calibration, flags, selection and display settings. Each open dataset
-  has its own history. Reopening files starts a new session.
+- **Undo all rotations** covers the **entire loaded dataset**. The confirmation
+  counts each observation with unsaved rotations once, including observations
+  outside the selected range or visible map. Files from different directories
+  and sources are included regardless of their FITS OBJECT labels. Cancel
+  leaves the samples, history and selection intact. Confirm to restore each
+  observation to its own baseline, preserving saved changes, calibration,
+  flags, selection and display settings. Reopening files starts a new session.
+
+RT4SV++ Online uses the same scope for uploads. When you open data from the
+Online archive, the prompt can name the archive source even if the collection
+contains several OBJECT aliases. Undo applies only to the loaded collection
+in that session and preserves session saves.
 
 **Rotate L/RHC together** starts checked. Clear it to move just the displayed
 polarization. FITS derives I = (LHC + RHC)/2 and V = (RHC − LHC)/2 after a

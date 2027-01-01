@@ -691,9 +691,7 @@ void heat_map_widget::connectForAxis()
     });
     connect(undoAllRotations, &QAction::triggered, this, [this] {
         if (QMessageBox::question(this, tr("Undo all rotations"),
-                tr("Undo all unsaved rotations for %1 (%2 observations), including epochs outside the view?")
-                .arg(QString::fromStdString(dataTable->sourceName())).arg(rotatedCount_),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+                undoAllPrompt(), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
             runDataAction(this, "Undo all rotations", [&] { publishRotations(dataTable->undoAllRotations()); });
     });
     updateRotationTools();
@@ -1388,6 +1386,14 @@ void heat_map_widget::countRotations()
     updateRotationTools();
 }
 
+QString heat_map_widget::undoAllPrompt() const
+{
+    const auto affected = rotatedCount_ == 1 ? tr("1 observation") : tr("%1 observations").arg(rotatedCount_);
+    return tr("Undo all unsaved rotations in the entire loaded dataset?\n\n"
+              "This will affect %1, including any outside the current view.\n\n"
+              "Previously saved changes will be preserved.").arg(affected);
+}
+
 void heat_map_widget::updateRotationTools()
 {
     const bool ready = firstPlotDone && xIndex < dataTable->size();
@@ -1408,8 +1414,7 @@ void heat_map_widget::updateRotationTools()
     }
     rotationInfo->setText(tr("Epoch %1 · %2").arg(xIndex+1).arg(last));
     undoRotation->setToolTip(rotationInfo->text() + "\n" + QString::fromStdString(row.filename));
-    undoAllRotations->setToolTip(tr("%1 · %2 observations across all epochs")
-        .arg(QString::fromStdString(dataTable->sourceName())).arg(rotatedCount_));
+    undoAllRotations->setToolTip(undoAllPrompt());
     rotationTools->setText(tr("Rotate %1").arg(rotationMask()==15 ? "L+R" : rotationName(rotationMask())) +
         (editedCount_ ? tr(" · %1 unsaved").arg(editedCount_) : QString()));
     rotationTools->setToolTip(target + "\n" + last + tr("\nBase file · ") + QString::fromStdString(row.filename));
