@@ -595,7 +595,7 @@ void body::makeActions()
     showRHConDS->setText("Show RHC on dynamic spectrum");
     rotatePlus->setText("Rotate +");
     rotateMinus->setText("Rotate -");
-    save->setText("Save edited spectra");
+    save->setText("Save all edited files…");
     recalIVA->setText("Recalibrate I and V from L/RHC");
     flagA->setText("Flag");
 
@@ -624,6 +624,11 @@ void body::makeActions()
     dynSpecM->addSeparator();
     dynSpecM->addAction(rotatePlus);
     dynSpecM->addAction(rotateMinus);
+    dynSpecM->addAction(dynspecWidget->rotateRange);
+    dynSpecM->addAction(dynspecWidget->rotationInfo);
+    dynSpecM->addAction(dynspecWidget->undoRotation);
+    dynSpecM->addAction(dynspecWidget->undoAllRotations);
+    dynSpecM->addAction(dynspecWidget->saveCurrent);
     dynSpecM->addAction(save);
     dynSpecM->addAction(recalIVA);
     dynSpecM->addAction(rotate_IVLR);

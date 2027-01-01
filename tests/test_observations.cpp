@@ -638,6 +638,63 @@ void testRotation(const fs::path& root, const fs::path& fixture)
     }
 }
 
+void testRotationHistory(const fs::path& root, const fs::path& fixture)
+{
+    std::vector<std::string> paths;
+    for (const auto* name : {"c.fits", "b.fits", "a.fits"}) {
+        paths.push_back((root / name).u8string());
+        fs::copy_file(fixture, paths.back());
+    }
+    spectral_container data;
+    data.load(paths);
+    const auto initial = data.observation(0);
+    data.rotate(1, 5);
+    const auto first = data.observation(0).flux;
+    data.rotate(2, 3);
+    data.rotate(1, 2, false);
+    data.rotate(3, 8195);
+    data.undoRotation(2);
+    require(!data.observation(1).dirty() && data.observation(2).dirty(), "Duplicate MJD confused histories");
+    data.undoRotation(1);
+    require(data.observation(0).flux == first, "Wrong observation stack");
+    data.undoRotation(1);
+    require(data.observation(0).flux == initial.flux, "Second undo");
+    data.undoAllRotations();
+    data.rotateRange(1, 3, 5, 15);
+    data.undoRotation(2);
+    require(data.observation(0).flux == first && data.observation(1).flux == initial.flux &&
+            data.observation(2).flux == first, "Range was undone as a unit");
+    std::vector<Observation> expected;
+    for (unsigned mask : {1u, 2u, 4u, 15u, 8u}) {
+        expected.push_back(data.observation(0));
+        data.rotateRange(1, 1, mask == 2 ? -8195 : 17, mask);
+    }
+    for (auto it = expected.rbegin(); it != expected.rend(); ++it) {
+        data.undoRotation(1);
+        const auto& row = data.observation(0);
+        require(row.flux == it->flux && row.fixedSamples == it->fixedSamples &&
+                row.fitsStokesEdited == it->fitsStokesEdited && row.stokesOverrides == it->stokesOverrides,
+                "Mixed inverse lost independent I/V");
+    }
+    require(data.saveModifiedEpochs(1).size() == 1 && data.observation(2).dirty(), "Single save changed other epoch");
+    const auto saved = data.observation(0);
+    require(saved.flux[Lhc][23] == 0 && saved.flux[Lhc][24] == initial.flux[Lhc][29], "Final edge mask");
+    data.rotate(1, 3);
+    data.undoRotation(1);
+    require(data.undoRotation(1).empty() && data.observation(0).flux == saved.flux, "Crossed save boundary");
+    data.rotateRange(3, 3, 4, 1);
+    data.rotateRange(3, 3, -6, 8);
+    data.recalculateIfromPols();
+    data.undoRotation(3);
+    require(!data.observation(2).fitsStokesEdited && data.observation(2).flux == first,
+            "Undo resurrected explicitly discarded I/V");
+    data.undoAllRotations();
+    require(!data.hasEdits() && data.observation(0).flux == saved.flux &&
+            data.observation(2).flux == initial.flux, "Lost individual baselines");
+    data.reload();
+    require(data.undoAllRotations().empty() && data.observation(0).flux == saved.flux, "Reload inherited history");
+}
+
 void testLoading(const fs::path& root, const fs::path& early, const fs::path& late)
 {
     const auto tied = root / "tied.fits";
@@ -888,7 +945,9 @@ void testCalibration(const fs::path& root)
             "Calibration overwrote independent AVR Stokes");
     data.reload();
     data.setNormalizationCoeffs(100, 100);
+    data.rotate(1, 5);
     data.calibrateAll();
+    data.undoAllRotations();
     const auto& calibrated = data.observation(0);
     const double factor = 1. + (original.mjd - 55005.) / 4. * 2.;
     require(calibrated.flux[Lhc][24] == original.flux[Lhc][24] * factor &&
@@ -1356,6 +1415,7 @@ int main(int argc, char** argv)
         testMetadata(output, early, late);
         testParallelLoading(output, early, late);
         testRotation(output, early);
+        testRotationHistory(output, early);
         testWriteBack(output, early, late);
         testCalibration(output);
         testExportErrors(output, early);

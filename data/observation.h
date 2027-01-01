@@ -99,6 +99,19 @@ struct AmplitudeUnitSummary
     }
 };
 
+// One native permutation, kept on the record that moves through sorting.
+// The previous edit flags distinguish a rotation from other unsaved work.
+struct RotationStep
+{
+    int channels;
+    int previousEdges;
+    std::uint8_t mask;
+    std::uint8_t previousOverrides;
+    bool previousIndependent;
+    bool previousEdited;
+    bool deriveOnUndo;
+};
+
 struct Observation
 {
     std::array<SampleRow, polarizationCount> flux;
@@ -160,6 +173,8 @@ struct Observation
         return channel < std::size_t(zeroedEdges) || channel + zeroedEdges >= channels.size();
     }
     ObservationFormat format = ObservationFormat::Fits;
+    std::vector<RotationStep> rotations;
+    void retainHandRotations(bool otherEdit);
     bool samplesEdited = false;
     bool fitsStokesEdited = false;
     std::uint8_t stokesOverrides = 0;

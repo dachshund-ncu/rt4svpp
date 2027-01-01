@@ -139,7 +139,8 @@ public:
             if (dialog->objectName() == "sessionLoadError") {
                 lastError = dialog->text();
                 dialog->button(QMessageBox::Ok)->click();
-            } else if (dialog->windowTitle() == "Unsaved spectrum edits" || dialog->windowTitle() == "Save edited spectra") {
+            } else if (dialog->windowTitle() == "Unsaved spectrum edits" || dialog->windowTitle() == "Save edited spectra" ||
+                       dialog->windowTitle() == "Undo all rotations") {
                 ++confirmations;
                 dialog->button(answer)->click();
             }
@@ -4557,6 +4558,61 @@ private slots:
         QCOMPARE(host->resourceCounters().entries,std::size_t(0));
     }
 
+    void rotationActions()
+    {
+        QTemporaryDir root;
+        const auto first = root.filePath("first.fits"), second = root.filePath("second.fits");
+        copyFixture(earlyFixture, first);
+        copyFixture(nextFixture, second);
+        spectral_container data;
+        data.load({first.toStdString(), second.toStdString()});
+        heat_map_widget view(&data);
+        view.resize(1200, 750);
+        view.firstPlotOnDynamicSpectrum();
+        view.show();
+        QSignalSpy changes(&view, &heat_map_widget::nativeSpectraChanged);
+        QVERIFY(!view.undoRotation->isEnabled() && !view.undoAllRotations->isEnabled());
+        const auto original = data.observation(0).flux;
+        view.numberOfRotatedChannelsSpinBox->setValue(5);
+        QTimer::singleShot(0, &view, [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            dialog->findChild<QSpinBox*>("rotationLast")->setValue(2);
+            dialog->accept();
+        });
+        view.rotateRange->trigger();
+        QCOMPARE(changes.count(), 1);
+        QVERIFY(view.undoRotation->toolTip().contains("+5 ch · LHC + RHC"));
+        view.setMapPressed(1, 100);
+        view.rotateAllPols->setChecked(false);
+        view.numberOfRotatedChannelsSpinBox->setValue(8195);
+        view.choosePolV();
+        view.rotateMinus();
+        QVERIFY(view.undoRotation->toolTip().contains("Epoch 2 · Last -8195 ch · V"));
+        view.choosePolLHC();
+        view.numberOfRotatedChannelsSpinBox->setValue(1);
+        view.undoRotation->trigger();
+        QVERIFY(!data.observation(1).fitsStokesEdited);
+        view.undoRotation->trigger();
+        QVERIFY(!view.undoRotation->isEnabled() && view.undoAllRotations->isEnabled());
+        QVERIFY(!data.observation(1).dirty() && data.observation(0).dirty());
+        view.setMinEpochOnHeatMap();
+        const auto camera = view.physicalViewport();
+        {
+            AcknowledgeMessages decline(QMessageBox::No);
+            view.undoAllRotations->trigger();
+            QCOMPARE(decline.confirmations, 1);
+            QVERIFY(data.observation(0).dirty());
+        }
+        AcknowledgeMessages accept;
+        view.undoAllRotations->trigger();
+        QCOMPARE(changes.count(), 5);
+        QCOMPARE(accept.confirmations, 1);
+        QVERIFY(!view.undoAllRotations->isEnabled() && !data.hasEdits());
+        QVERIFY(data.observation(0).flux == original);
+        QVERIFY(view.physicalViewport() == camera && view.xIndex == 1);
+    }
+
     void nativePartialSaveRevision()
     {
         const auto previous=qgetenv("RT4SVPP_MAP_BACKEND");
@@ -4618,6 +4674,12 @@ private slots:
         answer.stop();
         QVERIFY(errorSeen);
         QVERIFY(consistent);
+        QVERIFY(data.observation(0).rotations.empty());
+        QVERIFY(view.undoRotation->isEnabled());
+        view.undoRotation->trigger();
+        QVERIFY(!data.hasEdits());
+        view.setMapPressed(0, 100);
+        QVERIFY(!view.undoRotation->isEnabled() && !view.undoAllRotations->isEnabled());
     }
 
     void definitionsAndHistory()

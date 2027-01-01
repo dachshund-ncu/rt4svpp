@@ -168,6 +168,15 @@ int main(int argc,char** argv)
     rejected([&]{data.saveDynamicSpectrumToFile(1,8,1,30,false);});
     rejected([&]{data.averageVelocityInterval(1,-1);});
     rejected([&]{data.rotate(8);});
+    rejected([&]{data.rotateRange(1,8,8195,15);});
+    require(!data.hasEdits() && data.undoAllRotations().empty(), "Failed range left history");
+    const auto before=data.observations();
+    data.rotateRange(1,7,-8195,15);
+    data.undoRotation(2);
+    require(!data.observation(1).dirty() && data.observation(2).dirty(),"Tied MJD undo");
+    data.undoAllRotations();
+    for(int i=0;i<7;++i) require(data.observation(i).flux==before[i].flux,"Native-grid undo");
+    require(!data.hasEdits(),"Native-grid dirty state");
     for (int epoch=1;epoch<=7;++epoch) {
         const auto initial=data.observation(epoch-1);
         data.rotate(epoch,8195);

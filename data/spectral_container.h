@@ -258,9 +258,14 @@ public:
 
     void rotate(int epoch, int channels = 1, bool direction = true,
                 bool rotateI = true, bool rotateV = true, bool rotateLhc = true, bool rotateRhc = true);
+    struct ChangedEpoch { std::size_t index; unsigned mask; };
+    using ChangedEpochs = std::vector<ChangedEpoch>; // zero-based native rows for renderer invalidation
+    ChangedEpochs rotateRange(int first, int last, int signedChannels, unsigned mask);
+    ChangedEpochs undoRotation(int epoch);
+    ChangedEpochs undoAllRotations();
     void recalculateIfromPols(bool modifiedOnly = true);
     bool hasEdits() const;
-    std::vector<std::string> saveModifiedEpochs();
+    std::vector<std::string> saveModifiedEpochs(std::optional<int> onlyEpoch = {});
     void loadLHCCaltab(const std::string& path);
     void loadRHCCaltab(const std::string& path);
     void calibrateAll(bool direction = true);
@@ -275,6 +280,7 @@ private:
                        const ProgressCallback& progress, const CancelCallback& cancelled,
                        NoiseEstimator estimator, const std::optional<RmsWindows>& windows,
                        const StorageNotice& storageNotice);
+    ChangedEpochs changeRotations(int first, int last, int channels, unsigned mask, bool undoAll);
     void refreshDerived(Observation& observation) const;
     std::string exportPath(const std::string& suffix) const;
 

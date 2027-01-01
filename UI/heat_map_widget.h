@@ -8,6 +8,7 @@
 #include <QWidget>
 #include <QCheckBox>
 #include <QSpinBox>
+#include <QToolButton>
 #include <limits>
 #include "data/spectral_container.h"
 #include "UI/contentviewer.h"
@@ -84,6 +85,12 @@ public:
     QAction * rotate = new QAction(this);
     QAction * rotate_minus = new QAction(this);
     QSpinBox* numberOfRotatedChannelsSpinBox = new QSpinBox(this);
+    QToolButton* rotationTools = new QToolButton(this);
+    QAction* rotationInfo = new QAction(this);
+    QAction* rotateRange = new QAction(tr("Rotate epoch range…"), this);
+    QAction* undoRotation = new QAction(tr("Undo rotation"), this);
+    QAction* undoAllRotations = new QAction(tr("Undo all rotations…"), this);
+    QAction* saveCurrent = new QAction(this);
     QAction * saveEdition = new QAction(this);
     // -- labele --
     QLabel * leftLabel = new QLabel(this);
@@ -228,6 +235,13 @@ private:
     void setDownPolButtons();
     // rotacja widma
     void rotateSpectrum(bool direction);
+    void rotateEpochRange();
+    unsigned rotationMask() const;
+    void countRotations();
+    void updateRotationTools();
+    void publishRotations(const spectral_container::ChangedEpochs&);
+    void saveFiles(std::optional<int> onlyEpoch);
+    std::size_t rotatedCount_ = 0, editedCount_ = 0;
     void rebuildHeatMap(bool resetAxes);
     void fitLinkedPreviews(bool force = true);
     rt4plot::Range fittedTime, fittedVelocity;

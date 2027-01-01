@@ -1190,6 +1190,7 @@ bool write(Observation& observation)
         observation.flux = std::move(saved.flux);
         observation.fileTime = saved.fileTime;
         observation.fileSize = saved.fileSize;
+        std::vector<RotationStep>().swap(observation.rotations);
         observation.samplesEdited = false;
         observation.stokesOverrides = 0;
         return changed;
