@@ -18,7 +18,7 @@ public:
     using Chart = rt4plot::Chart;
     struct Trace {
         unsigned id;
-        QString key, title, axis, unit;
+        QString key, title, axis, unit, detailedName;
         int rank;
         rt4plot::Series* graph;
         rt4plot::ErrorSeries* errors;
@@ -50,7 +50,7 @@ private:
     CurveHeading* singleHeading_;
     QScrollArea* singleKey_;
     bool legend_=true;
-    QString caption(QString title, const QList<unsigned>& ids, bool white, bool single, bool showKey, bool interactive=false) const;
+    QString caption(QString title, const QList<unsigned>& ids, bool white, bool single, bool showKey, bool interactive=false, bool detailed=false) const;
     QComboBox *mode_, *groups_;
     QPushButton *manage_, *resetTime_, *export_;
     QGridLayout* grid_;

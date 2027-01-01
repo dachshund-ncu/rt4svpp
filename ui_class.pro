@@ -118,6 +118,7 @@ HEADERS += \
     UI/spectrum_workspace_models.h \
     data/spectrum_comparison.h \
     UI/light_curve_panels.h \
+    UI/mjd_display.h \
     UI/light_curve_widget.h \
     UI/export_destination.h \
     UI/rms_sec_widget.h \

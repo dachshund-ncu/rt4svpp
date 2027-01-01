@@ -1,5 +1,6 @@
 
 #include "integrate_widget.h"
+#include "mjd_display.h"
 
 #include <QFormLayout>
 #include <QDialogButtonBox>
@@ -87,18 +88,13 @@ CurveTimeRange::CurveTimeRange(heat_map_widget* map, QWidget* parent)
     refresh();
 }
 
-static QString mjdText(double value)
-{
-    return QString::number(value,'g',QLocale::FloatingPointShortest);
-}
-
 void CurveTimeRange::reset()
 {
     const auto& rows = map_->dataTable->observations();
     mode_->setCurrentIndex(1);
     if (!rows.empty()) {
-        start_->setText(mjdText(rows.front().mjd));
-        end_->setText(mjdText(rows.back().mjd));
+        start_->setText(mjd_display::exact(rows.front().mjd));
+        end_->setText(mjd_display::exact(rows.back().mjd));
     }
     refresh();
 }
@@ -145,10 +141,16 @@ void CurveTimeRange::refresh()
     auto range = selection(&text);
     if (range) {
         const auto& data = *map_->dataTable;
-        text = tr("MJD UTC %1–%2 · %3 obs. (rows %4–%5)")
-            .arg(mjdText(data.observation(range->first-1).mjd),mjdText(data.observation(range->last-1).mjd))
-            .arg(range->last-range->first+1).arg(range->first).arg(range->last);
-    }
+        const auto first=data.observation(range->first-1).mjd;
+        const auto last=data.observation(range->last-1).mjd;
+        auto summary = [&](bool detailed) {
+            return tr("MJD UTC %1 · %2 obs. (rows %3–%4)")
+                .arg(mjd_display::range(first,last,detailed))
+                .arg(range->last-range->first+1).arg(range->first).arg(range->last);
+        };
+        text=summary(false);
+        summary_->setToolTip(summary(true));
+    } else summary_->setToolTip({});
     summary_->setText(text);
     emit validityChanged(range.has_value());
 }

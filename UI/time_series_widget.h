@@ -24,7 +24,7 @@ class TimeSeriesWidget : public QWidget
     Q_OBJECT
 public:
     TimeSeriesWidget(std::shared_ptr<const time_series::Snapshot> source,
-                     QString label, spectral_container* dataset, QThreadPool* pool,
+                     QString label, QString sourceLabel, spectral_container* dataset, QThreadPool* pool,
                      unsigned number, QWidget* parent = nullptr,rt4plot::ResourceManager* resources=nullptr);
     ~TimeSeriesWidget() override;
     void darthMode(bool dark);
@@ -72,7 +72,7 @@ private:
         bool superseded=false; // GUI only
     };
     std::shared_ptr<const time_series::Snapshot> source_;
-    QString label_;
+    QString label_, sourceLabel_;
     spectral_container* dataset_;
     QThreadPool* pool_;
     unsigned number_;

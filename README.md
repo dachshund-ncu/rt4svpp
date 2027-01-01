@@ -389,7 +389,10 @@ original one-based rows. Check it before confirming.
 Changing time leaves the spectral selection alone. Moving the map leaves
 custom dates alone. Each collected curve keeps its own observations.
 Read the curve number, quantity, spectral interval, polarization, units
-and actual dates in the legend and list. Hover for details. The observation
+and actual dates in the legend and list. Compact MJD ranges show five decimal
+places (0.864 seconds), with extra digits when two distinct endpoints
+would look identical. Hover for full precision. Custom input and scientific
+exports retain their original precision. The observation
 count includes missing measurements. The available count reports finite
 values, so a missing FWHM leaves the date range intact.
 

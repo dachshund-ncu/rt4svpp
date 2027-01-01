@@ -1,5 +1,6 @@
 #include "profile_probe.h"
 #include "body.h"
+#include "UI/mjd_display.h"
 #include "UI/spectrum_3d_widget.h"
 #include "UI/sidelobe_analysis_widget.h"
 #include <QTableWidget>
@@ -1827,6 +1828,86 @@ private slots:
         QVERIFY(!unstable.drawable());
     }
 
+    void compactCurveDates()
+    {
+        using mjd_display::range;
+        QCOMPARE(range(58000,58001.125),QString("58000.00000–58001.12500"));
+        QCOMPARE(range(58999.999999,59000.125004),QString("59000.00000–59000.12500"));
+        QCOMPARE(range(58000.000001,58000.000002),QString("58000.000001–58000.000002"));
+        const double first=58739.55372685185, last=59341.88960648148;
+        const QString compact="58739.55373–59341.88961";
+        const QString detailed="58739.55372685185–59341.88960648148";
+        QCOMPARE(range(first,last),compact);
+        QCOMPARE(range(first,last,true),detailed);
+        const auto adjacent=range(first,std::nextafter(first,last)).split("–");
+        QCOMPARE(adjacent.size(),2);
+        QVERIFY(adjacent.first()!=adjacent.last());
+
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        body window;
+        auto* map=window.dynspecWidget;
+        auto& data=*map->dataTable;
+        auto rows=gpu_test::synthetic(12,256,false,124,1).observations();
+        for (int i=0;i<12;++i) {
+            rows[i].mjd=i==11 ? last : first+i*50;
+            rows[i].jd=rows[i].mjd+2400000.5;
+        }
+        data=spectral_container(std::move(rows),std::filesystem::u8path(root.path().toStdString()));
+        data.setExportFormat(spectral_container::ExportFormat::Csv,',');
+        window.display_dynamic_spectrum();
+        CurveTimeRange time(map,&window);
+        time.reset();
+        time.findChild<QComboBox*>("curveTimeMode")->setCurrentIndex(2);
+        auto* start=time.findChild<QLineEdit*>("curveStartMjd");
+        auto* end=time.findChild<QLineEdit*>("curveEndMjd");
+        auto* summary=time.findChild<QLabel*>("curveTimeSummary");
+        QVERIFY(start->text().toDouble()==first);
+        QVERIFY(end->text().toDouble()==last);
+        QVERIFY(summary->text().contains(compact+" · 12 obs."));
+        QVERIFY(summary->toolTip().contains(detailed));
+        auto* lc=window.lightCurveWidget;
+        const auto epochs=time.selection();
+        QVERIFY(epochs);
+        QCOMPARE(epochs->first,1);
+        QCOMPARE(epochs->last,12);
+        lc->addCurve(data.lightCurveAtVelocity(2,0,0,epochs),Lhc);
+        end->setText(start->text());
+        QVERIFY(time.selection());
+        lc->addCurve(data.lightCurveAtVelocity(2,0,0,time.selection()),Lhc);
+        QCOMPARE(lc->curves[1].result->size(),1u);
+        QVERIFY(lc->plot->graph(1)->name().contains("58739.55373–58739.55373 · 1 obs."));
+        QVERIFY(lc->plot->graph(0)->name().contains(compact));
+        QVERIFY(lc->curveList->item(0)->text().contains(compact));
+        QVERIFY(lc->curveList->item(0)->text().contains("12 obs."));
+        QVERIFY(lc->curveList->item(0)->toolTip().contains(detailed));
+        lc->curveList->setCurrentRow(0);
+        auto* analysis=lc->openAnalysis();
+        QVERIFY(analysis);
+        QVERIFY(analysis->analysisTitle->text().contains(compact));
+        QVERIFY(analysis->analysisTitle->toolTip().contains(detailed));
+        analysis->periodMin->setText("10");
+        analysis->periodMax->setText("150");
+        analysis->computeButton->click();
+        QTRY_VERIFY(analysis->currentResult());
+        QVERIFY(analysis->analysisTitle->toolTip().contains(detailed));
+        const auto& samples=analysis->result()->input.samples;
+        QCOMPARE(samples.size(),12u);
+        for (std::size_t i=0;i<samples.size();++i) {
+            QCOMPARE(analysis->source()->sample(i).observationNumber,i+1);
+            QVERIFY(samples[i].mjd==data.observation(i).mjd);
+        }
+        QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
+        analysis->exportPeriodogram();
+        const auto files=QDir(root.path()).entryList({"*periodogram.csv"},QDir::Files);
+        QCOMPARE(files.size(),1);
+        const auto csv=contents(root.filePath(files.first()));
+        QVERIFY(csv.contains(detailed.toUtf8()));
+        QVERIFY(!csv.contains(compact.toUtf8()));
+        QVERIFY(csv.contains("source_first_MJD = "+QByteArray::number(first,'g',17)));
+        QVERIFY(csv.contains("source_last_MJD = "+QByteArray::number(last,'g',17)));
+    }
+
     void lightCurveTimeRange()
     {
         using namespace light_curve;
@@ -1914,10 +1995,10 @@ private slots:
             QCOMPARE(sample.amplitude,all.epochs.at(sample.sourceIndex+2).flux[Lhc]);
         }
         const auto label=lc->plot->graph(0)->name();
-        QVERIFY(label.contains("60000.375") && label.contains("60001.625"));
-        QVERIFY(lc->plot->graph(1)->name().contains("60002.125"));
+        QVERIFY(label.contains("60000.37500–60001.62500"));
+        QVERIFY(lc->plot->graph(1)->name().contains("60002.12500–60003.37500"));
         time_series::exportResult(result,time_series::ExportKind::Folded,.7,60000.375,false,
-                                  label.toStdString(),direct.toStdString(),',',true);
+                                  lc->curves[0].detailedName.toStdString(),direct.toStdString(),',',true);
         QVERIFY(contents(direct).contains("source_first_MJD"));
         QVERIFY(contents(direct).contains("60001.625"));
         QSettings("NCU","RT4SV++").setValue("Export/automaticDestination",true);
