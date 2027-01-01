@@ -10,6 +10,7 @@
 #include "decimal_year_axis.h"
 #include "export_destination.h"
 #include "rms_sec_widget.h"
+#include "integrate_widget.h"
 
 Rms_sec_widget::Rms_sec_widget(spectral_container * dataTable,rt4plot::ResourceManager* resources,
                                const rt4plot::DatasetView* native, std::function<rt4plot::Range()> velocityViewport)
@@ -1094,9 +1095,12 @@ void Rms_sec_widget::exportTintVsTimeSlot()
 {
     if(!displayedIntegration_||displayedIntegration_->revision!=dataTable->dataRevision())return;
     const auto result=displayedIntegration_;
-    const auto destination=chooseExportPath(this,dataTable->getIntegrationFileName(result->selection));
+    const auto epochs = timeSource ? CurveTimeRange::choose(timeSource,this,tr("Export integrated flux"))
+                                   : std::optional{dataTable->epochsFor({})};
+    if (!epochs) return;
+    const auto destination=chooseExportPath(this,dataTable->epochPath(dataTable->getIntegrationFileName(result->selection),*epochs));
     if(!destination)return;
-    try{dataTable->exportIntegration(*result,dataTable->includesIsoTime(),*destination);}
+    try{dataTable->exportIntegration(*result,dataTable->includesIsoTime(),*destination,false,{},epochs);}
     catch(const std::exception& error){
         CustomMessageBox message("Integration error",QString::fromUtf8(error.what()),this);message.exec();return;
     }
@@ -1125,10 +1129,13 @@ void Rms_sec_widget::exportAllAboveSlot()
 {
     const auto result = displayedIntegration_;
     if (!result || result->revision != dataTable->dataRevision()) return;
+    const auto epochs = timeSource ? CurveTimeRange::choose(timeSource,this,tr("Integrated flux range (RMS and Tsys use all epochs)"))
+                                   : std::optional{dataTable->epochsFor({})};
+    if (!epochs) return;
     const auto paths = chooseGroupedExportPaths(this, tr("Export RMS diagnostics"), {
         {tr("RMS"), dataTable->getFileNameForExportedRms()},
         {tr("System temperature"), dataTable->getFileNameForExportedTsys()},
-        {tr("Integrated flux"), dataTable->getIntegrationFileName(result->selection)}
+        {tr("Integrated flux"), dataTable->epochPath(dataTable->getIntegrationFileName(result->selection),*epochs)}
     });
     if (!paths || result->revision != dataTable->dataRevision()) return;
 
@@ -1136,7 +1143,7 @@ void Rms_sec_widget::exportAllAboveSlot()
         switch (index) {
         case 0: dataTable->exportRmsData(path); break;
         case 1: dataTable->exportTsysData(path); break;
-        case 2: dataTable->exportIntegration(*result, dataTable->includesIsoTime(), path); break;
+        case 2: dataTable->exportIntegration(*result, dataTable->includesIsoTime(), path,false,{},epochs); break;
         }
     });
 }

@@ -49,6 +49,7 @@ public:
     // -- buttony --
     QPushButton * recalculateIntegration = new QPushButton(this);
     QPushButton * exportRmsVsTme = new QPushButton(this);
+    class heat_map_widget* timeSource = nullptr;
     QPushButton * exportTintVsTme = new QPushButton(this);
     QPushButton * exportTsysVsTme = new QPushButton(this);
     QPushButton * exportAllVSTme = new QPushButton(this);

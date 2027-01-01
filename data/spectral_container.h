@@ -105,8 +105,17 @@ public:
     bool integrationPending(IntegrationSelection selection) const;
     bool integrationPending(int first,int last) const { return integrationPending(IntegrationSelection::channels(first,last)); }
     void validateIntegrationResult(const IntegrationResult&) const;
+    // Original one-based inclusive observation numbers, in loaded time order.
+    struct EpochRange { int first, last; };
+    EpochRange epochsFor(std::optional<EpochRange> requested) const {
+        auto range = requested.value_or(EpochRange{1, int(size())});
+        validateEpochRange(range.first, range.last);
+        return range;
+    }
+    std::string epochPath(const std::string& path, EpochRange range) const;
     void exportIntegration(const IntegrationResult&, bool includeIsoTime, const std::string& path = {},
-                           bool diagnostics = false, const ProgressCallback& progress = {}) const;
+                           bool diagnostics = false, const ProgressCallback& progress = {},
+                           std::optional<EpochRange> epochs = {}) const;
 
     // In-memory ingestion for already decoded observations, including non-file sources.
     explicit spectral_container(std::vector<Observation> observations,
@@ -212,9 +221,10 @@ public:
         std::string polarizationUnit(Polarization pol) const { return unitDiagnostic(pol).display(); }
     };
     VelocityAverage averageOverVelocity(int first, int last) const;
-    VelocityAverage lightCurveAtVelocity(double velocity, int referenceEpoch = 0, int referenceChannel = 0) const;
+    VelocityAverage lightCurveAtVelocity(double velocity, int referenceEpoch = 0, int referenceChannel = 0,
+                                         std::optional<EpochRange> epochs = {}) const;
     VelocityAverage averageVelocityInterval(double lower, double upper, int referenceEpoch = 0,
-                                             int first = 0, int last = 0) const;
+                                             int first = 0, int last = 0, std::optional<EpochRange> epochs = {}) const;
     VelocityAverage averageReferenceChannels(int epoch, int first, int last) const;
     std::string getVelocityAverageFileName(const VelocityAverage& result) const;
     void exportVelocityAverage(const VelocityAverage& result, bool includeIsoTime,
@@ -246,7 +256,8 @@ public:
     std::string getVIFileName(int first, int last) const;
     std::string getFIFileName(int first, int last) const;
     std::string getChi2RedFileName(int first, int last) const;
-    void extractLCS4Pol(int first, int last, bool includeIsoTime, const std::string& path = {}) const;
+    void extractLCS4Pol(int first, int last, bool includeIsoTime, const std::string& path = {},
+                        std::optional<EpochRange> epochs = {}) const;
     std::string getExtractedFileName(int first, int last) const;
     void saveSpectrum(int epoch, const std::string& path = {}) const;
     void saveAllSpectra() const;
@@ -298,13 +309,14 @@ private:
     void writeDynamicSpectrum(int firstEpoch, int lastEpoch, IntegrationSelection selection,
                               bool includeIsoTime, const std::string& path, const ProgressCallback& progress) const;
     void saveIntegrationToFile(const IntegrationResult& result, bool includeIsoTime, const std::string& path,
-                               bool diagnostics, const ProgressCallback& progress) const;
+                               bool diagnostics, const ProgressCallback& progress, EpochRange epochs) const;
     void saveAverOverTime(int first, int last, const PolarizationSeries& results,
                           const std::array<double, polarizationCount>& errors, const std::string& path) const;
     void saveVariabilitySpectrum(const std::string& path, const char* label, int first, int last,
                                  double relativeError, const PolarizationSeries& values) const;
     void saveExtractingToFile(int first, int last, const PolarizationSeries& results,
-                             const std::vector<double>& velocities, bool includeIsoTime, const std::string& path) const;
+                             const std::vector<double>& velocities, bool includeIsoTime, const std::string& path,
+                             EpochRange epochs) const;
 
     // Must be the first member: assignment cancels readers before replacing
     // observation storage. Destructor explicitly joins before member teardown.

@@ -106,7 +106,7 @@ QString LightCurvePanels::caption(QString title,const QList<unsigned>& ids,bool 
         if(!single && name.startsWith("Integral ")) name.remove(0,9);
         if(!single && name.startsWith("FWHM ")) name.remove(0,5);
         auto entry=QStringLiteral("<span style='color:%1'>●</span>&nbsp;[%2]&nbsp;%3")
-                     .arg(color.name()).arg(id).arg(name.toHtmlEscaped().replace(" ","&nbsp;").replace("km/s","km/&#8288;s"));
+                     .arg(color.name()).arg(id).arg(name.toHtmlEscaped().replace(" km/s","&nbsp;km/&#8288;s"));
         if(interactive) {
             entry=QStringLiteral("<a href='%1' style='color:%2;text-decoration:%3'>%4</a>")
                 .arg(id).arg(ink,t.selected?"underline":"none",entry);

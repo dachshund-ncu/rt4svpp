@@ -368,7 +368,7 @@ void light_curve_widget::changeIntegralModel(IntegralModel model)
         });
         curve.bounds = {};
         curve.bounds.add(curve.graph,curve.errors,true);
-        curveList->item(int(i))->setToolTip(integralDescription(*profile));
+        curveList->item(int(i))->setToolTip(curveList->item(int(i))->text()+"\n"+integralDescription(*profile));
     }
     style();
 }
@@ -434,14 +434,19 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
             tr("%1 to %2 km/s").arg(sel.lower,0,'g',10).arg(sel.upper,0,'g',10);
         const auto title=snapshot->kind==Kind::VelocityIntegral ? tr("Integral") :
             QString::fromUtf8(snapshot->observable().title);
-        name=tr("%1 %2 · %3").arg(title,range,pol);
+        name=tr("%1 %2").arg(title,range);
     } else {
         const auto& a=*snapshot->amplitude;
-        name=snapshot->kind==Kind::VelocityAverage ? tr("AOV · %1–%2 km/s · %3")
-            .arg(a.lowerVelocity,0,'f',6).arg(a.upperVelocity,0,'f',6).arg(pol) :
-            tr("Velocity %1 km/s · %2").arg(a.centralVelocity,0,'f',6).arg(pol);
+        name=snapshot->kind==Kind::VelocityAverage ? tr("AOV · %1–%2 km/s")
+            .arg(a.lowerVelocity,0,'f',6).arg(a.upperVelocity,0,'f',6) :
+            tr("Velocity %1 km/s").arg(a.centralVelocity,0,'f',6);
     }
-    graph->setName(name);
+    const auto time = !count ? tr("No finite MJD · %1 obs.").arg(snapshot->size()) : tr("MJD %1–%2 · %3 obs.")
+        .arg(QString::number(epoch(0).mjd,'g',QLocale::FloatingPointShortest),
+             QString::number(epoch(count-1).mjd,'g',QLocale::FloatingPointShortest))
+        .arg(snapshot->size());
+    const auto coverage = available==snapshot->size() ? time : time+tr(" · %1 available").arg(available);
+    graph->setName(tr("%1 · %2 · %3 · %4").arg(name,unit,coverage,pol));
     auto* errors = new rt4plot::ErrorSeries(plot);
     errors->setDataPlottable(graph);
     if (snapshot->hasUncertainty()) {
@@ -455,7 +460,8 @@ void light_curve_widget::addSnapshot(light_curve::Snapshot result)
     added.add(graph, errors);
     curves.push_back({snapshot,group,graph,errors,units,added,direct ? nullptr : order});
     QString description=tr("[%1] %2\n%3 · %4 available, %5 unavailable")
-        .arg(snapshot->id).arg(name,unit).arg(available).arg(snapshot->size()-available);
+        .arg(snapshot->id).arg(name+" · "+pol,unit).arg(available).arg(snapshot->size()-available);
+    description+="\n"+time;
     if (snapshot->profile) description+=tr("\nObservations %1–%2")
         .arg(snapshot->profile->epochs.front().observationNumber).arg(snapshot->profile->epochs.back().observationNumber);
     auto* item=new QListWidgetItem(description,curveList);

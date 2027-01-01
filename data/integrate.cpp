@@ -279,9 +279,9 @@ void spectral_container::integrate4Pols(int min_channel,int max_channel,bool iso
     exportIntegration(*result,isotimeInclude,path);
 }
 void spectral_container::exportIntegration(const IntegrationResult& result,bool iso,const std::string& path,bool diagnostics,
-                                           const ProgressCallback& progress)const{
+                                           const ProgressCallback& progress, std::optional<EpochRange> epochs)const{
     validateIntegrationResult(result);
-    saveIntegrationToFile(result,iso,path,diagnostics,progress);
+    saveIntegrationToFile(result,iso,path,diagnostics,progress,epochsFor(epochs));
 }
 void spectral_container::validateIntegrationResult(const IntegrationResult& result) const {
     if(result.revision!=dataRevision()||!result.flux||!result.errors||!result.independent||!result.hanning)
@@ -297,7 +297,7 @@ spectral_container::PolarizationSeries spectral_container::getIntegrate(int min_
 }
 
 void spectral_container::saveIntegrationToFile(const IntegrationResult& result, bool isotimeInclude, const std::string& path,
-                                               bool diagnostics, const ProgressCallback& progress) const
+                                               bool diagnostics, const ProgressCallback& progress, EpochRange epochs) const
 {
     const auto& integrationResults = *result.flux;
     const auto& integrationErrors = *result.errors;
@@ -307,17 +307,22 @@ void spectral_container::saveIntegrationToFile(const IntegrationResult& result, 
         "I_channel_rms","V_channel_rms","LHC_channel_rms","RHC_channel_rms",
         "I_independent_error","V_independent_error","LHC_independent_error","RHC_independent_error",
         "I_hanning_error","V_hanning_error","LHC_hanning_error","RHC_hanning_error"};
-    ExportFile integ(path.empty() ? getIntegrationFileName(selection) : path);
+    const auto begin = std::size_t(epochs.first-1), end = std::size_t(epochs.last);
+    const bool subset = end-begin != size();
+    ExportFile integ(path.empty() ? epochPath(getIntegrationFileName(selection),epochs) : path);
 
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(integ, exportSeparator());
-    table.axisProvenance(observations(), 0, observations().size());
+    table.axisProvenance(observations(), begin, end);
+    if (subset && !table.isCsv())
+        integ << "# observations " << epochs.first << " to " << epochs.last << " inclusive\n";
     table.noiseProvenance(noiseEstimator(), rmsWindows());
-    const auto unit = intensityUnit();
-    const bool mixed = mixedUnits();
+    const auto units = unitDiagnostic(epochs.first,epochs.last);
+    const auto unit = units.label();
+    const bool mixed = units.mixed();
     table.intensityComment(unit.empty() ? std::string{} : unit + " km/s");
-    table.unitWarning(unitDiagnostic());
+    table.unitWarning(units);
     if (mixed && !table.isCsv()) {
         if (diagnostics) integ << "# After flux and errors: I_unit V_unit LHC_unit RHC_unit (integrated amplitudes)\n";
         else table.unitColumns(true);
@@ -330,6 +335,7 @@ void spectral_container::saveIntegrationToFile(const IntegrationResult& result, 
         if (mixed) table.unitColumns(true);
         if(includesVelocityInfo())table.columns({"integration_mode","requested_lower_km_s","requested_upper_km_s","actual_lower_km_s","actual_upper_km_s","native_channel_count","coverage"});
         if (diagnostics) featureHeadings(table, integ, unit, mixed);
+        if (subset) table.text("observation_number");
         for (auto label : audit) table.text(label);
         table.endRow();
     } else {
@@ -359,9 +365,9 @@ void spectral_container::saveIntegrationToFile(const IntegrationResult& result, 
     }
 
     integ << std::right << std::fixed << std::setprecision(7);
-    for (std::size_t i = 0; i < integrationResults[0].size(); ++i)
+    for (std::size_t i = begin; i < end; ++i)
     {
-        if (progress) progress(i, size());
+        if (progress) progress(i-begin, end-begin);
         if (isotimeInclude)
             table.text(observation(i).isoTime);
         table.timeCoordinate(observation(i).mjd, columnw + 1);
@@ -407,6 +413,7 @@ void spectral_container::saveIntegrationToFile(const IntegrationResult& result, 
         const auto& obs = observation(i);
         const auto [first,last] = selection.channelsFor(obs);
         const auto model = chooseIntegral(integralModel_, obs.smoothing);
+        if (subset && table.isCsv()) table.number(i+1,8);
         for (auto text : {integralId(integralModel_), integralId(model.effective), smoothingId(obs.smoothing), model.reason})
             table.text(text);
         integ << std::defaultfloat << std::setprecision(17);

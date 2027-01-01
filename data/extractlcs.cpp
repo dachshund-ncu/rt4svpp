@@ -1,14 +1,16 @@
 #include "spectral_container.h"
 #include "export_table.h"
 
-void spectral_container::extractLCS4Pol(int min_channel, int max_channel, bool isotimeInclude, const std::string& path) const
+void spectral_container::extractLCS4Pol(int min_channel, int max_channel, bool isotimeInclude, const std::string& path, std::optional<EpochRange> requested) const
 {
     validateChannelRange(min_channel, max_channel);
     validateCommonGrid(1,static_cast<int>(size()));
     PolarizationSeries results;
     std::vector<double> velocities;
-    velocities.reserve(size());
-    for (const auto& epoch : observations()) {
+    const auto range = epochsFor(requested);
+    velocities.reserve(range.last-range.first+1);
+    for (int i=range.first-1; i<range.last; ++i) {
+        const auto& epoch = observation(i);
         if(spectral_analysis::hasMissingSamples(epoch))
             throw std::invalid_argument("Peak extraction requires complete samples.");
         const auto peak = spectral_analysis::peakMean(epoch, min_channel, max_channel);
@@ -16,23 +18,25 @@ void spectral_container::extractLCS4Pol(int min_channel, int max_channel, bool i
         for (std::size_t pol = 0; pol < polarizationCount; ++pol)
             results[pol].push_back(peak.flux[pol]);
     }
-    saveExtractingToFile(min_channel, max_channel, results, velocities, isotimeInclude, path);
+    saveExtractingToFile(min_channel, max_channel, results, velocities, isotimeInclude, path, range);
 }
 
 void spectral_container::saveExtractingToFile(int min_channel, int max_channel, const PolarizationSeries& extractingResults,
-                                             const std::vector<double>& extractingVels, bool isotimeInclude, const std::string& path) const
+                                             const std::vector<double>& extractingVels, bool isotimeInclude, const std::string& path, EpochRange epochs) const
 {
     // otwieramy plik do zapistwania
-    ExportFile extractVel(path.empty() ? getExtractedFileName(min_channel, max_channel) : path);
+    ExportFile extractVel(path.empty() ? epochPath(getExtractedFileName(min_channel, max_channel),epochs) : path);
 
     int columnw = 14;
     // piszemy nagłówek pliku
     ExportTable table(extractVel, exportSeparator());
     table.noiseProvenance(noiseEstimator(), rmsWindows());
-    const auto unit = intensityUnit();
-    const bool mixed = mixedUnits();
+    const bool subset = extractingVels.size()!=size();
+    const auto units = unitDiagnostic(epochs.first,epochs.last);
+    const auto unit = units.label();
+    const bool mixed = units.mixed();
     table.intensityComment(unit);
-    table.unitWarning(unitDiagnostic());
+    table.unitWarning(units);
     if (mixed && !table.isCsv()) table.unitColumns(false);
     if (table.isCsv()) {
         if (isotimeInclude)
@@ -40,8 +44,10 @@ void spectral_container::saveExtractingToFile(int min_channel, int max_channel, 
         table.columns({"MJD", "year", "V_central (km/s)"});
         table.fluxColumns(mixed ? "" : unit);
         if (mixed) table.unitColumns(false);
+        if (subset) table.text("observation_number");
         table.endRow();
     } else {
+        if (subset) extractVel << "# observations " << epochs.first << " to " << epochs.last << " inclusive\n";
         extractVel << "# ----------------------------------------------" << std::endl;
         extractVel << "# velocity-extracted light curve from channel " << min_channel << " to " << max_channel << std::endl;
         extractVel << "# velocity range of extraction: " << observation(0).velocityKmPerSecond[min_channel-1] << " to " << observation(0).velocityKmPerSecond[max_channel-1] << " km/s" << std::endl;
@@ -62,17 +68,19 @@ void spectral_container::saveExtractingToFile(int min_channel, int max_channel, 
     extractVel << std::right << std::fixed << std::setprecision(7);
     for (std::size_t i = 0; i < extractingResults[0].size(); ++i)
     {
+        const auto row = i+epochs.first-1;
         if (isotimeInclude)
-            table.text(observation(i).isoTime);
-        table.timeCoordinate(observation(i).mjd, columnw + 1);
-        table.timeCoordinate(observation(i).decimalYear, columnw - 1);
+            table.text(observation(row).isoTime);
+        table.timeCoordinate(observation(row).mjd, columnw + 1);
+        table.timeCoordinate(observation(row).decimalYear, columnw - 1);
         table.number(extractingVels[i], columnw);
         for (int pol = 0; pol < 4; ++pol)
         {
             table.number(extractingResults[pol][i], columnw - 1);
-            table.number(observation(i).rms[pol], columnw - 1);
+            table.number(observation(row).rms[pol], columnw - 1);
         }
-        if (mixed) table.rowUnits(observation(i).displayUnits(), false);
+        if (mixed) table.rowUnits(observation(row).displayUnits(), false);
+        if (subset && table.isCsv()) table.number(row+1,8);
         table.endRow();
     }
     extractVel.finish();

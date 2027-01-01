@@ -299,6 +299,8 @@ QLabel#welcomeProductName {
 
 QLineEdit#diagnosticIntegrationLower,
 QLineEdit#diagnosticIntegrationUpper,
+QLineEdit#curveStartMjd,
+QLineEdit#curveEndMjd,
 QLineEdit#integrationExportLower,
 QLineEdit#dynamicExportLower,
 QLineEdit#integrationExportUpper,
@@ -315,6 +317,8 @@ QDialog#renderingDiagnosticsDialog QPlainTextEdit {
 
 QLineEdit#diagnosticIntegrationLower:focus,
 QLineEdit#diagnosticIntegrationUpper:focus,
+QLineEdit#curveStartMjd:focus,
+QLineEdit#curveEndMjd:focus,
 QLineEdit#integrationExportLower:focus,
 QLineEdit#dynamicExportLower:focus,
 QLineEdit#integrationExportUpper:focus,

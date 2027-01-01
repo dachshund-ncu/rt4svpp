@@ -416,6 +416,14 @@ void exportResult(const Result& result,ExportKind kind,double period,double refe
             meta("requested_upper_km_s",profile->selection.upper);
         }
     } else table.noiseProvenance(amplitude->noiseEstimator, amplitude->noiseWindows, true);
+    if (source.size()) {
+        meta("source_first_MJD",source.sample(0).mjd);
+        meta("source_last_MJD",source.sample(source.size()-1).mjd);
+        if (amplitude) {
+            meta("first_epoch",source.sample(0).observationNumber);
+            meta("last_epoch",source.sample(source.size()-1).observationNumber);
+        }
+    }
     meta("source_curve",label);meta("polarization",pols[p.polarization]);
     meta("unit",p.unit.empty()?"undeclared":p.unit);
     if (p.unitDiagnostic.mixed()) {

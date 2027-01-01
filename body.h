@@ -199,6 +199,7 @@ private:
     AovInterval currentAovInterval() const;
     std::vector<spectral_container::VelocityAverage> aovResults() const;
     void setupAovForm();
+    CurveTimeRange *integrationTime = nullptr, *aovTime = nullptr, *extractionTime = nullptr;
     ProfileControls* profileControls = nullptr;
     QAction* lastSampling = new QAction(tr("Last integration sampling…"),this);
     void rememberSampling(spectral_container::IntegrationSelection selection,int first,int last);
