@@ -2,6 +2,7 @@
 #include "decimal_year_axis.h"
 #include "plot_backend_choice.h"
 #include <QCheckBox>
+#include <QAbstractTextDocumentLayout>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -31,9 +32,12 @@ static void setCaption(QTextDocument& doc,const QFont& font,const QString& html)
 class CurveHeading final : public QWidget {
     QTextDocument text_;
 public:
+    std::function<void(unsigned)> select;
     QLabel* readout=new QLabel(this);
     explicit CurveHeading(QWidget* parent,QScrollArea* scroller=nullptr):QWidget(parent),scroller_(scroller) {
         setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        readout->setAttribute(Qt::WA_TransparentForMouseEvents);
+        setMouseTracking(true);
         readout->setObjectName("panelReadout");
         readout->setTextFormat(Qt::PlainText);
         readout->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
@@ -41,7 +45,7 @@ public:
     void setContent(const QString& html) {
         setCaption(text_,font(),html);
         setAccessibleName(text_.toPlainText().remove(QChar(0x2060)));
-        setToolTip(html);
+        setToolTip(tr("Click a curve to select its periodogram source.")+"<br>"+html);
         fit();
         inspect({});
     }
@@ -60,6 +64,17 @@ private:
         fit();
         readout->setGeometry(rect());
     }
+    QString anchor(QPointF pos) const {
+        return readout->text().isEmpty() ? text_.documentLayout()->anchorAt(pos-QPointF(0,2)) : QString();
+    }
+    void mouseMoveEvent(QMouseEvent* e) override {
+        setCursor(anchor(e->position()).isEmpty() ? Qt::ArrowCursor : Qt::PointingHandCursor);
+    }
+    void mousePressEvent(QMouseEvent* e) override {
+        bool ok=false;
+        const auto id=anchor(e->position()).toUInt(&ok);
+        if(ok && e->button()==Qt::LeftButton && select) select(id);
+    }
     void paintEvent(QPaintEvent*) override {
         if(!readout->text().isEmpty()) return;
         QPainter painter(this);
@@ -68,7 +83,7 @@ private:
     }
 };
 
-QString LightCurvePanels::caption(QString title,const QList<unsigned>& ids,bool white,bool single,bool showKey) const
+QString LightCurvePanels::caption(QString title,const QList<unsigned>& ids,bool white,bool single,bool showKey,bool interactive) const
 {
     const auto ink=white?"#20242a":dark_?"#ffffff":"#514349";
     QStringList parts;
@@ -90,8 +105,13 @@ QString LightCurvePanels::caption(QString title,const QList<unsigned>& ids,bool 
         QString name=t.graph->name();
         if(!single && name.startsWith("Integral ")) name.remove(0,9);
         if(!single && name.startsWith("FWHM ")) name.remove(0,5);
-        parts.append(QStringLiteral("<span style='color:%1'>●</span>&nbsp;[%2]&nbsp;%3")
-                     .arg(color.name()).arg(id).arg(name.toHtmlEscaped().replace(" ","&nbsp;").replace("km/s","km/&#8288;s")));
+        auto entry=QStringLiteral("<span style='color:%1'>●</span>&nbsp;[%2]&nbsp;%3")
+                     .arg(color.name()).arg(id).arg(name.toHtmlEscaped().replace(" ","&nbsp;").replace("km/s","km/&#8288;s"));
+        if(interactive) {
+            entry=QStringLiteral("<a href='%1' style='color:%2;text-decoration:%3'>%4</a>")
+                .arg(id).arg(ink,t.selected?"underline":"none",entry);
+        }
+        parts.append(entry);
     }
     if(!visible) parts.append(tr("No visible curves"));
     return QStringLiteral("<span style='color:%1'>%2</span>").arg(ink,parts.join(" &nbsp; "));
@@ -130,6 +150,7 @@ LightCurvePanels::LightCurvePanels(Chart* single,QVBoxLayout* layout,QComboBox* 
     singleKey_->setWidgetResizable(true);
     singleKey_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     singleHeading_=new CurveHeading(singleKey_,singleKey_);
+    singleHeading_->select=[this](unsigned id){if(selectSource) selectSource(id);};
     singleKey_->setWidget(singleHeading_);
     singleKey_->viewport()->setAutoFillBackground(false);
     singleHeading_->setAutoFillBackground(false);
@@ -208,6 +229,7 @@ LightCurvePanels::Panel& LightCurvePanels::create(QString title)
     layout->setSpacing(0);
     auto* row=new QHBoxLayout;
     auto* heading=new CurveHeading(card);
+    heading->select=[this](unsigned id){if(selectSource) selectSource(id);};
     row->addWidget(heading,1);
     auto* reset=new QPushButton(tr("Reset Y"),card);
     reset->setObjectName("resetPanelY");
@@ -258,7 +280,7 @@ void LightCurvePanels::sync(QList<Trace> traces,bool dark,bool legend)
     traces_=std::move(traces);
     QList<unsigned> singleIds;
     for(const auto& t:traces_) if(t.graph->visible()) singleIds.append(t.id);
-    singleHeading_->setContent(caption({},singleIds,false,true,legend_));
+    singleHeading_->setContent(caption({},singleIds,false,true,legend_,true));
     singleKey_->setVisible(!multi() && legend_ && !traces_.isEmpty());
     if(changed) {
         for(int i=panels_.size()-1;i>=0;--i) {
@@ -390,7 +412,7 @@ void LightCurvePanels::refresh(Panel& p)
     auto* c=p.chart;
     theme(c,dark_);
     p.cursor->setStyleSheet(dark_?"background:#ffcc80":"background:#73401c");
-    p.heading->setContent(caption(p.title,p.ids,false,false,legend_));
+    p.heading->setContent(caption(p.title,p.ids,false,false,legend_,true));
     c->host()->setDiagnosticName(p.title);
 
     if(time_) c->xAxis->setRange(*time_);

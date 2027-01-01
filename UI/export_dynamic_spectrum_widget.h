@@ -22,6 +22,7 @@ public:
     );
 
     // Buttons
+    QPushButton* useViewport = new QPushButton(tr("Use current viewport"),this);
     QPushButton* make = new QPushButton(this);
     QPushButton* cancel = new QPushButton(this);
 

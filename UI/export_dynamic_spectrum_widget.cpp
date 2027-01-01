@@ -39,6 +39,7 @@ void export_dynamic_spectrum_widget::setUpWidgets(const char* name)
     form->addRow(tr("End channel"), endChannelSpinBox);
     form->addRow(tr("Start epoch"), startEpochSpinBox);
     form->addRow(tr("End epoch"), endEpochSpinBox);
+    form->addRow(useViewport);
 
     auto* buttons = new QHBoxLayout;
     buttons->addStretch();

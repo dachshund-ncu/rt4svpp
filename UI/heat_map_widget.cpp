@@ -375,7 +375,7 @@ void heat_map_widget::setButtonsProperties()
     xDownBorder->setText(tr("Set first epoch"));
     xUpBorder->setText(tr("Set last epoch"));
     resetZoomAction->setText(tr("Reset zoom"));
-    resetZoomAction->setToolTip(tr("Reset zoom to the complete dataset and reset analysis bounds"));
+    resetZoomAction->setToolTip(tr("Fit the complete dataset without changing the analysis range"));
     rotate->setText(tr("Rotate +"));
     rotate_minus->setText(tr("Rotate −"));
 
@@ -473,6 +473,10 @@ void heat_map_widget::placeWidgets()
     menu->addAction(saveEdition);
     rotationGroup->addWidget(rotationTools);
     addToolGroup({saveEdition, makeLcsButton, makeSpectrumButton});
+    resetAnalysis->setObjectName("resetAnalysisRange");
+    resetAnalysis->setText(tr("Reset analysis range"));
+    addToolGroup({resetAnalysis},nullptr,Qt::ToolButtonTextOnly);
+    connect(resetAnalysis,&QAction::triggered,this,&heat_map_widget::resetAnalysisRange);
     // --
     heatMapLayout->addWidget(heatMapPlot);
     colorbarLayout->addWidget(nativeColorScale_);
@@ -614,9 +618,7 @@ void heat_map_widget::firstPlotOnDynamicSpectrum()
     requestedVelocity_ = dataTable->observation(xIndex).velocityKmPerSecond[yIndex];
     referenceEpoch_=xIndex; referenceChannel_=yIndex;
     selectedChannelAvailable_=true; referenceChannelAvailable_=true; velocityChanged_=true;
-    minRangeVelIndex = minObsNumber = 0;
-    maxRangeVelIndex = dataTable->commonChannelCount()-1;
-    maxObsNumber = dataTable->size()-1;
+    resetAnalysisRange();
     rozmiarX = dataTable->size();
     rozmiarY = dataTable->commonChannelCount();
     countRotations();
@@ -1250,6 +1252,15 @@ void heat_map_widget::applyBoundary(bool time, bool lower)
             if(indexLower) minimum=index; else maximum=index;
         }
     }
+    if(!time) {
+        auto bounds=analysisVelocity.value_or(nativeView_.velocityRange());
+        const auto center=dataTable->observation(xIndex).velocityKmPerSecond[index];
+        if(lower ? center<=bounds.upper : center>=bounds.lower) {
+            (lower ? bounds.lower : bounds.upper)=center;
+            analysisVelocity=bounds;
+        }
+    }
+    showAnalysisRange();
     auto* axis=time ? heatMapPlot->xAxis : heatMapPlot->yAxis;
     const auto cell=time ? nativeView_.timeCell(index) :
                           nativeCellRange(xIndex,index);
@@ -1275,15 +1286,27 @@ void heat_map_widget::setMaxEpochOnHeatMap() { applyBoundary(true, false); }
 
 void heat_map_widget::resetZoom() { resetHeatMap(); }
 
-void heat_map_widget::resetHeatMap()
+void heat_map_widget::showAnalysisRange()
 {
-    if (!firstPlotDone || dataTable->empty()) return;
+    const auto range=analysisVelocity ? tr("%1 to %2 km/s").arg(analysisVelocity->lower,0,'g',6)
+        .arg(analysisVelocity->upper,0,'g',6) : tr("Full native");
+    resetAnalysis->setText(tr("Reset analysis · E%1–%2 · %3").arg(minObsNumber+1).arg(maxObsNumber+1).arg(range));
+    resetAnalysis->setToolTip(tr("Reset analysis only (L/P epochs, D/G velocity). Keep the current zoom."));
+}
+
+void heat_map_widget::resetAnalysisRange()
+{
+    if(dataTable->empty()) return;
+    analysisVelocity.reset();
     minRangeVelIndex = minObsNumber = 0;
     maxRangeVelIndex = dataTable->commonChannelCount()-1;
     maxObsNumber = dataTable->size()-1;
-    rozmiarX = dataTable->size();
-    rozmiarY = dataTable->commonChannelCount();
-    xIndex = std::min(xIndex, maxObsNumber);
+    showAnalysisRange();
+}
+
+void heat_map_widget::resetHeatMap()
+{
+    if (!firstPlotDone || dataTable->empty()) return;
     // Reset camera only: native selection and physical reference remain intact.
     heatMapPlot->xAxis->setRange(nativeView_.timeRange());
     heatMapPlot->yAxis->setRange(nativeView_.velocityRange());

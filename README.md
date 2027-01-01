@@ -258,10 +258,17 @@ repeating an analysis. The same channel can have a different velocity in 2.20.
 
 ### Spectral feature diagnostics
 
-**Advanced → Integrate** takes the current Dynamic Spectrum velocity bounds
-when you open it. Standalone export includes all loaded epochs. Choose **Use current
-viewport** to refresh the bounds, or use the full native range or reference
-channels. The latter take their physical endpoints from the chosen epoch.
+In Dynamic Spectrum, **D/G** set the lower and upper velocity limits.
+**L/P** set the first and last epochs. **B** and **Reset zoom** keep the
+analysis limits. **Reset analysis** clears them without moving the camera.
+
+**Advanced → Integrate** starts from D/G or the full native range.
+Standalone export includes all loaded epochs. **Use current viewport**
+explicitly copies the camera bounds once. **Reference channels** uses
+one-based, inclusive channel centers on the chosen epoch to define a
+physical interval. Native channel numbers can differ elsewhere. After
+export or collection, open **Advanced → Last integration sampling… →
+Show Details** to check each epoch. See [RT4-119 verification](docs/rt4-119.md).
 **Include spectral feature diagnostics** starts unchecked. The adjacent
 warning **(useless if multiple features integrated)** applies especially to
 blends, whose linewidth and centroid can describe different components.
@@ -367,8 +374,13 @@ In **Light Curve**, choose the plot group above the list. Centroid and
 peak velocity share a position axis. FWHM, integrated flux density and
 ordinary amplitudes each have separate axes. Each group remembers its zoom.
 **Reset zoom** fits visible measurements and their applicable error bars.
-The selected row and the number on **Periodogram** identify the analysis
-source even when viewing another group. The three velocity diagnostics
+Click the numbered key above any plot to choose a periodogram source.
+The underline, selected row and number on **Periodogram** identify it.
+The checkbox changes visibility independently. A hidden curve remains
+selected. Removing it clears the selection. Existing analysis tabs keep
+their snapshots. Curves without available samples cannot start a search.
+The export section has separate periodogram, spectral window and
+phase-folded data tables. **Export plots as PNG** saves the plots. The three velocity diagnostics
 use unweighted analysis even with experimental intervals. Integrals
 support weighting with propagated errors and optional relative calibration.
 
@@ -532,7 +544,8 @@ See the [RT4-045 scientific contract and verification](docs/rt4-045-cycle-normal
 ### Native dynamic spectrum tables
 
 **Advanced → Export dynamic spectrum** starts with editable velocity bounds
-and the visible epoch range. To compare with Integrate, include all epochs
+and the L/P epoch range. Choose **Use current viewport** to copy visible
+limits explicitly. To compare with Integrate, include all epochs
 and use the same physical bounds. Both tools select native channel **centers**
 in the inclusive interval independently per observation, even for irregular,
 descending or differently sized grids.

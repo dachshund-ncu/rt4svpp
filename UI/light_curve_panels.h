@@ -23,13 +23,14 @@ public:
         rt4plot::Series* graph;
         rt4plot::ErrorSeries* errors;
         light_curve_plot::Bounds bounds;
-        bool visible;
+        bool visible, selected;
         std::function<QString(std::size_t)> interval{};
     };
     LightCurvePanels(Chart* single, QVBoxLayout* layout, QComboBox* groups);
     void sync(QList<Trace> traces, bool dark, bool legend);
     bool multi() const;
     std::function<void(Chart*, QPointF)> pickPoint;
+    std::function<void(unsigned)> selectSource;
     void updateSelection();
     void resetFigure();
     void resetCollection();
@@ -49,7 +50,7 @@ private:
     CurveHeading* singleHeading_;
     QScrollArea* singleKey_;
     bool legend_=true;
-    QString caption(QString title, const QList<unsigned>& ids, bool white, bool single, bool showKey) const;
+    QString caption(QString title, const QList<unsigned>& ids, bool white, bool single, bool showKey, bool interactive=false) const;
     QComboBox *mode_, *groups_;
     QPushButton *manage_, *resetTime_, *export_;
     QGridLayout* grid_;

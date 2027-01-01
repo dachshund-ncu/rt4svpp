@@ -378,6 +378,7 @@ void body::closeSession()
     rms_sec_w->clearData();
     if(spectrum3D_)spectrum3D_->clearDataset();
     if(sidelobe_)sidelobe_->clearDataset();
+    lastSampling->setEnabled(false);
     dynspecWidget->clearDataset();
     dataTable = dataTable.emptyWithCurrentSettings(true);
     currentSession.reset();
@@ -537,6 +538,9 @@ void body::makeActions()
     advancedM->addAction(openRmsSectionA);
     advancedM->addSeparator();
     advancedM->addAction(openIntegrationA);
+    lastSampling->setObjectName("lastIntegrationSampling");
+    advancedM->addAction(lastSampling);
+    lastSampling->setEnabled(false);
     advancedM->addAction(openAverOverVelA);
     advancedM->addAction(openAverOverTimeA);
     advancedM->addAction(openSpindicateA);
@@ -603,7 +607,7 @@ void body::makeActions()
     makeSpectrumHMW->setText("Export spectrum");
     logScale->setText("Set log color scale");
     rotate_IVLR->setText("Rotate L/RHC together");
-    resetDS->setText("Reset heat map");
+    resetDS->setText("Reset heat map zoom");
     normalize->setText("Normalize heat map");
     cancelNormalize->setText("Cancel normalization");
     showCV->setText("Show details");
@@ -880,7 +884,7 @@ void body::showShortcutHelp()
     addShortcut(dynspecWidget->xUpBorder_shrt->key(), tr("Set the last epoch to the selection"));
     addShortcut(dynspecWidget->yDownBorder_shrt->key(), tr("Set the lower velocity limit to the selection"));
     addShortcut(dynspecWidget->yUpBorder_shrt->key(), tr("Set the upper velocity limit to the selection"));
-    addShortcut(dynspecWidget->heatMapReset->key(), tr("Restore complete view and analysis bounds"));
+    addShortcut(dynspecWidget->heatMapReset->key(), tr("Fit complete view without changing analysis bounds"));
 
     addHeading(tr("Observation properties"));
     addShortcut(QKeySequence::Copy, tr("Copy selected cells"));
@@ -1383,6 +1387,7 @@ bool body::collectProfiles(ProfileControls* controls,
             },nullptr,nullptr,tr("Collecting light curves…"))) return false;
         if (revision!=dataTable.dataRevision() ||
             (displayed ? displayed!=rms_sec_w->collectionResult() : selection!=integrationExportSelection())) return false;
+        rememberSampling(selection,first,last);
         for (auto& curve : curves) lightCurveWidget->addSnapshot(std::move(curve));
         const auto message=tr("Added %1 to Light Curve (%2 total).").arg(curves.size()).arg(lightCurveWidget->curveCount());
         controls->status->setText(message);
@@ -1437,6 +1442,7 @@ void body::integrate_time_series()
         } else {
             dataTable.exportIntegration(*result, dataTable.includesIsoTime(), *destination);
         }
+        rememberSampling(selection,1,int(dataTable.size()));
         closeIntegrateSection();
         if(automaticExportDestination())popupMessage("Message to you","Saved integrated flux to "+*destination);
     }catch(const std::exception& error){popupMessage("Integration error",error.what());}
@@ -1581,6 +1587,34 @@ bool body::read_chan4int()
 }
 
 // -- liczy srednia po predkosci - dla wszystkich epok --
+void body::rememberSampling(spectral_container::IntegrationSelection selection,int first,int last)
+{
+    // Resolve only the saved selection, never the current map camera or form.
+    lastSampling->disconnect(this);
+    lastSampling->setEnabled(true);
+    connect(lastSampling,&QAction::triggered,this,[this,selection,first,last]{
+        QStringList rows;
+        for(int i=first;i<=last;++i) {
+            const auto& obs=dataTable.observation(i-1);
+            const auto [a,b]=selection.channelsFor(obs);
+            const auto span=a ? tr("ch %1–%2 · %3 to %4 km/s").arg(a).arg(b)
+                .arg(obs.velocityKmPerSecond[a-1],0,'g',17).arg(obs.velocityKmPerSecond[b-1],0,'g',17)
+                : tr("No native centers");
+            rows<<tr("E%1 · MJD %2 · %3").arg(i).arg(obs.mjd,0,'f',7).arg(span);
+        }
+        auto* report=new QMessageBox(QMessageBox::Information,tr("Last integration sampling"),
+            tr("Native channel centers (one-based, inclusive) by epoch"),QMessageBox::Ok,this);
+        report->setObjectName("integrationSamplingReport");
+        report->setAttribute(Qt::WA_DeleteOnClose);
+        const auto bounds=selection.mode==spectral_container::IntegrationSelection::Mode::VelocityInterval
+            ? tr("Requested %1 to %2 km/s").arg(selection.lower,0,'g',17).arg(selection.upper,0,'g',17)
+            : tr("Full native velocity range");
+        report->setInformativeText(bounds+"\n"+rows.first());
+        report->setDetailedText(rows.join("\n"));
+        report->open();
+    });
+}
+
 void body::setupIntegrationForm()
 {
     auto* w=intWidget;
@@ -1705,7 +1739,7 @@ void body::updateIntegrationForm()
         dataTable.validateIntegrationSelection(selection);
         const auto range=mode==0?tr("Full native channel-center extent of every observation."):
             tr("Requested: %1 to %2 km/s (inclusive native centers).").arg(selection.lower,0,'g',17).arg(selection.upper,0,'g',17);
-        integrationExportInfo->setText(range+"\n"+tr("Export includes all observations. Native trapezoids use available centers. Empty coverage yields NaN.")+
+        integrationExportInfo->setText(range+"\n"+tr("Export includes all observations. Sampling varies by grid. See Advanced → Last integration sampling after export or collection.")+
             (mode==2 ? tr("\nReference channels are export only. Choose velocity bounds or full native range to collect.") : QString()));
         profileControls->setEnabled(mode!=2);
         w->make->setEnabled(true);
@@ -2078,14 +2112,20 @@ void body::openIntegrateSection()
     closeOtherSections();
     profileControls->reset(int(dataTable.size()),dynspecWidget->selectedPolarization());
     integrationDiagnostics->setChecked(false);
-    useIntegrationViewport();
+    const auto bounds=dynspecWidget->analysisVelocity;
+    const auto velocity=bounds.value_or(dynspecWidget->nativeView().velocityRange());
+    integrationExportLower->setText(QString::number(velocity.lower,'g',17));
+    integrationExportUpper->setText(QString::number(velocity.upper,'g',17));
+    integrationExportMode->setCurrentIndex(bounds ? 1 : 0);
     integrationReference->setRange(1,static_cast<int>(dataTable.size()));
     integrationReference->setValue(1);
     const auto& axis=dataTable.observation(0).velocityKmPerSecond;
     intWidget->startingChannelInt->setRange(1,static_cast<int>(axis.size()));
     intWidget->endingChannelInt->setRange(1,static_cast<int>(axis.size()));
-    intWidget->startingChannelInt->setValue(1);
-    intWidget->endingChannelInt->setValue(static_cast<int>(axis.size()));
+    const auto [first,last]=spectral_container::IntegrationSelection::velocity(velocity.lower,velocity.upper)
+        .channelsFor(dataTable.observation(0));
+    intWidget->startingChannelInt->setValue(first ? first : 1);
+    intWidget->endingChannelInt->setValue(last ? last : static_cast<int>(axis.size()));
     updateIntegrationForm();
 
     // - ustawiamy boola, informującego o otwarciu sekcji -
@@ -2254,20 +2294,14 @@ void body::openWDSection()
     closeOtherSections();
 
     auto* form = exDynspWidget;
-    const auto velocity = dynspecWidget->heatMapPlot->yAxis->range();
+    const auto velocity = dynspecWidget->analysisVelocity.value_or(dynspecWidget->nativeView().velocityRange());
     form->mode->setCurrentIndex(0);
     form->lower->setText(QString::number(std::min(velocity.lower, velocity.upper), 'g', 17));
     form->upper->setText(QString::number(std::max(velocity.lower, velocity.upper), 'g', 17));
 
-    // The camera covers distinct time cells. Include all observations at
-    // both endpoints, even when several share a single rendered cell.
-    const auto time = dynspecWidget->heatMapPlot->xAxis->range();
-    const auto& coverage = dynspecWidget->nativeView().temporalCoverage();
-    const auto [begin,end] = coverage.overlapping({std::min(time.lower,time.upper), std::max(time.lower,time.upper)});
-    const auto& indices = coverage.representatives();
     const int count = static_cast<int>(dataTable.size());
-    const int first = begin < end ? static_cast<int>(indices[begin]) + 1 : 1;
-    const int last = begin < end && end < indices.size() ? static_cast<int>(indices[end]) : count;
+    const int first = int(dynspecWidget->minObsNumber)+1;
+    const int last = int(dynspecWidget->maxObsNumber)+1;
     for (auto* spin : {form->startEpochSpinBox, form->endEpochSpinBox}) spin->setRange(1, count);
     form->startEpochSpinBox->setValue(first);
     form->endEpochSpinBox->setValue(last);
@@ -2275,8 +2309,6 @@ void body::openWDSection()
     form->endChannelSpinBox->setValue(dynspecWidget->homogeneous() ? dynspecWidget->maxRangeVelIndex + 1
                                                                   : dataTable.observation(first-1).channels.size());
     form->setVisible(true);
-    if (begin == end)
-        form->explanation->setText(tr("No observation is visible. The epoch range defaults to all observations."));
 
     // ustalamy boola
     wd_section_opened = 1;
@@ -2414,6 +2446,20 @@ void body::connectSectionsToSlots()
     QObject::connect(SpectralIndexWidget->make, SIGNAL(clicked()), this, SLOT(calculate_spectral_index()));
     QObject::connect(SpectralIndexWidget->cancel, SIGNAL(clicked()), this, SLOT(closeSPINDSection()));
     // WD
+    connect(exDynspWidget->useViewport,&QPushButton::clicked,this,[this]{
+        const auto [velocity,time]=dynspecWidget->physicalViewport();
+        auto* form=exDynspWidget;
+        form->mode->setCurrentIndex(0);
+        form->lower->setText(QString::number(velocity.lower,'g',17));
+        form->upper->setText(QString::number(velocity.upper,'g',17));
+        // Include all observations in the endpoint cells, including repeated MJDs.
+        const auto& coverage=dynspecWidget->nativeView().temporalCoverage();
+        const auto [begin,end]=coverage.overlapping({time.lower,time.upper});
+        const auto& indices=coverage.representatives();
+        form->startEpochSpinBox->setValue(begin<end ? int(indices[begin])+1 : 1);
+        form->endEpochSpinBox->setValue(begin<end && end<indices.size() ? int(indices[end]) : int(dataTable.size()));
+        if(begin==end) form->explanation->setText(tr("No visible observations. All epochs selected."));
+    });
     QObject::connect(exDynspWidget->make, SIGNAL(clicked()), this, SLOT(export_file_for_dynamic_spectrum()));
     QObject::connect(exDynspWidget->cancel, SIGNAL(clicked()), this, SLOT(closeWDSection()));
     // CAL
@@ -2727,6 +2773,7 @@ void body::openSession(Session session, bool inferPattern, bool keepView)
     rms_sec_w->clearData();
     if(spectrum3D_)spectrum3D_->clearDataset();
     if(sidelobe_)sidelobe_->clearDataset();
+    lastSampling->setEnabled(false);
     dynspecWidget->clearDataset();
     dataTable = std::move(staged);
     working_directory = session.workingDirectory.toStdString();
@@ -2782,6 +2829,7 @@ body::~body()
     delete lightCurveWidget;
     delete rms_sec_w;
     delete ssWidget;
+    lastSampling->setEnabled(false);
     dynspecWidget->clearDataset();
     delete dynspecWidget;
 }
